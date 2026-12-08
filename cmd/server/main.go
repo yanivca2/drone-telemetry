@@ -1,18 +1,58 @@
-// Command server is the central server: it ingests batches from drone agents, keeps fleet state, raises alerts, delivers commands and streams live data to the dashboard.
+// Command server is the central server: it ingests batches from drone agents,
+// keeps fleet state, raises alerts, delivers commands and streams live data to
+// the dashboard.
 package main
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
+
+	"drone-telemetry/internal/config"
+	"drone-telemetry/internal/ingest"
+	"drone-telemetry/internal/stream"
 )
+
+// Config holds the server's settings (central server design, "Configuration").
+type Config struct {
+	HTTPAddr          string        // HTTP_ADDR: agent, REST and WebSocket traffic
+	IngestMaxBody     int64         // INGEST_MAX_BODY_BYTES: largest ingest body
+	IngestReadTimeout time.Duration // INGEST_READ_TIMEOUT: time allowed to read one ingest body
+	IdleTimeout       time.Duration // HTTP_IDLE_TIMEOUT: how long an idle keep-alive connection stays open
+	WSClientBuffer    int           // WS_CLIENT_BUFFER: messages queued per dashboard client
+	WSAllowedOrigins  []string      // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
+	ShutdownTimeout   time.Duration // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
+}
+
+func loadConfig(env *config.Env) (Config, error) {
+	cfg := Config{
+		HTTPAddr:          env.String("HTTP_ADDR", ":8080"),
+		IngestMaxBody:     int64(env.Int("INGEST_MAX_BODY_BYTES", 1<<20, 1)),
+		IngestReadTimeout: env.Duration("INGEST_READ_TIMEOUT", 10*time.Second),
+		IdleTimeout:       env.Duration("HTTP_IDLE_TIMEOUT", 60*time.Second),
+		WSClientBuffer:    env.Int("WS_CLIENT_BUFFER", 1024, 1),
+		WSAllowedOrigins:  env.List("WS_ALLOWED_ORIGINS", []string{"localhost:3000", "127.0.0.1:3000"}),
+		ShutdownTimeout:   env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
+	}
+	return cfg, env.Err()
+}
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", "server")
 
-	if err := runUntilSignal(logger); err != nil {
+	cfg, err := loadConfig(config.New(os.LookupEnv))
+	if err != nil {
+		logger.Error("invalid configuration", "err", err)
+		os.Exit(2)
+	}
+	if err := runUntilSignal(logger, cfg); err != nil {
 		logger.Error("exiting", "err", err)
 		os.Exit(1)
 	}
@@ -20,16 +60,68 @@ func main() {
 
 // runUntilSignal runs until SIGTERM or Ctrl-C. It is separate from main so its
 // deferred cleanup runs before main calls os.Exit.
-func runUntilSignal(logger *slog.Logger) error {
+func runUntilSignal(logger *slog.Logger, cfg Config) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	return run(ctx, logger)
+	return run(ctx, logger, cfg)
 }
 
-// run starts the server and blocks until ctx is canceled, then shuts down.
-func run(ctx context.Context, logger *slog.Logger) error {
-	logger.Info("ready")
-	<-ctx.Done()
+// newHandler wires the server's routes.
+func newHandler(cfg Config, logger *slog.Logger) (http.Handler, *stream.Broker) {
+	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger})
+	mux := http.NewServeMux()
+	mux.Handle("POST /v1/ingest", &ingest.Handler{
+		MaxBody: cfg.IngestMaxBody, ReadTimeout: cfg.IngestReadTimeout,
+		Store: ingest.NewStore(), Publisher: broker, Logger: logger,
+	})
+	mux.Handle("GET /ws", broker)
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	return mux, broker
+}
+
+// run serves until ctx is canceled, then shuts down within cfg.ShutdownTimeout.
+func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", cfg.HTTPAddr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
+	}
+	handler, broker := newHandler(cfg, logger)
+	// No ReadTimeout or WriteTimeout: they would cut off WebSockets. The ingest
+	// handler bounds its own body read instead.
+	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: cfg.IdleTimeout}
+
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.Serve(ln) }()
+	logger.Info("ready", "addr", ln.Addr().String())
+
+	select {
+	case err := <-serveErr:
+		return fmt.Errorf("serve: %w", err)
+	case <-ctx.Done():
+	}
 	logger.Info("shutting down", "reason", context.Cause(ctx).Error())
+
+	// ctx is already canceled; keep its values but not its cancellation.
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+	defer cancel()
+	// WebSockets are hijacked, so Shutdown does not close them; close them
+	// alongside it, within the same deadline.
+	closed := make(chan struct{})
+	go func() {
+		broker.Close(shutdownCtx)
+		close(closed)
+	}()
+	shutdownErr := srv.Shutdown(shutdownCtx)
+	<-closed
+	if shutdownErr != nil {
+		return fmt.Errorf("shutdown: %w", shutdownErr)
+	}
+	if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
+		return fmt.Errorf("serve: %w", err)
+	}
 	return nil
 }

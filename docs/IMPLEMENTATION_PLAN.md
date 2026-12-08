@@ -147,7 +147,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `agent/` listens on the socket, decodes records with `encoding/binary`, adds `drone_id`, and POSTs each log as a one-item JSON batch to `SERVER_URL`. It also sends a telemetry frame with fixed values every second. No batching, gzip or retries yet.
 
   *Done when:* a unit test decodes a record written by a tiny C test helper. *Commit:* `feat(agent): v0 socket reader and HTTP sender`
-- [ ] **E1.4 Server v0**
+- [x] **E1.4 Server v0**
 
   `POST /v1/ingest` accepts plain JSON, keeps the last 500 logs and each drone's latest frame in memory, and broadcasts every item to all clients on `GET /ws` (no filters yet). Add `/healthz`.
 
