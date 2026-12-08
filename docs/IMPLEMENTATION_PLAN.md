@@ -142,7 +142,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `kernel/kernel_log.h` with the fixed 128-byte layout and `_Static_assert`. `kernel/mockgen.c` connects to the Unix socket path given as its first argument and writes one INFO record every 200 ms. `kernel/Makefile` builds it with `-Wall -Werror`.
 
   *Done when:* `make -C kernel` builds cleanly. *Commit:* `feat(kernel): kernel_log.h and minimal mock generator`
-- [ ] **E1.3 Agent v0**
+- [x] **E1.3 Agent v0**
 
   `agent/` listens on the socket, decodes records with `encoding/binary`, adds `drone_id`, and POSTs each log as a one-item JSON batch to `SERVER_URL`. It also sends a telemetry frame with fixed values every second. No batching, gzip or retries yet.
 
