@@ -2,16 +2,34 @@
 // on GET /ws.
 //
 // This is version 0: every published item goes to every client, with no
-// subscriptions or filters yet. Messages already use the final protocol's
-// shape: {"type":"event","stream":"logs","seq":N,"data":{...}}, where seq
-// increases by one per message on each connection.
+// subscriptions or filters yet (one stream stands in for one subscription).
+// Messages already use the final protocol's shape:
+// {"type":"event","stream":"logs","seq":N,"data":{...}}.
+//
+// Delivery rules (central server design, "Protocol"):
+//   - seq is assigned by the connection's writer as each message is sent, so
+//     it increases by one for everything a client actually receives.
+//   - A message dropped because the client's buffer was full uses no seq.
+//     Instead it is reported: drops on logs and telemetry add to a pending
+//     {"type":"skipped","count":N}; drops on a state stream (fleet, alerts,
+//     commands) set a pending {"type":"resync"}.
+//   - Setting a pending marker wakes the writer, which sends pending markers
+//     before any queued event, so a quiet stream never delays one and a
+//     marker always precedes the stream's later events. A skipped count
+//     covers the drops since the stream's previous marker, so the counts add
+//     up to the drops. A resync is one flag however many drops it covers.
+//
+// No drop is silent, so a seq gap means an unreported loss, which the client
+// treats as a reason to reload over REST.
 package stream
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -21,12 +39,25 @@ import (
 // writeTimeout bounds a single write to a client.
 const writeTimeout = 10 * time.Second
 
-// Message is one frame sent to a client.
+// Message types.
+const (
+	TypeEvent   = "event"
+	TypeSkipped = "skipped"
+	TypeResync  = "resync"
+)
+
+// stateStreams carry state changes: a client that misses one must reload,
+// so their drops are reported with resync rather than skipped.
+var stateStreams = map[string]bool{"fleet": true, "alerts": true, "commands": true}
+
+// Message is one frame sent to a client: an event, a skipped marker that
+// stands for Count dropped events of the stream, or a resync marker.
 type Message struct {
 	Type   string          `json:"type"`
 	Stream string          `json:"stream"`
 	Seq    int64           `json:"seq"`
-	Data   json.RawMessage `json:"data"`
+	Data   json.RawMessage `json:"data,omitempty"`
+	Count  int64           `json:"count,omitempty"`
 }
 
 // Config configures a Broker.
@@ -51,14 +82,26 @@ type Broker struct {
 }
 
 type client struct {
-	conn    *websocket.Conn
-	send    chan outgoing
-	dropped int64 // guarded by Broker.mu
+	conn   *websocket.Conn
+	send   chan outgoing
+	notify chan struct{} // one slot: wakes the writer when a marker is pending
+
+	// Guarded by Broker.mu.
+	dropped int64
+	skipped map[string]int64 // per stream: drops not yet reported
+	resync  map[string]bool  // per state stream: a resync is owed
 }
 
 type outgoing struct {
 	stream string
 	data   json.RawMessage
+}
+
+func newClient(conn *websocket.Conn, buffer int) *client {
+	return &client{
+		conn: conn, send: make(chan outgoing, buffer), notify: make(chan struct{}, 1),
+		skipped: make(map[string]int64), resync: make(map[string]bool),
+	}
 }
 
 // New returns a Broker.
@@ -83,12 +126,48 @@ func (b *Broker) Publish(stream string, data any) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for c := range b.clients {
+		c.enqueue(stream, raw)
+	}
+}
+
+// enqueue queues an event for the client without blocking. If the buffer is
+// full, the drop becomes a pending marker and the writer is woken to send it.
+// The caller holds Broker.mu.
+func (c *client) enqueue(stream string, data json.RawMessage) {
+	select {
+	case c.send <- outgoing{stream: stream, data: data}:
+	default:
+		c.dropped++
+		if stateStreams[stream] {
+			c.resync[stream] = true
+		} else {
+			c.skipped[stream]++
+		}
 		select {
-		case c.send <- outgoing{stream, raw}:
-		default:
-			c.dropped++
+		case c.notify <- struct{}{}:
+		default: // already woken
 		}
 	}
+}
+
+// takeMarkers returns the client's pending markers, in a stable order, and
+// clears them.
+func (b *Broker) takeMarkers(c *client) []Message {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var markers []Message
+	for stream, n := range c.skipped {
+		markers = append(markers, Message{Type: TypeSkipped, Stream: stream, Count: n})
+	}
+	for stream := range c.resync {
+		markers = append(markers, Message{Type: TypeResync, Stream: stream})
+	}
+	clear(c.skipped)
+	clear(c.resync)
+	slices.SortFunc(markers, func(a, b Message) int {
+		return cmp.Or(cmp.Compare(a.Stream, b.Stream), cmp.Compare(a.Type, b.Type))
+	})
+	return markers
 }
 
 // Clients returns the number of connected clients.
@@ -105,7 +184,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return // Accept has already written the error response
 	}
-	c := &client{conn: conn, send: make(chan outgoing, b.cfg.ClientBuffer)}
+	c := newClient(conn, b.cfg.ClientBuffer)
 	if !b.add(c) {
 		_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
 		return
@@ -115,22 +194,46 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// The client sends nothing yet; CloseRead handles its close and pings,
 	// and cancels ctx when the connection ends.
 	ctx := conn.CloseRead(r.Context())
+	b.writeLoop(ctx, c, func(m Message) error { return writeMessage(ctx, conn, m) })
+}
+
+// writeLoop sends the client's messages until ctx is done or a write fails.
+// Before each event, and whenever it is woken, it first sends any pending
+// markers, so a marker always precedes the events published after its drop.
+// It numbers every message it sends.
+func (b *Broker) writeLoop(ctx context.Context, c *client, write func(Message) error) {
 	var seq int64
+	send := func(m Message) bool {
+		seq++
+		m.Seq = seq
+		return write(m) == nil
+	}
+	sendMarkers := func() bool {
+		for _, m := range b.takeMarkers(c) {
+			if !send(m) {
+				return false
+			}
+		}
+		return true
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-c.notify:
+			if !sendMarkers() {
+				return
+			}
 		case m := <-c.send:
-			seq++
-			frame, _ := json.Marshal(Message{Type: "event", Stream: m.stream, Seq: seq, Data: m.data})
-			if err := write(ctx, conn, frame); err != nil {
+			if !sendMarkers() || !send(Message{Type: TypeEvent, Stream: m.stream, Data: m.data}) {
 				return
 			}
 		}
 	}
 }
 
-func write(ctx context.Context, conn *websocket.Conn, frame []byte) error {
+func writeMessage(ctx context.Context, conn *websocket.Conn, m Message) error {
+	frame, _ := json.Marshal(m)
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
 	return conn.Write(ctx, websocket.MessageText, frame)

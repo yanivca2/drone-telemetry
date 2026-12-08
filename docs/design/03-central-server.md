@@ -213,11 +213,18 @@ State streams send `resync` instead of silently dropping, because a lost state c
 
 // server → client
 {"type": "event", "sub": "s1", "seq": 18233, "data": { /* log line */ }}
-{"type": "skipped", "sub": "s1", "count": 312}
-{"type": "resync", "stream": "fleet"}
+{"type": "skipped", "sub": "s1", "seq": 18234, "count": 312}
+{"type": "resync", "stream": "fleet", "seq": 18235}
 ```
 
-`seq` increases by one per message on each connection. A client that sees a jump knows it missed something and reloads over REST.
+`seq` increases by one per message on each connection. The connection's writer goroutine assigns it at send time, so it is gapless for everything actually sent: events, `skipped` and `resync` messages alike. Dropped messages do not use a `seq` number; every drop is reported instead, by `skipped` (logs, telemetry) or `resync` (fleet, alerts, commands):
+
+- **Prompt delivery.** When a client's send buffer is full, the drop sets a pending marker for its subscription and wakes the writer (a one-slot notify channel). The writer sends pending markers before any queued event, as soon as it can send, so a quiet stream never delays a marker.
+- **Order.** A subscription's marker is always sent before any later event of that subscription, so the log view's "N lines skipped" divider lands in the right place.
+- **`skipped`** reports the drops since that subscription's previous marker. One gap may be reported by several markers; their counts add up to the number of dropped messages.
+- **`resync`** coalesces while pending (one flag, not a count). Several resyncs for one burst of drops are allowed, since reloading twice is harmless, but there is never a drop without a resync after it.
+
+A `seq` gap on the client therefore means an unreported loss, which should never happen; the client treats it as a safety net and reloads over REST.
 
 **Inside the broker**
 
