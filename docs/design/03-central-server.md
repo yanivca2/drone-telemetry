@@ -1,0 +1,295 @@
+# Central Server — Ingestion, State & Streaming Design
+
+Dec 7, 2026
+
+## Purpose and boundaries
+
+The central server is the system's single source of truth. It turns messy, repeated, out-of-order input from drones into one consistent view of the fleet, its alerts and its commands, and streams that view to dashboards. It is one Go process; how it fits into the whole is described in Doc.
+
+|  | Central server |
+| --- | --- |
+| Inputs | Ingest batches and command results from agents (Doc); operator actions from the dashboard |
+| Outputs | Live streams and REST responses for the dashboard (Doc); commands for agents; rows in PostgreSQL (Doc) |
+| Owns | Validation, dedup, ordering, fleet state, presence, the alert engine, the command lifecycle, live fan-out |
+| Does not own | How drones behave or buffer; how the dashboard renders |
+
+## Module layout
+
+The rules (alerts, command states, ordering) live in packages with no I/O. Thin adapters around them handle HTTP, WebSocket and SQL, so every rule can be unit-tested without a network or a database.
+
+| Package | Responsibility | Does I/O |
+| --- | --- | --- |
+| `cmd/server` | Wiring, config, graceful shutdown | — |
+| `internal/ingest` | `POST /v1/ingest`: size limits, gunzip, validation, routing to shards | HTTP |
+| `internal/shard` | Worker goroutines that own drone state; run dedup, ordering, presence and alerts | No |
+| `internal/fleet` | Drone state model and ordering rules | No |
+| `internal/alerts` | Rule config and the alert state machine | No |
+| `internal/commands` | Command state machine, long-poll delivery, timeout sweeper | HTTP + SQL |
+| `internal/stream` | WebSocket broker: subscriptions, filters, per-client buffers | WebSocket |
+| `internal/api` | Dashboard REST endpoints | HTTP |
+| `internal/store` | Repositories, migrations, batched writer | SQL |
+| `internal/seed` | Loads the demo data on first start | SQL |
+| `internal/obs` | Metrics, structured logs, health checks | HTTP |
+
+Dependencies point inwards: `shard` uses `fleet` and `alerts`; adapters use `shard`; nothing in `fleet` or `alerts` imports an adapter.
+
+## Ingestion API
+
+`POST /v1/ingest` accepts one drone's batch and returns as soon as the batch is queued with that drone's shard. Under overload it says so with `429`, and it never blocks the caller.
+
+**Request.** `Content-Type: application/json`, `Content-Encoding: gzip`, body as in the high-level design. One batch always belongs to one drone.
+
+**Steps**
+
+1. Reject bodies over 1 MB compressed. Decompress through a 16 MB limit, so a gzip bomb cannot exhaust memory.
+2. Decode and validate: `v` supported, `drone_id` well formed, `seq` present, levels known, numbers in range (battery 0–100, location.lat −90–90, location.lon −180–180, and so on). Invalid items are dropped and counted; if the envelope itself is invalid, the whole batch gets `400`.
+3. Pick the shard: `fnv32a(drone_id) % SHARD_COUNT`.
+4. Try to put the batch on that shard's inbox without waiting. If the inbox is full, answer `429` with `Retry-After: 1`.
+5. Answer `202 Accepted`.
+
+| Status | Meaning | Agent does |
+| --- | --- | --- |
+| `202` | Queued, or a known duplicate | Commit the items |
+| `400` | Envelope invalid | Drop the batch, log CRITICAL |
+| `413` | Body too large | Drop the batch, log CRITICAL (cannot happen with 256 KB batches) |
+| `429` | Shard inbox full | Back off, resend the same batch |
+| `503` | Shutting down, or database writes backed up | Back off, resend the same batch |
+
+**Trade-off: acknowledge on enqueue.** `202` is sent before the batch reaches the database. If the server crashes in that moment, up to about one second of queued data is lost. Acknowledging only after the database commit would close that gap, but it would tie every agent's latency to database latency. For telemetry, the faster answer is the better trade.
+
+## Concurrency model
+
+Each drone belongs to exactly one shard worker goroutine, and only that goroutine ever changes the drone's state. Ordering per drone is therefore automatic, and drone state needs no locks.
+
+- **Shards.** `SHARD_COUNT` workers (default 32). Each owns a `map[droneID]*DroneState` and reads one bounded inbox (capacity 256 batches).
+- **What runs in the worker.** Batch dedup, item dedup, ordering, live-state updates, alert evaluation, presence sweeps (its own 1 s ticker in the same `select`), and operator acknowledgements, which arrive as messages too.
+- **Reads without locks.** After each change, the worker stores an immutable `DroneView` copy behind an `atomic.Pointer`. REST handlers and the broker read those copies and never touch the live state.
+- **Outputs never block the worker.** Rows go to the database writer's bounded queue, and events go to the broker with a non-blocking send. A slow database or a slow client cannot stall ingestion.
+- **Database writer.** One goroutine per table group collects rows and flushes them with `COPY` every 200 ms or 5,000 rows. When its queue is full, it sheds DEBUG/INFO log rows first and counts them.
+- **Commands** run outside the shards. They are low-volume and the database is their source of truth.
+- **Shutdown.** On `SIGTERM` the server stops accepting batches (`503`), lets the shards drain their inboxes, flushes the writer and closes WebSockets with code 1001, all within 10 s.
+
+At 1,000 drones and 1 Hz, each of the 32 shards handles about 31 frames per second. That leaves a lot of headroom before a shard becomes the bottleneck.
+
+## Idempotency and ordering
+
+Every frame is either a duplicate, history only, or the new current state. Only the third kind can move live state or alerts, so repeats and stragglers never cause a state change.
+
+**Three layers of dedup**, cheapest first:
+
+1. **Batch.** The worker remembers each drone's last accepted `(boot_id, batch_seq)`. An exact repeat is answered `202` and skipped whole.
+2. **Item.** A per-drone LRU of the last 2,048 `(boot_id, seq)` keys per stream catches duplicates inside reshuffled batches.
+3. **Database.** Unique indexes with `ON CONFLICT DO NOTHING` catch anything that slips past memory, for example after a restart.
+
+**Classifying a telemetry frame**
+
+```go
+func (d *DroneState) classify(f Frame, now time.Time) Class {
+    if d.seen.Contains(f.Key()) {
+        return Duplicate // dropped
+    }
+    newer := f.BootID == d.Latest.BootID && f.Seq > d.Latest.Seq ||
+        f.BootID != d.Latest.BootID && !d.oldBoots.Has(f.BootID) && f.Timestamp.After(d.Latest.Timestamp)
+    if !newer {
+        return HistoryOnly // stored, charted, never applied
+    }
+    if now.Sub(f.Timestamp) > staleAfter { // default 30 s
+        return CurrentButStale // becomes latest state; skips alert evaluation
+    }
+    return Current // becomes latest state and is checked by the alert engine
+}
+```
+
+- A new `boot_id` with a newer timestamp means the agent restarted. The old boot is added to `oldBoots`, so its late frames become history only.
+- **Stale frames** usually come from a backlog after a reconnect. They bring the latest state up to date, but they do not open or resolve alerts: an overheating episode that ended 3 minutes ago should not page anyone now.
+- **Logs** are never reordered. They are deduplicated, stored and streamed in arrival order with their own `timestamp`, plus `late: true` when they are older than `staleAfter`, so the dashboard can mark them.
+
+**Restart marker.** When a drone's `boot_id` changes, the shard worker writes a WARN log for that drone. It has source `server`, the old and new boot IDs, and the message "drone restarted: data buffered before the restart may be lost". It is stored and streamed like any other log, so operators see it in the live log view and the Drone Inspector. Its key uses the new `boot_id` with `seq = -1`, a value agents never use, so detecting the same restart twice still stores one marker. The agent can't report this loss itself, because its buffers and counters are gone after the restart.
+
+## Presence: offline detection and reconnect
+
+A drone is Offline when the server has received nothing from it for `OFFLINE_AFTER` (default 10 s, about 10 missed reports). Any accepted batch brings it back Online.
+
+- **Clock.** Presence uses the server's receive time only. A drone with a wrong clock is still judged correctly.
+- **Sweep.** Each shard worker checks its own drones every 1 s. A drone that goes quiet is marked Offline within `OFFLINE_AFTER` + 1 s.
+- **Back online.** The first accepted batch after a silence flips the drone to Online, even if that batch is all backlog. The drone is clearly reachable again.
+- **State on reconnect.** Backlog frames are classified as usual. History fills in, the latest state catches up, and stale frames skip alerts. Alerts that were open before the silence stay open until fresh telemetry clears them.
+- **Every flip** writes `status` and `last_seen_at` to the `drones` table and publishes a fleet delta.
+- **Server restart.** Workers reload each drone's last state, open alerts and boot info from the database, and mark every drone `UNKNOWN`. Each drone becomes Online on its first batch, or Offline after `OFFLINE_AFTER`. A restart never makes the whole fleet look dead or alive by mistake.
+
+Offline is a drone status, not an alert, so the alert feed only ever lists telemetry breaches. A "drone offline" alert rule could be added to the same engine later.
+
+## Alert engine
+
+Each drone has at most one open alert per rule. Repeated breaches update that alert, an operator can acknowledge it, and it resolves by itself once readings are safe again.
+
+&#91;embedded content: alert lifecycle · 3 states\]
+
+**Rules** live in `alerts.yaml`. Each rule has a breach threshold and a separate, safer clear threshold (hysteresis), so a value hovering at the line cannot open and close an alert every second.
+
+```yaml
+rules:
+  - id: low_battery
+    metric: battery_pct
+    breach: "< 20"
+    clear: ">= 25"
+    severity: WARN
+  - id: motor_overheat
+    metric: motor_temp_c
+    breach: "> 85"
+    clear: "<= 80"
+    severity: CRITICAL
+  - id: weak_signal
+    metric: signal_dbm
+    breach: "< -100"
+    clear: ">= -95"
+    for: 5s      # must persist 5 s before opening
+    severity: WARN
+```
+
+**Evaluation**
+
+- Runs inside the drone's shard worker, on `Current` frames only. Duplicates, history and stale frames never move an alert.
+- An open alert records `opened_at`, `last_value`, `peak_value`, `last_breach_at` and `breach_count`.
+- Updates to an open alert are written at once, but published at most every 5 s per alert. State changes (opened, acknowledged, resolved) are published immediately.
+- Acknowledging goes through the same shard worker as a message, so it can never race with telemetry for that drone.
+- In the database, a partial unique index on `(drone_id, rule)` for open alerts makes a duplicate impossible, even after a restart.
+
+## Command service
+
+A command stays Pending until the agent confirms receipt, then Delivered until the agent reports a result. It becomes Timed Out if neither happens by its deadline. Once a command reaches a final state, it never changes again.
+
+&#91;embedded content: command lifecycle · 2 open states, 3 final states\]
+
+**Lifecycle**
+
+1. **Create.** `POST /api/drones/{id}/commands` validates the type and parameters, inserts a `PENDING` row with `expires_at = now + COMMAND_TIMEOUT`, publishes it, and answers `202`. Commands to an Offline drone are accepted; the dashboard warns that they may time out.
+2. **Deliver.** The agent's long-poll returns the drone's unexpired `PENDING` commands, oldest first. A new command wakes a waiting long-poll through an in-memory signal channel per drone. Handing a command out does *not* change its state: on a flaky network the response can be lost, so only the agent's `received` report counts.
+3. **Report.** The agent's result posts move the command forward with guarded updates. A repeat or a late result matches zero rows and changes nothing.
+4. **Sweep.** Every 1 s, open commands past `expires_at` become `TIMED_OUT`.
+
+```sql
+-- receipt
+UPDATE commands SET status = 'DELIVERED', delivered_at = now()
+ WHERE id = $1 AND status = 'PENDING';
+
+-- result (receipt may have been lost, so PENDING is allowed too)
+UPDATE commands SET status = $2, finished_at = now(), result = $3
+ WHERE id = $1 AND status IN ('PENDING', 'DELIVERED');
+
+-- timeout sweeper
+UPDATE commands SET status = 'TIMED_OUT', finished_at = now()
+ WHERE status IN ('PENDING', 'DELIVERED') AND expires_at < now()
+ RETURNING id, drone_id;
+```
+
+A result that arrives after a final state is stored in `late_result` for debugging and counted in `command_late_results_total`. Every successful transition is published on the `commands` stream.
+
+**Two routes for reports.** Agents post command reports directly, and also repeat any unconfirmed reports in their ingest batches (`command_reports`). The ingest handler passes those to the command service, which applies them with the same guarded updates. A report that arrives by both routes is therefore applied once. The high-level design's command path explains why agents send both.
+
+## WebSocket broker
+
+One connection per browser tab carries every live stream that tab subscribes to. The server filters before sending, and a slow tab only ever hurts itself.
+
+**Streams**
+
+| Stream | Content | Rate control | If the client falls behind |
+| --- | --- | --- | --- |
+| `fleet` | Drone status, battery and alert-count deltas, plus a fleet summary (counts) every 1 s | Coalesced: every 250 ms, only the newest change per drone | Send `resync`; the client reloads `/api/drones` |
+| `alerts` | Alert opened, updated, acknowledged, resolved | None needed (low volume) | Send `resync`; the client reloads `/api/alerts` |
+| `commands` | Command state transitions | None needed (low volume) | Send `resync` |
+| `logs` | Log lines matching the filter | Max 200 per second per subscription | Skip lines; send `skipped` with a count |
+| `telemetry` | Every frame of one drone (Drone Inspector) | One drone only | Skip frames |
+
+State streams send `resync` instead of silently dropping, because a lost state change would leave the dashboard wrong. Logs and telemetry can safely skip, because the next message carries fresh information.
+
+**Protocol** (JSON text frames)
+
+```json
+// client → server
+{"type": "subscribe", "sub": "s1", "stream": "logs",
+ "filter": {"drone_id": "drn-0042", "severity": ["WARN", "CRITICAL"], "source": "kernel"}}
+{"type": "unsubscribe", "sub": "s1"}
+
+// server → client
+{"type": "event", "sub": "s1", "seq": 18233, "data": { /* log line */ }}
+{"type": "skipped", "sub": "s1", "count": 312}
+{"type": "resync", "stream": "fleet"}
+```
+
+`seq` increases by one per message on each connection. A client that sees a jump knows it missed something and reloads over REST.
+
+**Inside the broker**
+
+- Subscriptions are indexed by stream, then by `drone_id` (or "all"). Publishing touches only the matching subscribers, not every client.
+- Each client has a reader goroutine, a writer goroutine and a send buffer of 1,024 messages. Publishing is always `select { case ch <- m: default: … }`, so it never waits.
+- Ping every 15 s; the server closes a connection after two missed pongs.
+- Library: `github.com/coder/websocket`, which is context-aware and handles concurrent writes safely.
+
+## Dashboard REST API
+
+REST serves snapshots, history and operator actions; WebSocket only carries what changes after that. Every live view loads over REST first, then subscribes.
+
+| Method and path | Purpose | Notes |
+| --- | --- | --- |
+| `GET /api/fleet/summary` | Counts: total, online, offline, with active alerts | Read from shard views, no SQL |
+| `GET /api/drones?status=&q=&has_alert=&bbox=&cursor=` | Filterable drone list | Cursor pagination, 100 per page |
+| `GET /api/drones/{id}` | One drone's latest state and open alerts |  |
+| `GET /api/drones/{id}/telemetry?metric=&from=&to=&bucket=` | History for charts | Averaged into time buckets server-side; at most 500 points |
+| `GET /api/logs?drone_id=&severity=&source=&before=&limit=` | Older log lines, to backfill the live view | Newest first |
+| `GET /api/alerts?status=active,acknowledged` | The alert feed |  |
+| `POST /api/alerts/{id}/ack` | Acknowledge an alert | `200` with the alert, including when already acknowledged; `409` if already resolved |
+| `POST /api/drones/{id}/commands` | Send a command: `{"type": "RETURN_TO_BASE"}` or `{"type": "SET_REPORTING_INTERVAL", "params": {"interval_ms": 5000}}` | `202` with the Pending command; `Idempotency-Key` header respected |
+| `GET /api/drones/{id}/commands?limit=20` | Recent commands for the Inspector |  |
+
+- Errors use `application/problem+json` (RFC 9457) with a stable `type`, so the dashboard can show a clear message.
+- `POST /commands` honours an `Idempotency-Key` header. A double click or a browser retry returns the first command instead of sending two.
+
+`GET /api/alert-rules` returns the loaded rules with their breach and clear thresholds. The Drone Inspector draws its chart lines from it, so they always match the alert engine.
+
+`bbox=minLon,minLat,maxLon,maxLat` answers "which drones are in this area right now?". It reads each drone's latest location from the `drones` table through a spatial index, so positions are at most 5 s old (details in the data layer doc).
+
+## Configuration and observability
+
+Every limit in this doc is configurable, and every drop, duplicate or backlog it mentions is counted in a metric.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `DATABASE_URL` | `postgres://…@postgres:5432/fleet` | Connection string |
+| `HTTP_ADDR` | `:8080` | One port for agent, REST and WebSocket traffic |
+| `SHARD_COUNT` / `SHARD_INBOX` | `32` / `256` | Shard workers and inbox capacity |
+| `OFFLINE_AFTER` | `10s` | Silence before Offline |
+| `STALE_AFTER` | `30s` | Age past which a frame skips alerts |
+| `COMMAND_TIMEOUT` | `30s` | Deadline to reach a final state |
+| `ALERT_RULES_FILE` | `/config/alerts.yaml` | Alert rules |
+| `WS_CLIENT_BUFFER` / `WS_LOG_RATE` | `1024` / `200/s` | Per-client buffer and log rate |
+| `SEED` | `true` | Load demo data when the database is empty |
+
+**Metrics** (Prometheus, at `/metrics`)
+
+- Ingest: `ingest_batches_total{result}`, `ingest_items_total{kind,result=accepted|duplicate|history|stale|invalid}`
+- Shards: `shard_inbox_depth`, `shard_process_seconds`
+- Database writer: `db_write_lag_seconds`, `db_rows_shed_total{table}`
+- Presence and alerts: `drones{status}`, `alerts_open{rule}`, `alert_transitions_total{from,to}`
+- Commands: `commands_total{state}`, `command_late_results_total`
+- WebSocket: `ws_clients`, `ws_skipped_total{stream}`, `ws_resyncs_total`
+- Edge (reported in batches): `agent_logs_dropped_total{level}`
+
+**Health.** `/healthz` reports that the process is alive. `/readyz` checks the database, shard workers and writer lag, and drives the Compose health check. Logs are structured JSON (`log/slog`). `pprof` runs on a separate debug port, `:6060`.
+
+## Testing
+
+The most important test feeds the same telemetry in a scrambled order and checks that the result matches clean, in-order delivery.
+
+| Test | Checks |
+| --- | --- |
+| **Shuffle property test** | A generated frame sequence is shuffled, partly duplicated and split across a reboot. The final drone state, the alert history and the stored rows must equal those from clean, in-order delivery. Runs 1,000 random cases per `go test` |
+| Alert state machine | Every transition in a table: open, update without duplicating, acknowledge (twice), resolve with hysteresis, re-open after resolve, stale frames ignored |
+| Command state machine | Every allowed transition; late results after Timed Out change nothing; `Idempotency-Key` returns the first command |
+| Presence | Silence past `OFFLINE_AFTER` gives Offline; a backlog batch gives Online; a restart gives `UNKNOWN` |
+| Ingest limits | Gzip bomb, oversized body, malformed envelope, full shard inbox each give the documented status |
+| Broker | A client that never reads gets `skipped` on logs and `resync` on state streams, while a fast client on the same stream gets everything |
+| API contract | Every REST handler test validates its response against the published OpenAPI spec, and ingest tests decode batches built by the agent's own encoder, so the two sides cannot drift apart |
+| Seed consistency | The generated seed is identical for the same seed value, every Resolved alert matches a breach in the history, and seeding twice changes nothing |
+| Integration (Testcontainers) | Unique indexes and conditional updates hold against real PostgreSQL, including after a server restart |
+| Load | 1,000 drones for 10 minutes: p95 ingest-to-WebSocket under 2 s, flat memory and goroutine count |
