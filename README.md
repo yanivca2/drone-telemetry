@@ -86,6 +86,7 @@ The C mock kernel in `kernel/` stands in for a drone's kernel: `kernel_log.h` de
 make -C kernel                              # build kernel/build/<OS>/mockgen
 make -C kernel test                         # its C tests
 make -C kernel golden                       # regenerate the golden records in kernel/testdata
+go generate ./agent/kernelabi               # regenerate the decoder's layout from kernel_log.h
 kernel/build/$(uname -s)/mockgen [--rate <events/s>] [--seed <n>] <socket-path>
 ```
 
@@ -95,6 +96,8 @@ kernel/build/$(uname -s)/mockgen [--rate <events/s>] [--seed <n>] <socket-path>
 nc -lU /tmp/k.sock | LC_ALL=C tr -c '[:print:]' '\n' | grep -E '.{6,}'   # terminal 1
 kernel/build/$(uname -s)/mockgen /tmp/k.sock; rm /tmp/k.sock              # terminal 2
 ```
+
+After changing `kernel_log.h` (and the layout checks in it and in `kernel/tests`, which pin our own header's layout), run both regenerate commands above and commit the results. The agent's decoder reads the record layout only from the generated `agent/kernelabi/layout_gen.go`, so it needs no code change, and tests fail while either output is stale. Generating needs cgo (a C compiler); building the agent does not.
 
 ## Work on the web dashboard
 

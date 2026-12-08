@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -16,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"drone-telemetry/agent/kernelabi"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/testutil"
 )
@@ -23,12 +23,19 @@ import (
 // encodeRecord builds a struct kernel_log the way the C generator lays it out.
 func encodeRecord(ts time.Time, level uint8, errorCode int32, flowID uint32, msg string) []byte {
 	b := make([]byte, RecordSize)
-	binary.LittleEndian.PutUint64(b[offTimestamp:], uint64(ts.UnixNano())) //nolint:gosec // test timestamps are after 1970.
-	b[offLogLevel] = level
-	binary.LittleEndian.PutUint32(b[offErrorCode:], uint32(errorCode)) //nolint:gosec // same bits as the C int32_t.
-	binary.LittleEndian.PutUint32(b[offFlowID:], flowID)
-	copy(b[offMessage:offMessage+messageLen], msg)
+	putUint(b[kernelabi.TimestampOffset:], kernelabi.TimestampSize, uint64(ts.UnixNano())) //nolint:gosec // test timestamps are after 1970.
+	putUint(b[kernelabi.LogLevelOffset:], kernelabi.LogLevelSize, uint64(level))
+	putUint(b[kernelabi.ErrorCodeOffset:], kernelabi.ErrorCodeSize, uint64(int64(errorCode))) //nolint:gosec // same bits as the C integer.
+	putUint(b[kernelabi.FlowIDOffset:], kernelabi.FlowIDSize, uint64(flowID))
+	copy(b[kernelabi.MessageOffset:kernelabi.MessageOffset+kernelabi.MessageSize], msg)
 	return b
+}
+
+// putUint writes the low size bytes of v little-endian.
+func putUint(b []byte, size int, v uint64) {
+	for i := range size {
+		b[i] = byte(v >> (8 * i))
+	}
 }
 
 // ingestServer records every batch posted to /v1/ingest and answers with status.
@@ -173,7 +180,7 @@ func TestAgentReadsRecordsSplitAcrossWrites(t *testing.T) {
 	h := startAgent(t)
 	conn := h.connect(t)
 	rec := encodeRecord(time.Unix(1, 0), 1, 0, 7, "split")
-	for _, part := range [][]byte{rec[:5], rec[5:100], rec[100:]} {
+	for _, part := range [][]byte{rec[:5], rec[5 : RecordSize-20], rec[RecordSize-20:]} {
 		if _, err := conn.Write(part); err != nil {
 			t.Fatal(err)
 		}
@@ -446,7 +453,7 @@ func TestListenFailsWhenTheStaleSocketCannotBeRemoved(t *testing.T) {
 func TestAgentDropsAPartialRecordAndAcceptsTheNextGenerator(t *testing.T) {
 	h := startAgent(t)
 	first := h.connect(t)
-	if _, err := first.Write(encodeRecord(time.Unix(1, 0), 1, 0, 1, "half")[:60]); err != nil {
+	if _, err := first.Write(encodeRecord(time.Unix(1, 0), 1, 0, 1, "half")[:RecordSize/2]); err != nil {
 		t.Fatal(err)
 	}
 	_ = first.Close()

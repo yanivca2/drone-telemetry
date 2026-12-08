@@ -9,31 +9,20 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"drone-telemetry/agent/kernelabi"
 	"drone-telemetry/internal/contract"
 )
 
-// Layout of struct kernel_log (kernel/kernel_log.h). Hand-written for now;
-// E2.4 generates these constants from the header.
-const (
-	RecordSize      = 128
-	offTimestamp    = 0
-	offLogLevel     = 8
-	offErrorCode    = 12
-	offFlowID       = 16
-	offMessage      = 20
-	messageLen      = 108
-	maxKnownLevelID = 4
-)
+// RecordSize is the size of one struct kernel_log record.
+const RecordSize = kernelabi.RecordSize
+
+// messageLen is the size of the message field.
+const messageLen = kernelabi.MessageSize
 
 // maxMessageBytes bounds a cleaned message: each run of invalid UTF-8 becomes
 // one 3-byte U+FFFD, so at worst (one invalid byte, one valid byte, and so
 // on) the text doubles, plus one for an odd length.
 const maxMessageBytes = 2*messageLen + 1
-
-// levelNames maps kernel_log_level values to contract levels.
-var levelNames = [maxKnownLevelID + 1]string{
-	contract.LevelDebug, contract.LevelInfo, contract.LevelWarn, contract.LevelError, contract.LevelCritical,
-}
 
 // Event is one decoded struct kernel_log. Events come from a pool: whoever
 // receives one from Decoder.Next calls Release once done with it, and must
@@ -120,22 +109,64 @@ func (d *Decoder) Next() (*Event, error) {
 func (d *Decoder) UnknownLevels() int64 { return d.unknown.Load() }
 
 // decodeInto decodes one little-endian record from b (at least RecordSize
-// bytes) into e. The padding after log_level is ignored. It reports whether
-// the level was known; an unknown one becomes UNKNOWN.
+// bytes) into e, using only the generated layout (package kernelabi), so a
+// changed header needs no code change here. Padding is ignored. It reports
+// whether the level was known; an unknown one becomes UNKNOWN.
 func decodeInto(b []byte, e *Event) bool {
 	_ = b[RecordSize-1] // one bounds check for all the reads below
 
-	known := b[offLogLevel] <= maxKnownLevelID
-	e.Level = contract.LevelUnknown
-	if known {
-		e.Level = levelNames[b[offLogLevel]]
+	level, known := levelName(readUint(b[kernelabi.LogLevelOffset:], kernelabi.LogLevelSize))
+	e.Level = level
+	ns := readUint(b[kernelabi.TimestampOffset:], kernelabi.TimestampSize)
+	e.Timestamp = time.Unix(0, int64(ns)).UTC() //nolint:gosec // G115: ns since 1970 fits int64 until 2262.
+	code := readUint(b[kernelabi.ErrorCodeOffset:], kernelabi.ErrorCodeSize)
+	if kernelabi.ErrorCodeSigned {
+		code = signExtend(code, kernelabi.ErrorCodeSize)
 	}
-	ns := binary.LittleEndian.Uint64(b[offTimestamp:])
-	e.Timestamp = time.Unix(0, int64(ns)).UTC()                       //nolint:gosec // G115: ns since 1970 fits int64 until 2262.
-	e.ErrorCode = int32(binary.LittleEndian.Uint32(b[offErrorCode:])) //nolint:gosec // G115: the C field is int32_t.
-	e.FlowID = binary.LittleEndian.Uint32(b[offFlowID:])
-	e.msgLen = cleanMessage(e.msg[:], b[offMessage:offMessage+messageLen])
+	e.ErrorCode = int32(code)                                                     //nolint:gosec // G115: the contract's error_code is 32 bits.
+	e.FlowID = uint32(readUint(b[kernelabi.FlowIDOffset:], kernelabi.FlowIDSize)) //nolint:gosec // G115: the contract's flow_id is 32 bits.
+	e.msgLen = cleanMessage(e.msg[:], b[kernelabi.MessageOffset:kernelabi.MessageOffset+kernelabi.MessageSize])
 	return known
+}
+
+// levelName maps a kernel_log_level value to a contract level.
+func levelName(v uint64) (string, bool) {
+	switch v {
+	case kernelabi.LevelDebug:
+		return contract.LevelDebug, true
+	case kernelabi.LevelInfo:
+		return contract.LevelInfo, true
+	case kernelabi.LevelWarn:
+		return contract.LevelWarn, true
+	case kernelabi.LevelError:
+		return contract.LevelError, true
+	case kernelabi.LevelCritical:
+		return contract.LevelCritical, true
+	default:
+		return contract.LevelUnknown, false
+	}
+}
+
+// readUint reads a little-endian unsigned integer of size 1, 2, 4 or 8 bytes
+// (kernelabi's generator rejects any other size). With constant sizes the
+// switch folds away.
+func readUint(b []byte, size int) uint64 {
+	switch size {
+	case 1:
+		return uint64(b[0])
+	case 2:
+		return uint64(binary.LittleEndian.Uint16(b))
+	case 4:
+		return uint64(binary.LittleEndian.Uint32(b))
+	default:
+		return binary.LittleEndian.Uint64(b)
+	}
+}
+
+// signExtend treats the low size bytes of v as a two's-complement number.
+func signExtend(v uint64, size int) uint64 {
+	shift := uint(64 - 8*size)              //nolint:gosec // G115: size is 1 to 8.
+	return uint64(int64(v<<shift) >> shift) //nolint:gosec // G115: reinterpreting bits on purpose.
 }
 
 // cleanMessage copies msg into dst, cut at its first NUL, replacing each run

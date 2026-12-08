@@ -22,6 +22,7 @@ sed "s|^SF:$PWD/|SF:|" kernel/build/Linux/coverage.lcov > "$parts/c.lcov"
 # helpers, end-to-end test tools and generated code.
 exclude=(
   'cmd/*'
+  'agent/kernelabi/internal/gen/*'
   'internal/testutil/*'
   'tests/*'
   '*/layout_gen.go'

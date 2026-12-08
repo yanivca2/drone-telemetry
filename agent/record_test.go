@@ -367,3 +367,21 @@ func TestCleanMessageReadsAtMostOneMessage(t *testing.T) {
 		t.Fatalf("wrote %d bytes, want %d", n, 2*messageLen)
 	}
 }
+
+func TestReadUintAndSignExtendAtEverySize(t *testing.T) {
+	b := []byte{0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}
+	for _, tc := range []struct {
+		size     int
+		unsigned uint64
+	}{{1, 0xFE}, {2, 0xFFFE}, {4, 0xFFFFFFFE}, {8, 0xFFFFFFFFFFFFFFFE}} {
+		if got := readUint(b, tc.size); got != tc.unsigned {
+			t.Errorf("readUint size %d = %#x, want %#x", tc.size, got, tc.unsigned)
+		}
+		if got := int64(signExtend(tc.unsigned, tc.size)); got != -2 { //nolint:gosec // G115: checking the bits.
+			t.Errorf("signExtend size %d = %d, want -2", tc.size, got)
+		}
+	}
+	if got := signExtend(0x7F, 1); got != 0x7F {
+		t.Errorf("signExtend(0x7F, 1) = %#x, want 0x7f", got)
+	}
+}

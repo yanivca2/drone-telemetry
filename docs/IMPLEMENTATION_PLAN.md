@@ -189,7 +189,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Read records with `io.ReadFull` into a reused buffer and decode little-endian using only the layout constants generated from the header in E2.4 (hand-written until then). Trim `message` at the first NUL and replace invalid UTF-8. Map unknown levels to `UNKNOWN` and count them. Take events from a `sync.Pool`.
 
   *Done when:* the golden test passes, and a benchmark shows 0 allocations per record. *Commit:* `feat(agent): production kernel record decoder`
-- [ ] **E2.4 Layout generated from the header**
+- [x] **E2.4 Layout generated from the header**
 
   `go generate` runs a small cgo program that includes the selected `kernel_log.h`. It writes the record size, every field's offset and size, the message length and the level enum values into `agent/kernelabi/layout_gen.go`. The decoder, and later the Go emitter (E3.4), use only these constants, so a different header needs no hand edits. A cgo test also checks the generated file against the header.
 

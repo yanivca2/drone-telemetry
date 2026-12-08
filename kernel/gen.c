@@ -390,11 +390,11 @@ static const char long_ascii[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ
 static const struct {
     uint64_t offset_ns; /* after GEN_GOLDEN_EPOCH_NS */
     uint8_t level;
-    uint8_t padding;    /* written to bytes 9 to 11, which the decoder ignores */
+    uint8_t padding;    /* written to every padding byte, which the decoder ignores */
     int32_t error_code;
     uint32_t flow_id;
     const char *message;
-    size_t message_len; /* bytes of message copied: may include NULs, may be 108 */
+    size_t message_len; /* bytes of message copied (NULs included), at most the field's size */
 } golden_edges[] = {
 #define M(s) s, sizeof(s) - 1 /* a literal and its length, NULs included */
     {1, 5, 0, 0, 1, M("level 5 is unknown")},
@@ -416,14 +416,16 @@ _Static_assert(sizeof(long_ascii) > KERNEL_LOG_MESSAGE_LEN, "long_ascii must fil
 /* The edge record i; the last one fills the array and ends in a cut-off
  * three-byte sequence. */
 static void golden_edge(size_t i, struct kernel_log *rec) {
-    memset(rec, 0, sizeof(*rec));
+    /* Fill everything, padding included, then set the fields: this works for
+     * any layout of the header. */
+    memset(rec, golden_edges[i].padding, sizeof(*rec));
+    memset(rec->message, 0, sizeof(rec->message));
     rec->timestamp = GEN_GOLDEN_EPOCH_NS + golden_edges[i].offset_ns;
     rec->log_level = golden_edges[i].level;
-    memset((unsigned char *)rec + offsetof(struct kernel_log, log_level) + 1, golden_edges[i].padding,
-           offsetof(struct kernel_log, error_code) - offsetof(struct kernel_log, log_level) - 1);
     rec->error_code = golden_edges[i].error_code;
     rec->flow_id = golden_edges[i].flow_id;
-    memcpy(rec->message, golden_edges[i].message, golden_edges[i].message_len);
+    size_t len = golden_edges[i].message_len;
+    memcpy(rec->message, golden_edges[i].message, len < sizeof(rec->message) ? len : sizeof(rec->message));
     if (i == GOLDEN_EDGES - 1) {
         memset(rec->message, 'y', sizeof(rec->message) - 2);
         rec->message[sizeof(rec->message) - 2] = (char)0xE2;
