@@ -83,7 +83,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As the developer, I can clone the repository and run lint, tests and an (empty) stack with one command each.
 
-- [X] **E0.1 Install the toolchain**
+- [x] **E0.1 Install the toolchain**
 
   macOS: install Xcode Command Line Tools (`xcode-select --install`, for `clang` and `make`) and Docker Desktop (or OrbStack). Then run `brew install git go node pnpm golangci-lint jq` and, optionally, `brew install libpq websocat` for `psql` and WebSocket debugging. Use the latest stable Go, the current Node.js LTS and Docker Compose v2.
 
@@ -100,11 +100,11 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   One Go module at the root (`go.mod`) with the `agent/`, `simulator/`, `cmd/` and `internal/` folders from the layout above (server packages live in `internal/`, as in the central-server design). Add `cmd/server/main.go` and `cmd/simulator/main.go`, each starting, logging "ready" with `log/slog`, and exiting cleanly on `SIGTERM`. Add `internal/contract/` for the JSON types shared by agent and server (empty for now).
 
   *Done when:* `go build ./...` and `go test ./...` pass. *Commit:* `chore: monorepo skeleton with server and simulator entry points`
-- [ ] **E0.4 Scaffold the web app**
+- [x] **E0.4 Scaffold the web app**
 
   `pnpm create next-app web` with TypeScript, App Router, Tailwind and ESLint. Add Vitest with Testing Library and one smoke test for the home page.
 
-  *Done when:* `pnpm --dir web lint test build` passes. *Commit:* `chore(web): scaffold Next.js app with Vitest`
+  *Done when:* `pnpm --dir web lint && pnpm --dir web test && pnpm --dir web build` passes. *Commit:* `chore(web): scaffold Next.js app with Vitest`
 - [ ] **E0.5 Add the Makefile and linters**
 
   Targets: `doctor`, `lint` (golangci-lint, `go vet`, web ESLint), `test` (`go test -race ./...` including the Testcontainers integration tests, plus the C and web tests; needs Docker running), `test-unit` (the same without the Docker-based tests, for a fast loop), `up`, `down`, `logs`, `reset` (down and delete volumes), and placeholders for `coverage` (E0.8), `e2e` and `load`. Commit a `.golangci.yml` with a sensible default set.

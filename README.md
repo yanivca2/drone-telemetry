@@ -32,6 +32,17 @@ go run ./cmd/server       # start the central server (stop with Ctrl-C)
 go run ./cmd/simulator    # start the drone simulator
 ```
 
+The web dashboard is a Next.js app in `web/` and needs Node.js 26 or later:
+
+```sh
+pnpm --dir web install    # install dependencies
+pnpm --dir web lint       # ESLint
+pnpm --dir web typecheck  # TypeScript
+pnpm --dir web test       # Vitest and Testing Library
+pnpm --dir web build      # production build
+pnpm --dir web dev        # development server on http://localhost:3000
+```
+
 ## Repository layout
 
 ```text
@@ -39,6 +50,7 @@ cmd/         entry points: server, simulator
 agent/       edge agent: decoder, rings, shipper, command poller
 simulator/   drone model, fleet, scenarios, chaos layer, control API
 internal/    shared and server packages: contract (agent-server JSON types), ingest, shard, store, ..., testutil
+web/         Next.js dashboard
 docs/        implementation plan and design docs
 scripts/     developer scripts (doctor.sh)
 ```

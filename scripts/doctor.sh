@@ -50,7 +50,7 @@ check() {
 
 echo "Required tools"
 check go             1.24  "brew install go"                go version
-check node           22.0  "brew install node"              node -v
+check node           26.0  "brew install node"              node -v
 check pnpm           9.0   "brew install pnpm"              pnpm -v
 check cc             1.0   "xcode-select --install"         cc --version
 check make           3.81  "xcode-select --install"         make --version
