@@ -211,7 +211,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As a reviewer, I see a fleet of drones flying plausible routes, with battery, temperature, signal and status that change over time, each from its own deterministic model.
 
-- [ ] **E3.1 Drone model**
+- [x] **E3.1 Drone model**
 
   In `simulator/model`: the state machine IDLE → FLYING → RETURNING → CHARGING → IDLE, a waypoint route within \~5 km of a home base, battery drain and charge, motor temperature that lags throttle, and signal that falls with distance. Seed everything from the `drone_id` and `SIM_SEED`. A nominal drone turns home by itself below 30% battery.
 
