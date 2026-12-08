@@ -18,7 +18,7 @@ Work through the tasks top to bottom. Each task is one commit that leaves the sy
 
 **Rules for the implementing agent**
 
-1. **One task, one commit.** Use Conventional Commits (`feat(agent): …`, `test(server): …`, `chore: …`). Each task suggests a message.
+1. **One task, one commit.** Use Conventional Commits (`feat(agent): …`, `test(server): …`, `chore: …`). Each task suggests the subject line. Every commit message also needs a body: a short, high-level description of what the commit contains (not a file-by-file list). If the work relied on real assumptions, list them under an `Assumptions:` heading at the end of the body. An assumption is something taken as true without proof, or the reasoning behind choosing one path over another, for example "Compose v2 is enough, because no v3-only feature is used". It is not a list of decisions already agreed in discussion. Leave the heading out when there are none.
 2. **Keep `main` green.** Before every commit, `make lint test` passes. Tasks tagged **\[E2E\]** also need `make up` and the task's demo check to work.
 3. **Tests in the same commit** as the code they cover, of every kind that applies (see Testing strategy). No "tests later" commits.
 4. **Tick the checkbox** in the same commit that completes the task; git history links each tick to its commit.
