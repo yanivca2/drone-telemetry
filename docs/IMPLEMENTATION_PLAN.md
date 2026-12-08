@@ -157,7 +157,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `cmd/simulator` runs one drone, `drn-0001`. It starts `mockgen` as a child process on that drone's socket and runs the agent. If the child exits, it is restarted.
 
   *Done when:* running the server and simulator locally shows logs arriving in the server's output. *Commit:* `feat(simulator): v0 single drone with C generator`
-- [ ] **E1.6 Web v0**
+- [x] **E1.6 Web v0**
 
   The home page connects to `/ws` and shows the last 200 log lines and a card with the latest telemetry values. It is deliberately plain; the real views come in E6 and E7.
 
