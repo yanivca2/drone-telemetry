@@ -54,6 +54,19 @@ jobs:
           # main, before this push).
           BASE_REF: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}
 
+      - name: Fuzz the kernel decoder (30 s)
+        run: make fuzz
+
+      # A failing input is saved under testdata/fuzz; keep it so it can be
+      # committed and replayed by every go test.
+      - name: Upload failing fuzz inputs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-failures
+          path: agent/testdata/fuzz/
+          if-no-files-found: ignore
+
       - name: Upload coverage report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7

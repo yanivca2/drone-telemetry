@@ -30,12 +30,13 @@ make lint         # golangci-lint, go vet, ESLint and the TypeScript check
 make test         # all tests: Go (race detector, integration), C (Linux container) and web; needs Docker running
 make test-unit    # the fast loop without Docker: no integration tests, C built natively
 make coverage     # all tests with coverage; report in coverage/index.html, fails below coverage/floor.txt
+make fuzz         # fuzz the kernel record decoder for 30 s (FUZZTIME=5m for longer)
 make doctor       # check the toolchain
 make images       # build the stack's Docker images
 make -C kernel    # build the mock kernel generator into kernel/build/<OS>/mockgen
 ```
 
-GitHub Actions runs `make lint`, `make coverage` and `make images` on every push (`.github/workflows/ci.yml`) and keeps the coverage report as a build artifact.
+GitHub Actions runs `make lint`, `make coverage`, `make fuzz` and `make images` on every push (`.github/workflows/ci.yml`) and keeps the coverage report as a build artifact.
 
 [docs/TESTING.md](docs/TESTING.md) explains each kind of test, the test helpers and the coverage floor. In short: Go tests that need Docker start with `//go:build integration`; the C tests run in a Linux container under `make test` (with AddressSanitizer and UBSan) and natively under `make test-unit` (UBSan only on macOS, where Apple clang's AddressSanitizer hangs); browser tests need `pnpm --dir web exec playwright install chromium` once.
 

@@ -25,7 +25,7 @@ COMPOSE_DIR := deploy
 ENV_FILES   := --env-file $(COMPOSE_DIR)/.env $(if $(wildcard $(COMPOSE_DIR)/.env.local),--env-file $(COMPOSE_DIR)/.env.local)
 COMPOSE     := docker compose --file $(COMPOSE_DIR)/docker-compose.yml $(ENV_FILES)
 
-.PHONY: help doctor lint lint-go lint-web test test-unit test-go test-go-unit test-go-alloc test-c test-c-unit test-web \
+.PHONY: help doctor lint lint-go lint-web test test-unit test-go test-go-unit test-go-alloc fuzz test-c test-c-unit test-web \
         docker-check ctest-image web-deps up down logs reset images coverage e2e load
 
 help: ## Show this list
@@ -87,6 +87,13 @@ web-deps: $(WEB)/node_modules/.modules.yaml
 $(WEB)/node_modules/.modules.yaml: $(WEB)/package.json $(WEB)/pnpm-lock.yaml
 	pnpm --dir $(WEB) install --frozen-lockfile
 	@touch $@
+
+# Fuzz targets, each for FUZZTIME (CI uses the default). A failing input is
+# saved under the package's testdata/fuzz/; commit it so plain `go test`
+# replays it from then on.
+FUZZTIME ?= 30s
+fuzz: ## Fuzz the kernel record decoder for FUZZTIME (default 30s)
+	go test -run '^$$' -fuzz '^FuzzDecoder$$' -fuzztime $(FUZZTIME) ./agent
 
 # ---- Coverage ------------------------------------------------------------
 

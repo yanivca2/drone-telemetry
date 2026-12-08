@@ -194,7 +194,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `go generate` runs a small cgo program that includes the selected `kernel_log.h`. It writes the record size, every field's offset and size, the message length and the level enum values into `agent/kernelabi/layout_gen.go`. The decoder, and later the Go emitter (E3.4), use only these constants, so a different header needs no hand edits. A cgo test also checks the generated file against the header.
 
   *Done when:* changing a field in the header and rerunning `go generate` updates the decoder with no code change, and CI fails if the committed file is out of date. *Commit:* `feat(agent): generate kernel layout from kernel_log.h`
-- [ ] **E2.5 Fuzz the decoder**
+- [x] **E2.5 Fuzz the decoder**
 
   Add a `go test -fuzz` target seeded with the golden records. CI runs it for 30 s.
 
