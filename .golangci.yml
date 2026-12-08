@@ -1,0 +1,42 @@
+# golangci-lint v2 configuration. `make lint` runs it with the integration build tag.
+version: "2"
+
+linters:
+  # errcheck, govet, ineffassign, staticcheck and unused, plus the checks below.
+  default: standard
+  enable:
+    - bodyclose       # HTTP response bodies are closed
+    - contextcheck    # functions pass on the context they receive
+    - errorlint       # errors are compared and wrapped with errors.Is / As / %w
+    - gocritic        # common bugs and simplifications
+    - gosec           # security problems
+    - misspell        # spelling in comments and strings
+    - nilerr          # returning nil after checking a non-nil error
+    - noctx           # HTTP requests and SQL queries carry a context
+    - rowserrcheck    # sql.Rows.Err is checked
+    - sqlclosecheck   # sql.Rows and statements are closed
+    - unconvert       # unnecessary type conversions
+    - usestdlibvars   # http.MethodGet and friends instead of literals
+  settings:
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment  # struct layout is chosen for readability
+    misspell:
+      locale: US
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # Tests may start subprocesses and use fixed file permissions freely.
+      - path: _test\.go
+        linters: [gosec]
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - drone-telemetry

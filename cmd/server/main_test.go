@@ -16,7 +16,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestRunLogsReadyAndReturnsWhenCancelled(t *testing.T) {
+func TestRunLogsReadyAndReturnsWhenCanceled(t *testing.T) {
 	var buf testutil.SyncBuffer
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -33,7 +33,7 @@ func TestRunLogsReadyAndReturnsWhenCancelled(t *testing.T) {
 			t.Fatalf("run returned %v, want nil", err)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("run did not return after the context was cancelled")
+		t.Fatal("run did not return after the context was canceled")
 	}
 	if !strings.Contains(buf.String(), `"msg":"shutting down"`) {
 		t.Errorf("log does not record the shutdown:\n%s", buf.String())

@@ -23,11 +23,22 @@ Then check that everything is in place:
 
 ## Build and test
 
-The Go code is one module, `drone-telemetry`, at the repository root:
+The Makefile runs everything; `make help` lists the targets.
+
+```sh
+make lint         # golangci-lint, go vet, ESLint and the TypeScript check
+make test         # all tests: Go (with the race detector), C and web; needs Docker running
+make test-unit    # the same without the Docker-based integration tests, for a fast loop
+make doctor       # check the toolchain
+```
+
+Go tests that need Docker (Testcontainers) start with the build constraint `//go:build integration`, so `make test` runs them and `make test-unit` skips them. The first web target installs the web dependencies with pnpm.
+
+The Go code is one module, `drone-telemetry`, at the repository root. To work on it directly:
 
 ```sh
 go build ./...            # build everything
-go test -race ./...       # run the Go tests with the race detector
+go test -race ./...       # run the Go unit tests with the race detector
 go run ./cmd/server       # start the central server (stop with Ctrl-C)
 go run ./cmd/simulator    # start the drone simulator
 ```

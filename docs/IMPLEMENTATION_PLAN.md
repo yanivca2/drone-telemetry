@@ -105,7 +105,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `pnpm create next-app web` with TypeScript, App Router, Tailwind and ESLint. Add Vitest with Testing Library and one smoke test for the home page.
 
   *Done when:* `pnpm --dir web lint && pnpm --dir web test && pnpm --dir web build` passes. *Commit:* `chore(web): scaffold Next.js app with Vitest`
-- [ ] **E0.5 Add the Makefile and linters**
+- [x] **E0.5 Add the Makefile and linters**
 
   Targets: `doctor`, `lint` (golangci-lint, `go vet`, web ESLint), `test` (`go test -race ./...` including the Testcontainers integration tests, plus the C and web tests; needs Docker running), `test-unit` (the same without the Docker-based tests, for a fast loop), `up`, `down`, `logs`, `reset` (down and delete volumes), and placeholders for `coverage` (E0.8), `e2e` and `load`. Commit a `.golangci.yml` with a sensible default set.
 

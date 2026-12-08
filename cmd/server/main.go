@@ -12,16 +12,21 @@ import (
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", "server")
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
-
-	if err := run(ctx, logger); err != nil {
+	if err := runUntilSignal(logger); err != nil {
 		logger.Error("exiting", "err", err)
 		os.Exit(1)
 	}
 }
 
-// run starts the server and blocks until ctx is cancelled, then shuts down.
+// runUntilSignal runs until SIGTERM or Ctrl-C. It is separate from main so its
+// deferred cleanup runs before main calls os.Exit.
+func runUntilSignal(logger *slog.Logger) error {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stop()
+	return run(ctx, logger)
+}
+
+// run starts the server and blocks until ctx is canceled, then shuts down.
 func run(ctx context.Context, logger *slog.Logger) error {
 	logger.Info("ready")
 	<-ctx.Done()

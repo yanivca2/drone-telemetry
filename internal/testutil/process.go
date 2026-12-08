@@ -32,7 +32,8 @@ func RunAsHelperProcess(mainFn func()) {
 func RunUntilSIGTERM(t *testing.T, testName, readyMarker string, timeout time.Duration) string {
 	t.Helper()
 
-	cmd := exec.Command(os.Args[0], "-test.run=^"+testName+"$")
+	//nolint:gosec // G204: re-runs this test binary, chosen by the test itself.
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+testName+"$")
 	cmd.Env = append(os.Environ(), helperEnv+"=1")
 	var stderr SyncBuffer
 	cmd.Stderr = &stderr
@@ -40,7 +41,7 @@ func RunUntilSIGTERM(t *testing.T, testName, readyMarker string, timeout time.Du
 	if err != nil {
 		t.Fatalf("stdout pipe: %v", err)
 	}
-	if err := cmd.Start(); err != nil {
+	if err = cmd.Start(); err != nil {
 		t.Fatalf("start helper process: %v", err)
 	}
 
@@ -72,7 +73,7 @@ func RunUntilSIGTERM(t *testing.T, testName, readyMarker string, timeout time.Du
 		}
 	}
 
-	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+	if err = cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("send SIGTERM: %v", err)
 	}
 	for drained := false; !drained; {
