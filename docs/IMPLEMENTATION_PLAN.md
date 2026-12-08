@@ -132,7 +132,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As a reviewer, I run `make up`, open the dashboard and see log lines from one simulated drone's kernel arrive within seconds. Every layer exists in its simplest form; later epics deepen each one without changing the shape.
 
-- [ ] **E1.1 Shared contract types**
+- [x] **E1.1 Shared contract types**
 
   In `internal/contract/`: `Batch` (with `v`, `drone_id`, `boot_id`, `batch_seq`, `logs`, `telemetry`), `LogEntry` and `TelemetryFrame`, using the field names from the high-level design (`timestamp`, `location: {lat, lon}`). Unit test: the high-level design's example batch round-trips through JSON unchanged.
 

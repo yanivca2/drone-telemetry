@@ -1,0 +1,103 @@
+package contract
+
+// Version is the current batch format version, sent as "v". A sender raises
+// it when the format changes; a receiver may accept older versions for a while.
+const Version = 1
+
+// Batch is one drone's ingest batch. A retry resends the same batch with the
+// same BatchSeq, so the server can skip a repeat whole.
+type Batch struct {
+	V        int    `json:"v"`
+	DroneID  string `json:"drone_id"`
+	BootID   string `json:"boot_id"`
+	BatchSeq int64  `json:"batch_seq"`
+	// CommandReports repeats command reports the server has not confirmed yet.
+	CommandReports []CommandReport  `json:"command_reports,omitempty"`
+	Logs           []LogEntry       `json:"logs,omitempty"`
+	Telemetry      []TelemetryFrame `json:"telemetry,omitempty"`
+}
+
+// Log sources. Agents send kernel and agent logs; the server writes its own
+// (for example the restart marker).
+const (
+	SourceKernel = "kernel"
+	SourceAgent  = "agent"
+	SourceServer = "server"
+)
+
+// ServerSeq is the seq of logs the server writes itself. Agents number items
+// from 0 upwards, so a negative seq never collides with theirs.
+const ServerSeq = -1
+
+// Log levels, lowest to highest. UNKNOWN marks a kernel level the decoder did not recognize.
+const (
+	LevelDebug    = "DEBUG"
+	LevelInfo     = "INFO"
+	LevelWarn     = "WARN"
+	LevelError    = "ERROR"
+	LevelCritical = "CRITICAL"
+	LevelUnknown  = "UNKNOWN"
+)
+
+// LogEntry is one kernel or agent log line, enriched by the agent.
+//
+// Zero values do not mean "absent": decode received batches with DecodeBatch,
+// which rejects items that lack a required field.
+type LogEntry struct {
+	// Seq numbers log entries within one boot of the agent, from 0.
+	Seq       int64     `json:"seq"`
+	Source    string    `json:"source"`
+	Level     string    `json:"level"`
+	Timestamp Timestamp `json:"timestamp"`
+	ErrorCode int32     `json:"error_code"`
+	FlowID    uint32    `json:"flow_id"`
+	Message   string    `json:"message"`
+	// Location is where the drone was when the entry was logged; nil for
+	// logs the server writes itself.
+	Location    *Location `json:"location,omitempty"`
+	FirmwareVer string    `json:"firmware_ver,omitempty"`
+}
+
+// Drone statuses reported in telemetry.
+const (
+	StatusIdle      = "IDLE"
+	StatusFlying    = "FLYING"
+	StatusReturning = "RETURNING"
+	StatusCharging  = "CHARGING"
+)
+
+// TelemetryFrame is one reading of the drone's state. As with LogEntry, decode
+// received frames with DecodeBatch, which requires every field.
+type TelemetryFrame struct {
+	// Seq numbers frames within one boot of the agent, from 0, separately from logs.
+	Seq        int64     `json:"seq"`
+	Timestamp  Timestamp `json:"timestamp"`
+	Location   Location  `json:"location"`
+	BatteryPct float64   `json:"battery_pct"`
+	SignalDBm  float64   `json:"signal_dbm"`
+	MotorTempC float64   `json:"motor_temp_c"`
+	Status     string    `json:"status"`
+}
+
+// Location is a position in degrees.
+type Location struct {
+	Lat float64 `json:"lat"`
+	Lon float64 `json:"lon"`
+}
+
+// Command report states.
+const (
+	CommandReceived  = "received"
+	CommandCompleted = "completed"
+	CommandFailed    = "failed"
+)
+
+// CommandReport is a step in running a command, repeated in batches until the
+// server confirms it.
+type CommandReport struct {
+	CommandID string    `json:"command_id"`
+	State     string    `json:"state"`
+	Timestamp Timestamp `json:"timestamp"`
+	// Detail explains a failure.
+	Detail string `json:"detail,omitempty"`
+}

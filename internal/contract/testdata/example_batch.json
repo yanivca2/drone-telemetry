@@ -1,0 +1,19 @@
+{
+  "v": 1,
+  "drone_id": "drn-0042",
+  "boot_id": "5f1c9a3e-7b2d-4c1a-9e8f-0d6b5a4c3b21",
+  "batch_seq": 913,
+  "command_reports": [
+    {"command_id": "c81e728d-9d4c-4f63-8f8e-2b6a1d3c5e7f", "state": "received", "timestamp": "2026-12-07T10:41:02.870Z"}
+  ],
+  "logs": [
+    {"seq": 88121, "source": "kernel", "level": "ERROR", "timestamp": "2026-12-07T10:41:03.120Z",
+     "error_code": 17, "flow_id": 4021, "message": "dma timeout",
+     "location": {"lat": 52.37, "lon": 4.89}, "firmware_ver": "1.4.2"}
+  ],
+  "telemetry": [
+    {"seq": 5120, "timestamp": "2026-12-07T10:41:03.000Z",
+     "location": {"lat": 52.37, "lon": 4.89},
+     "battery_pct": 63.5, "signal_dbm": -71, "motor_temp_c": 58.2, "status": "FLYING"}
+  ]
+}
