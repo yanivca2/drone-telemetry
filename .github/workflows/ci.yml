@@ -13,11 +13,14 @@ concurrency:
 
 jobs:
   check:
-    name: Lint, test and build images
+    name: Lint, test, coverage and build images
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Full history, so the coverage check can read the previous floor.
+          fetch-depth: 0
 
       - uses: actions/setup-go@v7
         with:
@@ -42,8 +45,22 @@ jobs:
       - name: Lint
         run: make lint
 
-      - name: Test
-        run: make test
+      # Runs every test (as make test does) with coverage, then fails if the
+      # total is below coverage/floor.txt.
+      - name: Test with coverage
+        run: make coverage
+        env:
+          # The floor may not drop below its value on main (or, for a push to
+          # main, before this push).
+          BASE_REF: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}
+
+      - name: Upload coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-report
+          path: coverage/
+          if-no-files-found: ignore
 
       - name: Build Docker images
         run: make images

@@ -60,7 +60,7 @@ Every task ships its own tests. The table lists each kind of test, what it check
 | Kind | What it checks | Tools | Runs with |
 | --- | --- | --- | --- |
 | Unit (Go) | Pure logic: decoder, rings, batcher, backoff, frame classification, alert and command state machines, configuration | `go test -race`, table tests, a fake clock | `make test`, every push |
-| Unit (C) | Record layout, message templates and control channel of `mockgen` | Small C test runner with AddressSanitizer and UBSan | `make test`, every push |
+| Unit (C) | Record layout, message templates and control channel of `mockgen` | Small C test runner with AddressSanitizer and UBSan, run in a Linux (gcc) container; `make test-unit` builds it natively, with UBSan only on macOS | `make test`, every push |
 | Property and fuzz | Invariants under random input: ring drop accounting, shuffled and duplicated frames, decoder robustness | `pgregory.net/rapid`, Go fuzzing | `make test`; fuzzing for 30 s in CI |
 | Component (web) | Hooks, `logBuffer`, `LiveSocket`, views and controls | Vitest, Testing Library, MSW, a fake socket | `make test`, every push |
 | Integration | Batch writer, partitions, rollup, seed, alert and command persistence, crash recovery | Testcontainers with PostgreSQL 16 | `make test`, every push |
@@ -107,7 +107,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   *Done when:* `pnpm --dir web lint && pnpm --dir web test && pnpm --dir web build` passes. *Commit:* `chore(web): scaffold Next.js app with Vitest`
 - [x] **E0.5 Add the Makefile and linters**
 
-  Targets: `doctor`, `lint` (golangci-lint, `go vet`, web ESLint), `test` (`go test -race ./...` including the Testcontainers integration tests, plus the C and web tests; needs Docker running), `test-unit` (the same without the Docker-based tests, for a fast loop), `up`, `down`, `logs`, `reset` (down and delete volumes), and placeholders for `coverage` (E0.8), `e2e` and `load`. Commit a `.golangci.yml` with a sensible default set.
+  Targets: `doctor`, `lint` (golangci-lint, `go vet`, web ESLint), `test` (`go test -race ./...` including the Testcontainers integration tests, plus the C and web tests; needs Docker running), `test-unit` (the same without the Docker-based tests, for a fast loop; it builds the C tests natively, with UBSan only on macOS because Apple clang's AddressSanitizer hangs on macOS 27), `up`, `down`, `logs`, `reset` (down and delete volumes), and placeholders for `coverage` (E0.8), `e2e` and `load`. Commit a `.golangci.yml` with a sensible default set.
 
   *Done when:* `make lint test` passes. *Commit:* `chore: Makefile with lint and test targets`
 - [x] **E0.6 Compose with PostgreSQL**
@@ -120,7 +120,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   GitHub Actions workflow on every push: set up Go and Node, run `make lint test`, and build the Docker images (no push).
 
   *Done when:* the workflow is green on `main`. *Commit:* `ci: lint, test and image build on push`
-- [ ] **E0.8 Test harness and coverage reporting**
+- [x] **E0.8 Test harness and coverage reporting**
 
   Set up every kind of test from the Testing strategy before there is code to test. Go: `internal/testutil` with a fake clock, a Testcontainers PostgreSQL helper (one container per package), a WebSocket test client and golden-file helpers; add `pgregory.net/rapid` for property tests. C: a small test runner in `kernel/tests`, built with AddressSanitizer and UBSan, and with `gcov` for coverage. Web: MSW for API mocks, a fake `LiveSocket`, `vitest-axe`, and Vitest coverage with the V8 provider. Install Playwright with a config that runs against `make up`. `make coverage` merges the Go (`-coverpkg=./...`), C and web reports into `coverage/index.html` plus a one-line total. CI uploads the report and fails if the total drops below `coverage/floor.txt`, which only ever goes up. Start `docs/TESTING.md` with how to run each kind of test.
 

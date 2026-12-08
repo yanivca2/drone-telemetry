@@ -27,15 +27,16 @@ The Makefile runs everything; `make help` lists the targets.
 
 ```sh
 make lint         # golangci-lint, go vet, ESLint and the TypeScript check
-make test         # all tests: Go (with the race detector), C and web; needs Docker running
-make test-unit    # the same without the Docker-based integration tests, for a fast loop
+make test         # all tests: Go (race detector, integration), C (Linux container) and web; needs Docker running
+make test-unit    # the fast loop without Docker: no integration tests, C built natively
+make coverage     # all tests with coverage; report in coverage/index.html, fails below coverage/floor.txt
 make doctor       # check the toolchain
 make images       # build the stack's Docker images
 ```
 
-GitHub Actions runs `make lint`, `make test` and `make images` on every push (`.github/workflows/ci.yml`).
+GitHub Actions runs `make lint`, `make coverage` and `make images` on every push (`.github/workflows/ci.yml`) and keeps the coverage report as a build artifact.
 
-Go tests that need Docker (Testcontainers) start with the build constraint `//go:build integration`, so `make test` runs them and `make test-unit` skips them. The first web target installs the web dependencies with pnpm.
+[docs/TESTING.md](docs/TESTING.md) explains each kind of test, the test helpers and the coverage floor. In short: Go tests that need Docker start with `//go:build integration`; the C tests run in a Linux container under `make test` (with AddressSanitizer and UBSan) and natively under `make test-unit` (UBSan only on macOS, where Apple clang's AddressSanitizer hangs); browser tests need `pnpm --dir web exec playwright install chromium` once.
 
 ## Run the stack
 
@@ -84,5 +85,7 @@ internal/    shared and server packages: contract (agent-server JSON types), ing
 web/         Next.js dashboard
 deploy/      Docker Compose file and shared settings (.env)
 docs/        implementation plan and design docs
-scripts/     developer scripts (doctor.sh)
+scripts/     developer scripts (doctor, coverage)
+kernel/      C kernel header, mock log generator and their tests
+coverage/    coverage floor (floor.txt); make coverage writes the report here
 ```

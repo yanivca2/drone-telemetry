@@ -39,3 +39,10 @@ test-results/
 
 # Claude Code agents and settings (kept local)
 .claude/
+
+# C build output
+kernel/build/
+
+# Coverage reports (the floor is tracked)
+/coverage/*
+!/coverage/floor.txt

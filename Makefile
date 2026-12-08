@@ -3,18 +3,30 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
+# Testcontainers ignores Docker contexts (OrbStack, Colima), so point it at the
+# active context's socket unless DOCKER_HOST is already set.
+ifeq ($(origin DOCKER_HOST),undefined)
+  DOCKER_CONTEXT_HOST := $(shell docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null)
+  ifneq ($(DOCKER_CONTEXT_HOST),)
+    export DOCKER_HOST := $(DOCKER_CONTEXT_HOST)
+  endif
+endif
+
 # Go tests that need Docker (Testcontainers) carry this build tag;
 # `make test` runs them and `make test-unit` leaves them out.
 INTEGRATION_TAG := integration
 
 WEB         := web
+CTEST_IMAGE := drone-telemetry-ctest
+# Runs a command in the C test image with the repository at /src, as the current user.
+CTEST_RUN   := docker run --rm --volume $(CURDIR):/src --workdir /src --user $(shell id -u):$(shell id -g) $(CTEST_IMAGE)
 COMPOSE_DIR := deploy
 # deploy/.env holds the shared defaults; an untracked deploy/.env.local overrides them per machine.
 ENV_FILES   := --env-file $(COMPOSE_DIR)/.env $(if $(wildcard $(COMPOSE_DIR)/.env.local),--env-file $(COMPOSE_DIR)/.env.local)
 COMPOSE     := docker compose --file $(COMPOSE_DIR)/docker-compose.yml $(ENV_FILES)
 
-.PHONY: help doctor lint lint-go lint-web test test-unit test-go test-go-unit test-c test-web \
-        web-deps up down logs reset images coverage e2e load
+.PHONY: help doctor lint lint-go lint-web test test-unit test-go test-go-unit test-c test-c-unit test-web \
+        docker-check ctest-image web-deps up down logs reset images coverage e2e load
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9][a-z0-9-]*:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -38,18 +50,28 @@ lint-web: web-deps
 
 test: test-go test-c test-web ## Run every test, including Docker-based integration tests
 
-test-unit: test-go-unit test-c test-web ## Run the tests that don't need Docker (fast loop)
+test-unit: test-go-unit test-c-unit test-web ## Run the tests that don't need Docker (fast loop)
 
-test-go:
+docker-check:
 	@docker info >/dev/null 2>&1 || { echo "Docker is not running: start OrbStack or Docker Desktop, or use 'make test-unit'." >&2; exit 1; }
+
+test-go: docker-check
 	go test -race -tags $(INTEGRATION_TAG) ./...
 
 test-go-unit:
 	go test -race ./...
 
-# The C tests arrive with the kernel code (E1.2, E0.8); until then there is nothing to run.
-test-c:
-	@if [ -f kernel/Makefile ]; then $(MAKE) -C kernel test; else echo "test-c: no kernel/ yet, skipping"; fi
+# C tests in a Linux container with gcc, AddressSanitizer and UBSan, as in CI.
+test-c: ctest-image
+	$(CTEST_RUN) make -C kernel test
+
+# C tests built natively; on macOS with UBSan only (see kernel/Makefile).
+test-c-unit:
+	$(MAKE) -C kernel test
+
+# The C test image (kernel/tests/Dockerfile) also runs the coverage merge.
+ctest-image: docker-check
+	@docker build --quiet --tag $(CTEST_IMAGE) kernel/tests >/dev/null
 
 test-web: web-deps
 	pnpm --dir $(WEB) test
@@ -60,6 +82,19 @@ web-deps: $(WEB)/node_modules/.modules.yaml
 $(WEB)/node_modules/.modules.yaml: $(WEB)/package.json $(WEB)/pnpm-lock.yaml
 	pnpm --dir $(WEB) install --frozen-lockfile
 	@touch $@
+
+# ---- Coverage ------------------------------------------------------------
+
+# Runs every test (as `make test` does) with coverage, merges the Go, C and web
+# reports into coverage/index.html and fails if the total is below coverage/floor.txt.
+coverage: docker-check ctest-image web-deps ## Run all tests with coverage; report in coverage/index.html
+	@mkdir -p coverage
+	go test -race -covermode=atomic -tags $(INTEGRATION_TAG) -coverpkg=./... -coverprofile=coverage/go.out ./...
+	go tool gcov2lcov -infile coverage/go.out -outfile coverage/go.lcov
+	pnpm --dir $(WEB) coverage
+	$(CTEST_RUN) make -C kernel coverage
+	$(CTEST_RUN) scripts/coverage-merge.sh
+	@scripts/coverage-floor.sh
 
 # ---- Stack ---------------------------------------------------------------
 
@@ -79,9 +114,6 @@ images: ## Build the stack's Docker images without starting them
 	$(COMPOSE) build
 
 # ---- Placeholders --------------------------------------------------------
-
-coverage: ## Merged Go, C and web coverage report (E0.8)
-	@echo "coverage: not set up yet; E0.8 adds the merged report." >&2; exit 1
 
 e2e: ## End-to-end drills against the running stack
 	@echo "e2e: no drills yet; [E2E] tasks add theirs here."
