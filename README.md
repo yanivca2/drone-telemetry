@@ -34,6 +34,21 @@ make doctor       # check the toolchain
 
 Go tests that need Docker (Testcontainers) start with the build constraint `//go:build integration`, so `make test` runs them and `make test-unit` skips them. The first web target installs the web dependencies with pnpm.
 
+## Run the stack
+
+Docker Compose runs the stack from `deploy/docker-compose.yml`. For now it holds PostgreSQL 16 only.
+
+```sh
+make up       # build and start in the background
+make logs     # follow the logs
+make down     # stop, keeping the data
+make reset    # stop and delete the data volume
+```
+
+Shared settings live in `deploy/.env`. To override one on your machine, put it in `deploy/.env.local`, which git ignores; `make up` reads it after `deploy/.env`. For example, `POSTGRES_PORT=55432` moves PostgreSQL off port 5432 if that port is taken. Connect with `psql postgres://fleet:fleet@localhost:5432/fleet`.
+
+## Work on the Go code
+
 The Go code is one module, `drone-telemetry`, at the repository root. To work on it directly:
 
 ```sh
@@ -42,6 +57,8 @@ go test -race ./...       # run the Go unit tests with the race detector
 go run ./cmd/server       # start the central server (stop with Ctrl-C)
 go run ./cmd/simulator    # start the drone simulator
 ```
+
+## Work on the web dashboard
 
 The web dashboard is a Next.js app in `web/` and needs Node.js 26 or later:
 
@@ -62,6 +79,7 @@ agent/       edge agent: decoder, rings, shipper, command poller
 simulator/   drone model, fleet, scenarios, chaos layer, control API
 internal/    shared and server packages: contract (agent-server JSON types), ingest, shard, store, ..., testutil
 web/         Next.js dashboard
+deploy/      Docker Compose file and shared settings (.env)
 docs/        implementation plan and design docs
 scripts/     developer scripts (doctor.sh)
 ```

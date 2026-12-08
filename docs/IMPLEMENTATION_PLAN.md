@@ -110,7 +110,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Targets: `doctor`, `lint` (golangci-lint, `go vet`, web ESLint), `test` (`go test -race ./...` including the Testcontainers integration tests, plus the C and web tests; needs Docker running), `test-unit` (the same without the Docker-based tests, for a fast loop), `up`, `down`, `logs`, `reset` (down and delete volumes), and placeholders for `coverage` (E0.8), `e2e` and `load`. Commit a `.golangci.yml` with a sensible default set.
 
   *Done when:* `make lint test` passes. *Commit:* `chore: Makefile with lint and test targets`
-- [ ] **E0.6 Compose with PostgreSQL**
+- [x] **E0.6 Compose with PostgreSQL**
 
   `deploy/docker-compose.yml` with a `postgres:16` service, a named volume and a `pg_isready` health check. Add `deploy/.env` with the shared defaults: start with `DRONE_COUNT=10` (E5.8 raises it to 1,000) and take the rest from the high-level design's settings table. `make up` runs `docker compose --env-file deploy/.env up --build -d`. When an untracked `deploy/.env.local` exists, `make up` passes it as a second `--env-file`, for per-machine overrides such as `C_KERNEL_DRONES` (E3.4).
 

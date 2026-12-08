@@ -9,7 +9,9 @@ INTEGRATION_TAG := integration
 
 WEB         := web
 COMPOSE_DIR := deploy
-COMPOSE     := docker compose --file $(COMPOSE_DIR)/docker-compose.yml --env-file $(COMPOSE_DIR)/.env
+# deploy/.env holds the shared defaults; an untracked deploy/.env.local overrides them per machine.
+ENV_FILES   := --env-file $(COMPOSE_DIR)/.env $(if $(wildcard $(COMPOSE_DIR)/.env.local),--env-file $(COMPOSE_DIR)/.env.local)
+COMPOSE     := docker compose --file $(COMPOSE_DIR)/docker-compose.yml $(ENV_FILES)
 
 .PHONY: help doctor lint lint-go lint-web test test-unit test-go test-go-unit test-c test-web \
         web-deps up down logs reset coverage e2e load
