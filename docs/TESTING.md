@@ -9,7 +9,7 @@ How to run each kind of test, and the helpers to use when writing them. The impl
 | `make test` | Every test: Go (with the race detector, including integration tests), C (in a Linux container, with AddressSanitizer and UBSan) and web | Docker running |
 | `make test-unit` | The fast loop: Go without integration tests, C built natively, web | Nothing beyond the toolchain |
 | `make coverage` | Everything `make test` runs, with coverage; writes `coverage/index.html` and fails below the floor | Docker running |
-| `make e2e` | End-to-end drills against the running stack (`make up` first) | Docker running |
+| `make e2e` | End-to-end drills: starts the stack with `make up`, runs `tests/e2e/smoke.sh`, then the Playwright browser tests | Docker running |
 | `make load` | The 1,000-drone load test (E13.4) | Docker running |
 
 CI runs `make lint`, `make coverage` and `make images` on every push, and uploads the coverage report as the `coverage-report` artifact.
@@ -66,9 +66,15 @@ The tests for the kernel header and the mock generator live in `kernel/tests`. E
 
 | Helper | Use it for |
 | --- | --- |
-| MSW (`web/test/msw`) | REST mocks. Shared handlers go in `handlers.ts`; a test overrides one with `server.use(http.get(...))`. A request without a handler fails with a network error, and the test fails when it ends, even if the code swallowed the error. A test that makes one on purpose removes it with `takeUnhandled()`. |
+| MSW (`web/test/msw`) | REST mocks. Shared handlers go in `handlers.ts`; a test overrides one with `server.use(http.get(...))`. A request without a handler never reaches the network (MSW answers it with a 500), and the test fails when it ends, even if the code swallowed the error. A test that makes one on purpose removes it with `takeUnhandled()`. |
 | `installFakeLiveServer(url)` (`web/test/fakeLiveServer.ts`) | A fake of the server's WebSocket endpoint (mock-socket) for testing `LiveSocket`: it records what the client sends, and `send` and `disconnectAll` push events and drops. It is removed automatically when the test ends; `restore()` removes it earlier, to simulate the server going away. |
 | `axe` from `vitest-axe` | Accessibility: `expect(await axe(container)).toHaveNoViolations()`. |
+
+## End-to-end drills
+
+`make e2e` runs every drill against the stack from Docker Compose. Each task tagged [E2E] in the plan adds its drill to that target.
+
+- `tests/e2e/smoke.sh` runs `make up`, checks `/healthz`, and waits until a WebSocket client receives a log line, all within 30 s. The client is `tests/e2e/wswait`, a small Go program you can also run on its own: `go run ./tests/e2e/wswait -stream telemetry`.
 
 **Browser tests** use Playwright and live in `web/e2e/*.spec.ts`. They run against the stack from `make up` (the web service on port 3000):
 
@@ -85,6 +91,6 @@ pnpm --dir web e2e                                # BASE_URL=http://host:port to
 - C: gcov data from the container build, collected with `lcov`.
 - Web: Vitest's V8 provider (`pnpm --dir web coverage` alone writes `web/coverage/index.html`).
 
-It prints one line, `Total line coverage: N% (covered of total lines)`. Excluded from the total: entry-point wiring (`cmd/`), the shared test helpers (`internal/testutil/`) and generated code (`layout_gen.go`, `web/lib/types.ts`).
+It prints one line, `Total line coverage: N% (covered of total lines)`. Excluded from the total: entry-point wiring (`cmd/`), the shared test helpers (`internal/testutil/`), the end-to-end test tools (`tests/`) and generated code (`layout_gen.go`, `web/lib/types.ts`).
 
 **The floor.** `coverage/floor.txt` holds the lowest total that passes; `make coverage` and CI fail below it. It only ever goes up: when a change raises the total, raise the floor to the new total in the same commit. CI also fails if a commit lowers `floor.txt` compared with `main`. The aim is 100% of hand-written logic; any gaps left at the end are listed here with a reason (E13.6).

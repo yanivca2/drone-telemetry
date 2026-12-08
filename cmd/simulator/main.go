@@ -33,6 +33,7 @@ type Config struct {
 	RestartDelay      time.Duration // GENERATOR_RESTART_DELAY: pause before restarting an exited generator
 	StopTimeout       time.Duration // GENERATOR_STOP_TIMEOUT: time a generator gets to exit after SIGTERM
 	LogLevel          string        // LOG_LEVEL: debug, info, warn or error
+	ReadyFile         string        // READY_FILE: if set, created once the simulator is ready (for health checks)
 }
 
 func loadConfig(env *config.Env) (Config, error) {
@@ -45,6 +46,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		RestartDelay:      env.Duration("GENERATOR_RESTART_DELAY", time.Second),
 		StopTimeout:       env.Duration("GENERATOR_STOP_TIMEOUT", 5*time.Second),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
+		ReadyFile:         env.String("READY_FILE", ""),
 	}
 	return cfg, env.Err()
 }
@@ -93,8 +95,17 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		RestartDelay:  cfg.RestartDelay,
 		StopTimeout:   cfg.StopTimeout,
 		OnReady: func() {
+			if cfg.ReadyFile != "" {
+				if werr := os.WriteFile(cfg.ReadyFile, nil, 0o600); werr != nil {
+					logger.Error("cannot write the ready file", "path", cfg.ReadyFile, "err", werr)
+				}
+			}
 			logger.Info("ready", "drone_id", droneID, "server_url", cfg.ServerURL, "generator", generator)
 		},
+	}
+	if cfg.ReadyFile != "" {
+		_ = os.Remove(cfg.ReadyFile) // not ready until this run says so
+		defer func() { _ = os.Remove(cfg.ReadyFile) }()
 	}
 	err = simulator.RunDrone(ctx, drone, logger)
 	if ctx.Err() != nil {

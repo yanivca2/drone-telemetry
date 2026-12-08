@@ -26,7 +26,7 @@ export function LiveFeed({ url }: { url: string }) {
 
   return (
     <div className="flex w-full max-w-5xl flex-col gap-6">
-      <p role="status" className="text-sm text-zinc-600 dark:text-zinc-400">
+      <p role="status" aria-label="Connection" className="text-sm text-zinc-600 dark:text-zinc-400">
         {connectionLabels[connection]}
       </p>
 

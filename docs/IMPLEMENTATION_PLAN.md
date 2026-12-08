@@ -162,7 +162,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   The home page connects to `/ws` and shows the last 200 log lines and a card with the latest telemetry values. It is deliberately plain; the real views come in E6 and E7.
 
   *Done when:* a component test renders lines from a mocked socket. *Commit:* `feat(web): v0 live log list`
-- [ ] **E1.7 Containerise the whole stack \[E2E\]**
+- [x] **E1.7 Containerise the whole stack \[E2E\]**
 
   Multi-stage Dockerfiles: the server; the simulator, with `mockgen` compiled in a build stage; and the web app as a standalone build. Add health checks and `depends_on: condition: service_healthy`. Add `tests/e2e/smoke.sh`, which runs `make up`, checks `/healthz` and waits until a WebSocket client receives a log line, with a 30 s limit. `make e2e` runs it; every later drill joins the same target. Add a first Playwright test that opens the dashboard and sees a log line arrive.
 

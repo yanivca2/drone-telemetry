@@ -1,0 +1,17 @@
+# Keep build contexts small and free of local artifacts.
+.git
+.github
+.claude
+coverage
+docs
+**/node_modules
+web/.next
+web/coverage
+web/playwright-report
+web/test-results
+kernel/build
+deploy/.env.local
+**/.DS_Store
+web/.env*.local
+web/*.tsbuildinfo
+web/next-env.d.ts

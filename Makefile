@@ -98,8 +98,8 @@ coverage: docker-check ctest-image web-deps ## Run all tests with coverage; repo
 
 # ---- Stack ---------------------------------------------------------------
 
-up: ## Build and start the stack in the background
-	$(COMPOSE) up --build -d
+up: ## Build and start the stack; returns once every service is healthy
+	$(COMPOSE) up --build --detach --wait
 
 down: ## Stop the stack, keeping its data
 	$(COMPOSE) down
@@ -115,8 +115,11 @@ images: ## Build the stack's Docker images without starting them
 
 # ---- Placeholders --------------------------------------------------------
 
-e2e: ## End-to-end drills against the running stack
-	@echo "e2e: no drills yet; [E2E] tasks add theirs here."
+# Every [E2E] task adds its drill here, so one command runs them all.
+e2e: web-deps ## End-to-end drills: start the stack, then the smoke drill and browser tests
+	tests/e2e/smoke.sh
+	pnpm --dir $(WEB) exec playwright install chromium
+	pnpm --dir $(WEB) e2e
 
 load: ## Load test with 1,000 drones (E13.4)
 	@echo "load: no load test yet; E13.4 adds it."

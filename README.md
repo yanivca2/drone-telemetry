@@ -41,16 +41,19 @@ GitHub Actions runs `make lint`, `make coverage` and `make images` on every push
 
 ## Run the stack
 
-Docker Compose runs the stack from `deploy/docker-compose.yml`. For now it holds PostgreSQL 16 only.
+Docker Compose runs four containers from `deploy/docker-compose.yml`: PostgreSQL 16, the central server, the drone simulator (with the C mock kernel) and the web dashboard. Health checks order the start-up.
 
 ```sh
-make up       # build and start in the background
+make up       # build and start everything; returns once every service is healthy
+make e2e      # end-to-end drills: the smoke test and the browser tests
 make logs     # follow the logs
 make down     # stop, keeping the data
 make reset    # stop and delete the data volume
 ```
 
-Shared settings live in `deploy/.env`. To override one on your machine, put it in `deploy/.env.local`, which git ignores; `make up` reads it after `deploy/.env`. For example, `POSTGRES_PORT=55432` moves PostgreSQL off port 5432 if that port is taken. Connect with `psql postgres://fleet:fleet@localhost:5432/fleet`.
+Then open the dashboard at http://localhost:3000: kernel log lines from the simulated drone `drn-0001` arrive live. The server listens on http://localhost:8080 (`/healthz`, `/v1/ingest`, `/ws`).
+
+Shared settings live in `deploy/.env`. To override one on your machine, put it in `deploy/.env.local`, which git ignores; `make up` reads it after `deploy/.env`. A setting reaches a container only once `deploy/docker-compose.yml` passes it to that service under `environment:`; each task wires in the settings its service starts reading. For example, `POSTGRES_PORT=55432` moves PostgreSQL off port 5432 if that port is taken. Connect with `psql postgres://fleet:fleet@localhost:5432/fleet`.
 
 ## Work on the Go code
 

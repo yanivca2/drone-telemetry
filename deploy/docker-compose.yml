@@ -1,6 +1,7 @@
 # The drone telemetry stack. Run it with `make up`, which passes deploy/.env
 # (and deploy/.env.local, if present) as environment files.
 # Defaults after ":-" apply when a variable is not set in either file.
+# Only variables listed under a service's `environment:` reach that service.
 name: drone-telemetry
 
 services:
@@ -15,11 +16,78 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready --username=$${POSTGRES_USER} --dbname=$${POSTGRES_DB}"]
+      # Over TCP: during first-time setup a temporary server listens on the
+      # Unix socket only, and must not count as ready.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 --username=$${POSTGRES_USER} --dbname=$${POSTGRES_DB}"]
       interval: 2s
       timeout: 5s
       retries: 30
       start_period: 10s
+    restart: unless-stopped
+
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/docker/server.Dockerfile
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-10s}
+      WS_CLIENT_BUFFER: ${WS_CLIENT_BUFFER:-1024}
+      WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-localhost:3000,127.0.0.1:3000}
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 60s
+    # More than SHUTDOWN_TIMEOUT, so a graceful stop is never cut short.
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  simulator:
+    build:
+      context: ..
+      dockerfile: deploy/docker/simulator.Dockerfile
+    # Reaps exited mock generators (each drone's kernel is a child process).
+    init: true
+    environment:
+      SERVER_URL: http://server:8080
+      TELEMETRY_INTERVAL: ${TELEMETRY_INTERVAL:-1s}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      READY_FILE: /tmp/simulator.ready
+    depends_on:
+      server:
+        condition: service_healthy
+    healthcheck:
+      # The simulator creates this file once its drones are ready.
+      test: ["CMD", "test", "-f", "/tmp/simulator.ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    stop_grace_period: 15s
+    restart: unless-stopped
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/docker/web.Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8080}
+    ports:
+      - "3000:3000"
+    depends_on:
+      server:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
     restart: unless-stopped
 
 volumes:

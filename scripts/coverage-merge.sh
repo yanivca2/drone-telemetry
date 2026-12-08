@@ -19,10 +19,11 @@ sed 's|^SF:|SF:web/|' web/coverage/lcov.info > "$parts/web.lcov"
 sed "s|^SF:$PWD/|SF:|" kernel/build/Linux/coverage.lcov > "$parts/c.lcov"
 
 # What the coverage goal does not cover: entry-point wiring, shared test
-# helpers and generated code.
+# helpers, end-to-end test tools and generated code.
 exclude=(
   'cmd/*'
   'internal/testutil/*'
+  'tests/*'
   '*/layout_gen.go'
   'web/lib/types.ts'
 )

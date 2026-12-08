@@ -98,3 +98,45 @@ func TestMainExitsCleanlyOnSIGTERM(t *testing.T) {
 		}
 	}
 }
+
+func TestReadyFileExistsOnlyWhileReady(t *testing.T) {
+	ready := filepath.Join(t.TempDir(), "ready")
+	if err := os.WriteFile(ready, nil, 0o600); err != nil { // a stale file from an earlier run
+		t.Fatal(err)
+	}
+	cfg, _ := loadConfig(config.FromMap(map[string]string{
+		"SERVER_URL": "http://127.0.0.1:1", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": "true", "READY_FILE": ready,
+	}))
+	var logs testutil.SyncBuffer
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), cfg) }()
+
+	testutil.Eventually(t, 2*time.Second, func() bool { return strings.Contains(logs.String(), `"msg":"ready"`) })
+	if _, err := os.Stat(ready); err != nil {
+		t.Fatalf("ready file missing while ready: %v", err)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ready); !os.IsNotExist(err) {
+		t.Fatalf("ready file left after stopping: %v", err)
+	}
+}
+
+func TestReadyFileThatCannotBeWrittenIsLogged(t *testing.T) {
+	cfg, _ := loadConfig(config.FromMap(map[string]string{
+		"SERVER_URL": "http://127.0.0.1:1", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": "true",
+		"READY_FILE": filepath.Join(t.TempDir(), "missing-dir", "ready"),
+	}))
+	var logs testutil.SyncBuffer
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), cfg) }()
+	testutil.Eventually(t, 2*time.Second, func() bool { return strings.Contains(logs.String(), "cannot write the ready file") })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
