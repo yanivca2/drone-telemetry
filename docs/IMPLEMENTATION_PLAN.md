@@ -46,7 +46,8 @@ Work through the tasks top to bottom. Each task is one commit that leaves the sy
 kernel/      kernel_log.h, mockgen.c, Makefile, golden records
 agent/       Go: decoder, rings, shipper, command poller
 simulator/   Go: drone model, fleet, scenarios, chaos layer, control API
-server/      Go: ingest, shards, alerts, commands, stream, api, store, seed
+cmd/         Go: entry points (server, simulator)
+internal/    Go: contract, ingest, shard, fleet, alerts, commands, stream, api, store, seed, obs, testutil
 web/         Next.js dashboard
 deploy/      docker-compose.yml, .env, alerts.yaml
 tests/       end-to-end and load tests
@@ -94,9 +95,9 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Create a private GitHub repository. Add a `README.md` stub (title, one-line summary, "Setup" heading), `.gitignore` (Go, Node, C objects, `.env.local`), `.editorconfig`, and `scripts/doctor.sh`, which checks the tool versions from E0.1 and prints what is missing.
 
   *Done when:* `./scripts/doctor.sh` passes on your machine. *Commit:* `chore: initial repository with doctor script`
-- [ ] **E0.3 Lay out the monorepo**
+- [x] **E0.3 Lay out the monorepo**
 
-  One Go module at the root (`go.mod`) with the `agent/`, `simulator/`, `server/` folders from the layout above. Add `cmd/server/main.go` and `cmd/simulator/main.go`, each starting, logging "ready" with `log/slog`, and exiting cleanly on `SIGTERM`. Add `internal/contract/` for the JSON types shared by agent and server (empty for now).
+  One Go module at the root (`go.mod`) with the `agent/`, `simulator/`, `cmd/` and `internal/` folders from the layout above (server packages live in `internal/`, as in the central-server design). Add `cmd/server/main.go` and `cmd/simulator/main.go`, each starting, logging "ready" with `log/slog`, and exiting cleanly on `SIGTERM`. Add `internal/contract/` for the JSON types shared by agent and server (empty for now).
 
   *Done when:* `go build ./...` and `go test ./...` pass. *Commit:* `chore: monorepo skeleton with server and simulator entry points`
 - [ ] **E0.4 Scaffold the web app**
@@ -286,7 +287,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 - [ ] **E5.1 Schema and migrations**
 
-  Plain SQL migrations under `server/store/migrations`, applied at startup with `golang-migrate`. They contain the data layer doc's schema: tables, `point` locations, the GiST index, unique keys, partial indexes, and hourly partitioning for `telemetry` and `logs`.
+  Plain SQL migrations under `internal/store/migrations`, applied at startup with `golang-migrate`. They contain the data layer doc's schema: tables, `point` locations, the GiST index, unique keys, partial indexes, and hourly partitioning for `telemetry` and `logs`.
 
   *Done when:* a Testcontainers test migrates an empty database up and back down. *Commit:* `feat(store): schema migrations`
 - [ ] **E5.2 Batch writer**
@@ -565,12 +566,12 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 - [ ] **E12.1 Seed history generator**
 
-  `server/seed/gen` is a pure package that builds the whole seed in memory, with no database. It fast-forwards the drone model from E3.1 over the past 24 h for every drone, with the same `SIM_SEED` and timestamps counted back from start-up, so the history shows real flight and charging cycles. Some drones fly the anomalous scenario, giving about 200 breach episodes. The alert state machine from E8.2 runs over the generated frames to produce the Resolved alerts, so each one matches a spike in the history. The generator also produces: commands that fit the history (a Completed Return to Base is followed by RETURNING); the last 15 min of INFO-and-up logs for online drones; for the ten Offline drones (`drn-9001` … `drn-9010`), history and final logs (weakening signal, a few WARN lines) that stop about 90 min before start-up; and, for the three Warning drones (`drn-0007`, `drn-0013`, `drn-0021`), history that ends mid-breach with an Active `motor_overheat` and an Acknowledged `low_battery` alert.
+  `internal/seed/gen` is a pure package that builds the whole seed in memory, with no database. It fast-forwards the drone model from E3.1 over the past 24 h for every drone, with the same `SIM_SEED` and timestamps counted back from start-up, so the history shows real flight and charging cycles. Some drones fly the anomalous scenario, giving about 200 breach episodes. The alert state machine from E8.2 runs over the generated frames to produce the Resolved alerts, so each one matches a spike in the history. The generator also produces: commands that fit the history (a Completed Return to Base is followed by RETURNING); the last 15 min of INFO-and-up logs for online drones; for the ten Offline drones (`drn-9001` … `drn-9010`), history and final logs (weakening signal, a few WARN lines) that stop about 90 min before start-up; and, for the three Warning drones (`drn-0007`, `drn-0013`, `drn-0021`), history that ends mid-breach with an Active `motor_overheat` and an Acknowledged `low_battery` alert.
 
   *Done when:* unit and property tests show that every Resolved alert has a matching breach, Offline drones have no data after their last-seen time, every value is within the model's ranges, and the same seed gives identical output. *Commit:* `feat(seed): model-based seed history generator`
 - [ ] **E12.2 Seed writer**
 
-  `server/seed` writes the generated set once, when `drones` is empty, in one transaction using `COPY`: drone rows, 24 h of `telemetry_1m`, the last 15 min of raw `telemetry`, logs, alerts and commands. It logs how long seeding took.
+  `internal/seed` writes the generated set once, when `drones` is empty, in one transaction using `COPY`: drone rows, 24 h of `telemetry_1m`, the last 15 min of raw `telemetry`, logs, alerts and commands. It logs how long seeding took.
 
   *Done when:* an integration test seeds an empty database twice and the second run changes nothing, and seeding the full fleet takes under 20 s on a laptop. *Commit:* `feat(seed): idempotent seed writer`
 - [ ] **E12.3 Live data continues the seeded history**

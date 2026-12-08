@@ -20,3 +20,25 @@ Then check that everything is in place:
 ```sh
 ./scripts/doctor.sh
 ```
+
+## Build and test
+
+The Go code is one module, `drone-telemetry`, at the repository root:
+
+```sh
+go build ./...            # build everything
+go test -race ./...       # run the Go tests with the race detector
+go run ./cmd/server       # start the central server (stop with Ctrl-C)
+go run ./cmd/simulator    # start the drone simulator
+```
+
+## Repository layout
+
+```text
+cmd/         entry points: server, simulator
+agent/       edge agent: decoder, rings, shipper, command poller
+simulator/   drone model, fleet, scenarios, chaos layer, control API
+internal/    shared and server packages: contract (agent-server JSON types), ingest, shard, store, ..., testutil
+docs/        implementation plan and design docs
+scripts/     developer scripts (doctor.sh)
+```
