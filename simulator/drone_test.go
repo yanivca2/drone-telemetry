@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,25 +17,8 @@ import (
 	"drone-telemetry/agent"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/testutil"
+	"drone-telemetry/internal/testutil/kerneltest"
 )
-
-// buildMockgen compiles the real C generator for the test.
-func buildMockgen(t *testing.T) string {
-	t.Helper()
-	cc, err := exec.LookPath("cc")
-	if err != nil {
-		if os.Getenv("CI") != "" {
-			t.Fatal("no C compiler in CI")
-		}
-		t.Skip("no C compiler")
-	}
-	bin := filepath.Join(t.TempDir(), "mockgen")
-	out, err := exec.CommandContext(t.Context(), cc, "-std=c11", "-Wall", "-Werror", "-O2", "-o", bin, "../kernel/mockgen.c").CombinedOutput() //nolint:gosec // G204: fixed arguments.
-	if err != nil {
-		t.Fatalf("compile mockgen: %v\n%s", err, out)
-	}
-	return bin
-}
 
 type logCollector struct {
 	mu   sync.Mutex
@@ -69,16 +51,6 @@ func (c *logCollector) count() int {
 	return len(c.logs)
 }
 
-// shortDir returns a directory short enough for Unix socket paths on macOS.
-func shortDir(t *testing.T) string {
-	dir, err := os.MkdirTemp("", "sim")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
-}
-
 func droneConfig(serverURL, generator, socketDir string) DroneConfig {
 	return DroneConfig{
 		Agent:         agent.Config{DroneID: "drn-0001", ServerURL: serverURL, TelemetryInterval: time.Hour, RequestTimeout: 5 * time.Second},
@@ -93,7 +65,7 @@ func alive(pid int) bool { return syscall.Kill(pid, 0) == nil }
 
 func TestDroneShipsGeneratorLogsAndRestartsTheGenerator(t *testing.T) {
 	collector := newLogCollector(t)
-	cfg := droneConfig(collector.url, buildMockgen(t), shortDir(t))
+	cfg := droneConfig(collector.url, kerneltest.BuildMockgen(t), kerneltest.ShortDir(t))
 	pids := make(chan int, 10)
 	cfg.OnGeneratorStart = func(pid int) {
 		select {
@@ -146,7 +118,7 @@ func TestDroneShipsGeneratorLogsAndRestartsTheGenerator(t *testing.T) {
 }
 
 func TestDroneKeepsRetryingAMissingGenerator(t *testing.T) {
-	cfg := droneConfig("http://127.0.0.1:1", filepath.Join(t.TempDir(), "no-such-mockgen"), shortDir(t))
+	cfg := droneConfig("http://127.0.0.1:1", filepath.Join(t.TempDir(), "no-such-mockgen"), kerneltest.ShortDir(t))
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	if err := RunDrone(ctx, cfg, slog.New(slog.DiscardHandler)); err != nil {
@@ -158,12 +130,12 @@ func TestDroneConfigErrors(t *testing.T) {
 	ctx := t.Context()
 	logger := slog.New(slog.DiscardHandler)
 
-	cfg := droneConfig("http://x", "", shortDir(t))
+	cfg := droneConfig("http://x", "", kerneltest.ShortDir(t))
 	if err := RunDrone(ctx, cfg, logger); err == nil {
 		t.Error("empty GeneratorPath accepted")
 	}
 
-	cfg = droneConfig("not a url", "/bin/true", shortDir(t))
+	cfg = droneConfig("not a url", "/bin/true", kerneltest.ShortDir(t))
 	if err := RunDrone(ctx, cfg, logger); err == nil {
 		t.Error("bad agent config accepted")
 	}
@@ -177,7 +149,7 @@ func TestDroneConfigErrors(t *testing.T) {
 		t.Error("socket directory under a file accepted")
 	}
 
-	cfg = droneConfig("http://x", "/bin/true", shortDir(t))
+	cfg = droneConfig("http://x", "/bin/true", kerneltest.ShortDir(t))
 	cfg.Agent.DroneID = "drn-" + strings.Repeat("x", 200) // the socket path exceeds the OS limit
 	if err := RunDrone(ctx, cfg, logger); err == nil {
 		t.Error("unusable socket path accepted")
@@ -185,7 +157,7 @@ func TestDroneConfigErrors(t *testing.T) {
 }
 
 func TestOnReadyIsCalledOnceTheSocketIsOpen(t *testing.T) {
-	cfg := droneConfig("http://127.0.0.1:1", "/bin/true", shortDir(t))
+	cfg := droneConfig("http://127.0.0.1:1", "/bin/true", kerneltest.ShortDir(t))
 	ready := make(chan bool, 1)
 	cfg.OnReady = func() {
 		_, err := os.Stat(filepath.Join(cfg.SocketDir, "drn-0001.sock"))

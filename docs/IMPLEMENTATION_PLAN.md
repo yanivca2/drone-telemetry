@@ -174,7 +174,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As a reviewer, I can see that binary C structs are decoded into Go correctly and safely, and that a misbehaving generator never breaks the agent.
 
-- [ ] **E2.1 Complete the mock generator**
+- [x] **E2.1 Complete the mock generator**
 
   Add a realistic level mix (mostly DEBUG/INFO, some WARN, rare ERROR/CRITICAL), message templates, `error_code` and `flow_id` values, and a rate flag. Add the stdin control channel: `n` normal, `e` error episode, `s` log storm (×50 for 10 s), `q` quit. Seed the generator's randomness from a flag. C unit tests in `kernel/tests` cover the templates, the level mix and the control channel. The control channel is our own extra: nothing after the decoder may depend on it, because a different generator might not have it (E2.7).
 

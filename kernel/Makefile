@@ -40,8 +40,8 @@ MOCKGEN := $(BUILD)/mockgen
 
 all: $(MOCKGEN)
 
-$(MOCKGEN): mockgen.c kernel_log.h | $(BUILD)
-	$(CC) $(MOCKGEN_CFLAGS) -o $@ mockgen.c
+$(MOCKGEN): mockgen.c $(LIB_SRCS) $(wildcard *.h) | $(BUILD)
+	$(CC) $(MOCKGEN_CFLAGS) -o $@ mockgen.c $(LIB_SRCS)
 
 test: $(RUNNER)
 	@echo "C tests with -fsanitize=$(SANITIZERS)"

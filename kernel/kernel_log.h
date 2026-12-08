@@ -13,7 +13,7 @@
  *        0     8  timestamp   nanoseconds since the Unix epoch
  *        8     1  log_level   enum kernel_log_level
  *        9     3  (padding inserted by the compiler; contents undefined)
- *       12     4  error_code  0 when there is no error
+ *       12     4  error_code  a positive Linux errno value, 0 when there is no error
  *       16     4  flow_id     groups the events of one operation
  *       20   108  message     text, NUL-padded; not necessarily NUL-terminated
  *                             when it fills the whole array

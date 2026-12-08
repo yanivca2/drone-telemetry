@@ -50,6 +50,7 @@ go test -race -tags integration ./...
 | `testutil.SyncBuffer` | Capturing logs written by a goroutine under test. |
 | `testutil.RunAsHelperProcess`, `RunUntilSIGTERM` | Running a command's `main` as a real process and stopping it with `SIGTERM`. |
 | `pgtest` | Integration tests against PostgreSQL (above). |
+| `kerneltest` | The real C generator: `BuildMockgen` compiles `kernel/*.c`, `Start` runs it on a test socket and decodes its records, `Send` writes to its control channel. |
 | `wstest.Dial` | A WebSocket client for the server's live streams: `WriteJSON`, `ReadJSON`, `ExpectNoMessage` (also fails if the connection drops), `ExpectClose`. It always reads, so it always answers pings; testing the missed-pong rule needs a raw connection that stops reading. |
 
 ## C
@@ -58,6 +59,7 @@ The tests for the kernel header and the mock generator live in `kernel/tests`. E
 
 - `make test` builds and runs them in a Linux container (`kernel/tests/Dockerfile`: Debian, gcc, lcov) with AddressSanitizer and UBSan, exactly as CI does.
 - `make test-unit` builds them natively. On macOS this uses UBSan only, because Apple clang's AddressSanitizer hangs at start-up on macOS 27; memory errors are caught by `make test` and CI. Once Apple fixes it, `make test-c-unit SANITIZE_ASAN=1` turns AddressSanitizer back on locally.
+- The generator's process behaviour (control channel, rate, exit codes, seeding) is tested from Go in `tests/kernel`, which runs the built binary with `kerneltest`.
 - `make -C kernel test` runs them directly; pass a name fragment to run only matching tests: `./kernel/build/$(uname -s)/test-runner header`.
 
 ## Web
