@@ -2,8 +2,8 @@
 // log records from the kernel's Unix socket, enriches them and ships them to
 // the central server, together with telemetry frames.
 //
-// This is version 0: every log goes out as its own one-item batch, telemetry
-// values are fixed, and there is no batching, gzip or retrying yet.
+// This is version 0: every log goes out as its own one-item batch, and there
+// is no batching, gzip or retrying yet.
 package agent
 
 import (
@@ -44,6 +44,9 @@ type Config struct {
 	// KERNEL_RECONNECT_MAX in the simulator).
 	ReconnectMin time.Duration
 	ReconnectMax time.Duration
+	// Sensors reports the drone's state for telemetry; in the simulator it is
+	// the drone model.
+	Sensors Sensors
 
 	// Optional.
 	OnKernelConnect func()       // called each time a kernel connection delivers its first record
@@ -52,11 +55,34 @@ type Config struct {
 	Logger          *slog.Logger // default: slog.Default()
 }
 
-// Fixed values for version 0, until the drone model (E3) provides real ones.
-var (
-	homeLocation = contract.Location{Lat: 52.37, Lon: 4.89}
-	firmwareVer  = "0.1.0"
-)
+// Sensors reports the drone's physical state.
+type Sensors interface {
+	// Read returns the state at now. Successive calls come from one
+	// goroutine, with times that do not go backwards.
+	Read(now time.Time) Reading
+}
+
+// Reading is the drone's state at one moment.
+type Reading struct {
+	Location   contract.Location
+	BatteryPct float64
+	SignalDBm  float64
+	MotorTempC float64
+	Status     string // one of contract.Status*
+	// Changes are the status changes since the previous reading, oldest
+	// first; the agent logs each one.
+	Changes []StatusChange
+}
+
+// StatusChange is one change of the drone's status.
+type StatusChange struct {
+	At         time.Time
+	From, To   string
+	BatteryPct float64 // battery when it happened
+}
+
+// firmwareVer is the agent's firmware version, added to every log.
+const firmwareVer = "0.1.0"
 
 // maxSocketPath is the smallest limit on a Unix socket path among the
 // systems we run on (macOS: 104 bytes including the NUL; Linux: 108).
@@ -82,6 +108,7 @@ type Agent struct {
 	logSeq   int64
 	frameSeq int64
 	dropped  int64
+	location contract.Location // from the latest reading, added to every log
 }
 
 // New checks cfg and returns an agent with a fresh boot ID.
@@ -99,6 +126,8 @@ func New(cfg Config) (*Agent, error) {
 		return nil, errors.New("agent: TelemetryInterval must be positive")
 	case cfg.RequestTimeout <= 0:
 		return nil, errors.New("agent: RequestTimeout must be positive")
+	case cfg.Sensors == nil:
+		return nil, errors.New("agent: Sensors is required")
 	}
 	base, err := url.Parse(cfg.ServerURL)
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
@@ -148,8 +177,13 @@ func (a *Agent) UnknownLevels() int64 { return a.unknownLevels.Load() }
 func (a *Agent) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	first := a.cfg.Sensors.Read(a.cfg.Clock.Now())
+	a.mu.Lock()
+	a.location = first.Location
+	a.mu.Unlock()
 	var wg sync.WaitGroup
 	wg.Go(func() { a.sendLoop(ctx) })
+	a.logChanges(first.Changes)
 	wg.Go(func() { a.telemetryLoop(ctx) })
 	a.log.Info("agent started", "boot_id", a.bootID, "socket", a.cfg.SocketPath)
 	a.kernelLoop(ctx)
@@ -245,9 +279,12 @@ func (a *Agent) readRecords(ctx context.Context, conn net.Conn, first func()) st
 }
 
 // agentLog ships a log the agent writes itself (source agent).
-func (a *Agent) agentLog(level, msg string) {
+func (a *Agent) agentLog(level, msg string) { a.agentLogAt(a.cfg.Clock.Now(), level, msg) }
+
+// agentLogAt ships an agent log with the given timestamp.
+func (a *Agent) agentLogAt(t time.Time, level, msg string) {
 	a.enqueueEntry(contract.LogEntry{
-		Source: contract.SourceAgent, Level: level, Timestamp: contract.NewTimestamp(a.cfg.Clock.Now()), Message: msg,
+		Source: contract.SourceAgent, Level: level, Timestamp: contract.NewTimestamp(t), Message: msg,
 	})
 }
 
@@ -265,12 +302,14 @@ func (a *Agent) enqueueEntry(l contract.LogEntry) {
 	a.mu.Lock()
 	l.Seq = a.logSeq
 	a.logSeq++
+	loc := a.location
 	a.mu.Unlock()
-	loc := homeLocation
 	l.Location, l.FirmwareVer = &loc, firmwareVer
 	a.enqueue(contract.Batch{Logs: []contract.LogEntry{l}})
 }
 
+// telemetryLoop reads the sensors every TelemetryInterval and ships a
+// telemetry frame, after logging the reading's status changes.
 func (a *Agent) telemetryLoop(ctx context.Context) {
 	ticker := a.cfg.Clock.NewTicker(a.cfg.TelemetryInterval)
 	defer ticker.Stop()
@@ -279,15 +318,25 @@ func (a *Agent) telemetryLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C():
+			r := a.cfg.Sensors.Read(now)
 			a.mu.Lock()
 			seq := a.frameSeq
 			a.frameSeq++
+			a.location = r.Location
 			a.mu.Unlock()
+			a.logChanges(r.Changes)
 			a.enqueue(contract.Batch{Telemetry: []contract.TelemetryFrame{{
-				Seq: seq, Timestamp: contract.NewTimestamp(now), Location: homeLocation,
-				BatteryPct: 100, SignalDBm: -60, MotorTempC: 20, Status: contract.StatusIdle,
+				Seq: seq, Timestamp: contract.NewTimestamp(now), Location: r.Location,
+				BatteryPct: r.BatteryPct, SignalDBm: r.SignalDBm, MotorTempC: r.MotorTempC, Status: r.Status,
 			}}})
 		}
+	}
+}
+
+// logChanges logs each status change as an INFO agent event, at the time it happened.
+func (a *Agent) logChanges(changes []StatusChange) {
+	for _, c := range changes {
+		a.agentLogAt(c.At, contract.LevelInfo, fmt.Sprintf("status changed from %s to %s (battery %.0f%%)", c.From, c.To, c.BatteryPct))
 	}
 }
 

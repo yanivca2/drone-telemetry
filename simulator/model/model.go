@@ -97,6 +97,13 @@ type Snapshot struct {
 	MotorTempC float64
 }
 
+// Transition is a change of status.
+type Transition struct {
+	At         time.Duration // model time since New
+	From, To   string        // contract.Status* values
+	BatteryPct float64       // battery when it happened
+}
+
 // Drone is one drone's model. It is not safe for concurrent use.
 type Drone struct {
 	rng *rand.Rand
@@ -112,6 +119,9 @@ type Drone struct {
 	// later, and sincePrev the time elapsed since prev (less than gridStep).
 	prev, next state
 	sincePrev  time.Duration
+	elapsed    time.Duration // model time at prev
+	// transitions are those not yet taken by TakeTransitions.
+	transitions []Transition
 }
 
 // state is the drone's changing state at one grid point.
@@ -182,9 +192,23 @@ func (d *Drone) Step(dt time.Duration) {
 	}
 	d.sincePrev += dt
 	for d.sincePrev >= gridStep {
+		from := d.prev.status
 		d.prev, d.next = d.next, d.advance(d.next)
 		d.sincePrev -= gridStep
+		d.elapsed += gridStep
+		if d.prev.status != from {
+			d.transitions = append(d.transitions, Transition{At: d.elapsed, From: from, To: d.prev.status, BatteryPct: d.prev.battery})
+		}
 	}
+}
+
+// TakeTransitions returns the status changes since the last call (or since
+// New), oldest first, and forgets them. However long a Step, no change is
+// missed, even one that a later change within the same Step undid.
+func (d *Drone) TakeTransitions() []Transition {
+	t := d.transitions
+	d.transitions = nil
+	return t
 }
 
 // advance returns s one grid step later.

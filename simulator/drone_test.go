@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,12 +20,14 @@ import (
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/testutil"
 	"drone-telemetry/internal/testutil/kerneltest"
+	"drone-telemetry/simulator/model"
 )
 
 type logCollector struct {
-	mu   sync.Mutex
-	logs []contract.LogEntry
-	url  string
+	mu     sync.Mutex
+	logs   []contract.LogEntry
+	frames []contract.TelemetryFrame
+	url    string
 }
 
 func newLogCollector(t *testing.T) *logCollector {
@@ -38,6 +41,7 @@ func newLogCollector(t *testing.T) *logCollector {
 		}
 		c.mu.Lock()
 		c.logs = append(c.logs, b.Logs...)
+		c.frames = append(c.frames, b.Telemetry...)
 		c.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 	}))
@@ -59,6 +63,37 @@ func droneConfig(serverURL, generator, socketDir string) DroneConfig {
 		GeneratorCmd: GeneratorCommand{generator, SocketPlaceholder},
 		RestartDelay: 20 * time.Millisecond,
 		StopTimeout:  2 * time.Second,
+	}
+}
+
+func (c *logCollector) telemetry() []contract.TelemetryFrame {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]contract.TelemetryFrame(nil), c.frames...)
+}
+
+func TestDroneSendsTelemetryFromItsSeededModel(t *testing.T) {
+	collector := newLogCollector(t)
+	cfg := droneConfig(collector.url, kerneltest.BuildMockgen(t), kerneltest.ShortDir(t))
+	cfg.Agent.DroneID, cfg.Seed = "drn-0042", 7
+	cfg.Agent.TelemetryInterval = 20 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- RunDrone(ctx, cfg, slog.New(slog.DiscardHandler)) }()
+	testutil.Eventually(t, 5*time.Second, func() bool { return len(collector.telemetry()) >= 2 })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	// The drone starts at its home base; a 20 ms step cannot carry it far.
+	lat, lon := model.New("drn-0042", 7).Home()
+	f := collector.telemetry()[0]
+	if math.Abs(f.Location.Lat-lat) > 1e-3 || math.Abs(f.Location.Lon-lon) > 1e-3 {
+		t.Fatalf("first frame at %+v, want near the model's home %.5f,%.5f", f.Location, lat, lon)
+	}
+	if other, _ := model.New("drn-0042", 8).Home(); math.Abs(f.Location.Lat-other) < 1e-6 {
+		t.Fatal("frame matches the model for another seed")
 	}
 }
 

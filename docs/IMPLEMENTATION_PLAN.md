@@ -216,7 +216,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   In `simulator/model`: the state machine IDLE → FLYING → RETURNING → CHARGING → IDLE, a waypoint route within \~5 km of a home base, battery drain and charge, motor temperature that lags throttle, and signal that falls with distance. Seed everything from the `drone_id` and `SIM_SEED`. A nominal drone turns home by itself below 30% battery.
 
   *Done when:* a test simulates 2 hours of a nominal drone and battery never drops below 20%; the same seed gives the same trace. *Commit:* `feat(simulator): deterministic drone model`
-- [ ] **E3.2 Telemetry from the model**
+- [x] **E3.2 Telemetry from the model**
 
   Each tick at `TELEMETRY_INTERVAL` emits a full `TelemetryFrame` (with `location`, `battery_pct`, `signal_dbm`, `motor_temp_c`, `status`), replacing the fixed values from E1.3. State changes are also written as agent-source logs.
 

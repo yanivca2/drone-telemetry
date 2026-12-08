@@ -45,7 +45,7 @@ export function LiveFeed({ url }: { url: string }) {
             <dt className="text-zinc-500 dark:text-zinc-400">Motor temperature</dt>
             <dd>{latest.motor_temp_c.toFixed(1)} °C</dd>
             <dt className="text-zinc-500 dark:text-zinc-400">Signal</dt>
-            <dd>{latest.signal_dbm} dBm</dd>
+            <dd>{latest.signal_dbm.toFixed(0)} dBm</dd>
             <dt className="text-zinc-500 dark:text-zinc-400">Location</dt>
             <dd>
               {latest.location.lat.toFixed(4)}, {latest.location.lon.toFixed(4)}

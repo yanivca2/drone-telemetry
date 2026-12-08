@@ -29,7 +29,7 @@ const frameEvent = {
   seq: 99,
   data: {
     drone_id: "drn-0001", boot_id: "b1", seq: 3, timestamp: "2026-12-08T12:00:02.000Z",
-    location: { lat: 52.37, lon: 4.89 }, battery_pct: 87.25, signal_dbm: -64, motor_temp_c: 41.5, status: "FLYING",
+    location: { lat: 52.37, lon: 4.89 }, battery_pct: 87.25, signal_dbm: -64.38, motor_temp_c: 41.5, status: "FLYING",
   },
 };
 

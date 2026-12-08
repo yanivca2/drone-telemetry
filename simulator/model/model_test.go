@@ -3,6 +3,7 @@ package model
 import (
 	"fmt"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -265,4 +266,30 @@ func mean(xs []float64) float64 {
 		sum += x
 	}
 	return sum / float64(len(xs))
+}
+
+func TestTransitionsAreRecordedWhateverTheStepSize(t *testing.T) {
+	fine, coarse := New("drn-0008", simSeed), New("drn-0008", simSeed)
+	var want []Transition
+	status := fine.Snapshot().Status
+	for i := 1; i <= 4*3600; i++ {
+		fine.Step(time.Second)
+		got := fine.TakeTransitions()
+		if s := fine.Snapshot().Status; s != status {
+			if len(got) != 1 || got[0] != (Transition{At: time.Duration(i) * time.Second, From: status, To: s, BatteryPct: fine.Snapshot().BatteryPct}) {
+				t.Fatalf("at %ds: %s -> %s, transitions %+v", i, status, s, got)
+			}
+			status = s
+		} else if len(got) != 0 {
+			t.Fatalf("at %ds: transitions %+v without a status change", i, got)
+		}
+		want = append(want, got...)
+	}
+	coarse.Step(4 * time.Hour)
+	if got := coarse.TakeTransitions(); len(want) < 8 || !slices.Equal(got, want) {
+		t.Fatalf("one 4 h step: %+v\nwant %+v", got, want)
+	}
+	if got := coarse.TakeTransitions(); got != nil {
+		t.Fatalf("transitions taken twice: %+v", got)
+	}
 }

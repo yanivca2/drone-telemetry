@@ -26,6 +26,7 @@ const droneID = "drn-0001"
 // Config holds the simulator's settings.
 type Config struct {
 	ServerURL         string        // SERVER_URL: central server address
+	SimSeed           uint64        // SIM_SEED: seed for all randomness
 	TelemetryInterval time.Duration // TELEMETRY_INTERVAL: default reporting interval
 	IngestTimeout     time.Duration // INGEST_TIMEOUT: timeout of one POST to the server
 	SocketDir         string        // KERNEL_SOCKET_DIR: directory for the drones' kernel sockets
@@ -46,6 +47,7 @@ type Config struct {
 func loadConfig(env *config.Env) (Config, error) {
 	cfg := Config{
 		ServerURL:         env.String("SERVER_URL", "http://server:8080"),
+		SimSeed:           uint64(env.Int("SIM_SEED", 42, 0)), //nolint:gosec // G115: Int checks the minimum of 0.
 		TelemetryInterval: env.Duration("TELEMETRY_INTERVAL", time.Second),
 		IngestTimeout:     env.Duration("INGEST_TIMEOUT", 10*time.Second),
 		SocketDir:         env.String("KERNEL_SOCKET_DIR", "/tmp/kernel"),
@@ -115,6 +117,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			ReconnectMin:      cfg.ReconnectMin,
 			ReconnectMax:      cfg.ReconnectMax,
 		},
+		Seed:         cfg.SimSeed,
 		SocketDir:    cfg.SocketDir,
 		GeneratorCmd: command,
 		RestartDelay: cfg.RestartDelay,

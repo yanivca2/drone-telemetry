@@ -1,9 +1,9 @@
-// Package simulator runs virtual drones. Each drone runs the edge agent and,
-// as its kernel, the C mock generator (kernel/mockgen) as a child process that
-// serves a Unix socket the agent connects to.
+// Package simulator runs virtual drones. Each drone runs the edge agent, with
+// the drone model (package model) as its sensors and, as its kernel, the C
+// mock generator (kernel/mockgen) as a child process that serves a Unix
+// socket the agent connects to.
 //
-// This is version 0: one drone with fixed telemetry. The drone model, the
-// fleet, scenarios and chaos come later.
+// This is version 0: one drone. The fleet, scenarios and chaos come later.
 package simulator
 
 import (
@@ -22,12 +22,16 @@ import (
 	"time"
 
 	"drone-telemetry/agent"
+	"drone-telemetry/simulator/model"
 )
 
 // DroneConfig configures one simulated drone.
 type DroneConfig struct {
-	// Agent configures the drone's agent. Its SocketPath is set from SocketDir.
+	// Agent configures the drone's agent. Its SocketPath is set from
+	// SocketDir, and its Sensors are the drone's model.
 	Agent agent.Config
+	// Seed is SIM_SEED, which with the drone ID seeds the drone's model.
+	Seed uint64
 	// SocketDir holds the drones' kernel sockets, named <drone_id>.sock.
 	SocketDir string
 	// GeneratorCmd starts the drone's kernel generator, with {socket}
@@ -60,6 +64,7 @@ func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 	}
 	cfg.Agent.SocketPath = filepath.Join(cfg.SocketDir, cfg.Agent.DroneID+".sock")
 	cfg.Agent.Logger = logger
+	cfg.Agent.Sensors = newModelSensors(model.New(cfg.Agent.DroneID, cfg.Seed))
 	if cfg.OnReady != nil {
 		var once sync.Once
 		next := cfg.Agent.OnKernelConnect

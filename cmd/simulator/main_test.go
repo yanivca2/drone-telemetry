@@ -37,8 +37,16 @@ func TestLoadConfig(t *testing.T) {
 	if cfg.ServerURL != "http://server:8080" || cfg.TelemetryInterval != time.Second || cfg.IngestTimeout != 10*time.Second ||
 		cfg.SocketDir != "/tmp/kernel" || cfg.RestartDelay != time.Second ||
 		cfg.StopTimeout != 5*time.Second || cfg.ReconnectMin != 100*time.Millisecond || cfg.ReconnectMax != 5*time.Second ||
-		cfg.LogLevel != "info" {
+		cfg.LogLevel != "info" || cfg.SimSeed != 42 {
 		t.Fatalf("defaults = %+v", cfg)
+	}
+	if cfg, err := loadConfig(config.FromMap(map[string]string{"SIM_SEED": "7"})); err != nil || cfg.SimSeed != 7 {
+		t.Fatalf("SIM_SEED=7: %+v, %v", cfg, err)
+	}
+	for _, bad := range []string{"-1", "x"} {
+		if _, err := loadConfig(config.FromMap(map[string]string{"SIM_SEED": bad})); err == nil || !strings.Contains(err.Error(), "SIM_SEED") {
+			t.Fatalf("SIM_SEED=%s: %v", bad, err)
+		}
 	}
 	if _, err := loadConfig(config.FromMap(map[string]string{"TELEMETRY_INTERVAL": "0s"})); err == nil {
 		t.Fatal("bad interval accepted")

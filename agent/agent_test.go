@@ -39,6 +39,46 @@ func putUint(b []byte, size int, v uint64) {
 	}
 }
 
+// staticSensors always reads the same.
+type staticSensors struct{ Reading }
+
+func (s staticSensors) Read(time.Time) Reading { return s.Reading }
+
+var idleSensors = staticSensors{Reading{
+	Location: contract.Location{Lat: 52.37, Lon: 4.89}, BatteryPct: 100, SignalDBm: -60, MotorTempC: 20, Status: contract.StatusIdle,
+}}
+
+// scriptedSensors returns its readings in turn, then repeats the last one,
+// and records when it was read.
+type scriptedSensors struct {
+	mu       sync.Mutex
+	readings []Reading
+	times    []time.Time
+}
+
+func (s *scriptedSensors) set(readings ...Reading) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.readings = readings
+}
+
+func (s *scriptedSensors) Read(now time.Time) Reading {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.times = append(s.times, now)
+	r := s.readings[0]
+	if len(s.readings) > 1 {
+		s.readings = s.readings[1:]
+	}
+	return r
+}
+
+func (s *scriptedSensors) readTimes() []time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]time.Time(nil), s.times...)
+}
+
 // ingestServer records every batch posted to /v1/ingest and answers with status.
 type ingestServer struct {
 	mu      sync.Mutex
@@ -98,6 +138,7 @@ func socketPath(t *testing.T) string {
 type harness struct {
 	agent    *Agent
 	server   *ingestServer
+	sensors  *scriptedSensors
 	clock    *testutil.FakeClock
 	socket   string
 	kernel   *net.UnixListener
@@ -121,13 +162,16 @@ func listenKernel(t *testing.T, path string) *net.UnixListener {
 
 func startAgent(t *testing.T) *harness {
 	t.Helper()
-	h := &harness{server: newIngestServer(t), clock: testutil.NewFakeClock(time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)), socket: socketPath(t)}
+	h := &harness{
+		server: newIngestServer(t), clock: testutil.NewFakeClock(time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)), socket: socketPath(t),
+		sensors: &scriptedSensors{readings: []Reading{idleSensors.Reading}},
+	}
 	h.kernel = listenKernel(t, h.socket)
 	a, err := New(Config{
 		DroneID: "drn-0001", SocketPath: h.socket, ServerURL: h.server.url,
 		TelemetryInterval: time.Second, RequestTimeout: 5 * time.Second,
 		OnKernelConnect: func() { h.connects.Add(1) },
-		Clock:           h.clock, Logger: slog.New(slog.DiscardHandler),
+		Clock:           h.clock, Logger: slog.New(slog.DiscardHandler), Sensors: h.sensors,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -272,23 +316,118 @@ func TestAgentReconnectsWhenTheKernelSocketCloses(t *testing.T) {
 	}
 }
 
-func TestAgentSendsTelemetryEveryInterval(t *testing.T) {
+func TestAgentSendsTelemetryFromTheSensors(t *testing.T) {
 	h := startAgent(t)
-	h.clock.WaitForWaiters(t, 1, 2*time.Second)
+	start := h.clock.Now()
+	flying := Reading{Location: contract.Location{Lat: 52.4, Lon: 4.9}, BatteryPct: 87.5, SignalDBm: -71.2, MotorTempC: 44.1, Status: contract.StatusFlying}
+	farther := flying
+	farther.Location.Lat, farther.BatteryPct = 52.41, 87.4
+	flying.Changes = []StatusChange{{At: start.Add(400 * time.Millisecond), From: contract.StatusIdle, To: contract.StatusFlying, BatteryPct: 87.6}}
+	h.clock.WaitForWaiters(t, 1, 2*time.Second) // the ticker exists, so the start-up read is done
+	h.sensors.set(flying, farther)
 
-	for i := range 2 {
-		h.clock.Advance(time.Second)
-		testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == i+1 })
+	// Tick 1 changes the status: an agent log, then the frame.
+	h.clock.Advance(time.Second)
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == 2 })
+	// A kernel log now carries the latest location.
+	conn := h.accept(t)
+	if _, err := conn.Write(encodeRecord(time.Unix(5, 0), 1, 0, 1, "airborne")); err != nil {
+		t.Fatal(err)
 	}
-	for i, b := range h.server.received() {
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == 3 })
+	// Tick 2 keeps the status: only the frame.
+	h.clock.Advance(time.Second)
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == 4 })
+
+	got := h.server.received()
+	change := got[0].Logs[0]
+	if change.Source != contract.SourceAgent || change.Level != contract.LevelInfo ||
+		change.Message != "status changed from IDLE to FLYING (battery 88%)" ||
+		!change.Timestamp.Equal(start.Add(400*time.Millisecond)) || *change.Location != flying.Location {
+		t.Fatalf("status change log = %+v", change)
+	}
+	if k := got[2].Logs[0]; k.Message != "airborne" || *k.Location != flying.Location {
+		t.Fatalf("kernel log = %+v, want location %+v", k, flying.Location)
+	}
+	for i, b := range []contract.Batch{got[1], got[3]} {
+		want := []Reading{flying, farther}[i]
 		if len(b.Telemetry) != 1 || len(b.Logs) != 0 {
-			t.Fatalf("batch %d = %+v", i, b)
+			t.Fatalf("frame batch %d = %+v", i, b)
 		}
 		f := b.Telemetry[0]
-		want := h.clock.Now().Add(time.Duration(i-1) * time.Second)
-		if f.Seq != int64(i) || !f.Timestamp.Equal(want) || f.Status != contract.StatusIdle || f.BatteryPct != 100 {
-			t.Fatalf("frame %d = %+v, want timestamp %v", i, f, want)
+		if f.Seq != int64(i) || !f.Timestamp.Equal(start.Add(time.Duration(i+1)*time.Second)) || f.Location != want.Location ||
+			f.BatteryPct != want.BatteryPct || f.SignalDBm != want.SignalDBm || f.MotorTempC != want.MotorTempC || f.Status != want.Status {
+			t.Fatalf("frame %d = %+v, want %+v", i, f, want)
 		}
+	}
+	reads := h.sensors.readTimes()
+	if len(reads) != 3 || !reads[0].Equal(start) || !reads[2].Equal(start.Add(2*time.Second)) {
+		t.Fatalf("sensors read at %v", reads)
+	}
+}
+
+func TestAgentLogsEveryStatusChangeInAReading(t *testing.T) {
+	h := startAgent(t)
+	start := h.clock.Now()
+	h.clock.WaitForWaiters(t, 1, 2*time.Second)
+	charging := idleSensors.Reading
+	charging.Status = contract.StatusCharging
+	charging.Changes = []StatusChange{
+		{At: start.Add(200 * time.Millisecond), From: contract.StatusFlying, To: contract.StatusReturning, BatteryPct: 29.96},
+		{At: start.Add(700 * time.Millisecond), From: contract.StatusReturning, To: contract.StatusCharging, BatteryPct: 29.5},
+	}
+	h.sensors.set(charging)
+	h.clock.Advance(time.Second)
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == 3 })
+	got := h.server.received()
+	for i, want := range []struct {
+		msg string
+		at  time.Duration
+	}{
+		{"status changed from FLYING to RETURNING (battery 30%)", 200 * time.Millisecond},
+		{"status changed from RETURNING to CHARGING (battery 30%)", 700 * time.Millisecond},
+	} {
+		if l := got[i].Logs; len(l) != 1 || l[0].Message != want.msg || !l[0].Timestamp.Equal(start.Add(want.at)) {
+			t.Fatalf("batch %d = %+v, want %q at +%v", i, got[i], want.msg, want.at)
+		}
+	}
+	if f := got[2].Telemetry; len(f) != 1 || f[0].Status != contract.StatusCharging {
+		t.Fatalf("frame batch = %+v", got[2])
+	}
+}
+
+func TestAgentLogsChangesInTheStartUpReading(t *testing.T) {
+	server := newIngestServer(t)
+	clk := testutil.NewFakeClock(time.Unix(100, 0))
+	r := idleSensors.Reading
+	r.Changes = []StatusChange{{At: time.Unix(99, 0), From: contract.StatusCharging, To: contract.StatusIdle, BatteryPct: 100}}
+	a, err := New(Config{DroneID: "d", SocketPath: socketPath(t), ServerURL: server.url, TelemetryInterval: time.Hour,
+		RequestTimeout: time.Second, Clock: clk, Logger: slog.New(slog.DiscardHandler), Sensors: staticSensors{r}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(server.received()) == 1 })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if l := server.received()[0].Logs[0]; l.Message != "status changed from CHARGING to IDLE (battery 100%)" || !l.Timestamp.Equal(time.Unix(99, 0)) {
+		t.Fatalf("log = %+v", l)
+	}
+}
+
+func TestKernelLogsBeforeTheFirstFrameCarryTheStartLocation(t *testing.T) {
+	h := startAgent(t)
+	conn := h.accept(t)
+	if _, err := conn.Write(encodeRecord(time.Unix(1, 0), 1, 0, 1, "boot")); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == 1 })
+	if l := h.server.received()[0].Logs[0]; *l.Location != idleSensors.Location || l.FirmwareVer != firmwareVer {
+		t.Fatalf("log = %+v", l)
 	}
 }
 
@@ -312,7 +451,7 @@ func TestAgentKeepsGoingWhenTheServerFails(t *testing.T) {
 }
 
 func TestAgentDropsItemsWhenTheOutboxIsFull(t *testing.T) {
-	a, err := New(Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second, RequestTimeout: time.Second})
+	a, err := New(Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second, RequestTimeout: time.Second, Sensors: idleSensors})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +464,7 @@ func TestAgentDropsItemsWhenTheOutboxIsFull(t *testing.T) {
 }
 
 func TestNewChecksTheConfig(t *testing.T) {
-	ok := Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second, RequestTimeout: time.Second}
+	ok := Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second, RequestTimeout: time.Second, Sensors: idleSensors}
 	for name, mutate := range map[string]func(*Config){
 		"drone":    func(c *Config) { c.DroneID = "" },
 		"socket":   func(c *Config) { c.SocketPath = "" },
@@ -333,6 +472,7 @@ func TestNewChecksTheConfig(t *testing.T) {
 		"server":   func(c *Config) { c.ServerURL = "" },
 		"interval": func(c *Config) { c.TelemetryInterval = 0 },
 		"timeout":  func(c *Config) { c.RequestTimeout = 0 },
+		"sensors":  func(c *Config) { c.Sensors = nil },
 	} {
 		cfg := ok
 		mutate(&cfg)
@@ -354,7 +494,7 @@ func TestNewChecksTheConfig(t *testing.T) {
 }
 
 func TestServerURLIsJoinedAndChecked(t *testing.T) {
-	cfg := Config{DroneID: "d", SocketPath: "s", TelemetryInterval: time.Second, RequestTimeout: time.Second}
+	cfg := Config{DroneID: "d", SocketPath: "s", TelemetryInterval: time.Second, RequestTimeout: time.Second, Sensors: idleSensors}
 	for in, want := range map[string]string{
 		"http://server:8080":       "http://server:8080/v1/ingest",
 		"http://server:8080/":      "http://server:8080/v1/ingest",
@@ -402,7 +542,7 @@ func TestReconnectBacksOffUntilTheKernelSocketAppears(t *testing.T) {
 	path := socketPath(t)
 	connected := make(chan struct{}, 1)
 	a, err := New(Config{DroneID: "d", SocketPath: path, ServerURL: server.url, TelemetryInterval: time.Hour,
-		RequestTimeout: time.Second, Clock: clk, Logger: slog.New(slog.DiscardHandler),
+		RequestTimeout: time.Second, Clock: clk, Logger: slog.New(slog.DiscardHandler), Sensors: idleSensors,
 		ReconnectMin: 100 * time.Millisecond, ReconnectMax: 400 * time.Millisecond,
 		OnKernelConnect: func() { connected <- struct{}{} }})
 	if err != nil {
@@ -461,7 +601,7 @@ func TestReconnectBacksOffUntilTheKernelSocketAppears(t *testing.T) {
 func TestRunStopsWhileWaitingToReconnect(t *testing.T) {
 	clk := testutil.NewFakeClock(time.Unix(0, 0))
 	a, err := New(Config{DroneID: "d", SocketPath: socketPath(t), ServerURL: "http://127.0.0.1:1", TelemetryInterval: time.Hour,
-		RequestTimeout: time.Second, Clock: clk, Logger: slog.New(slog.DiscardHandler)})
+		RequestTimeout: time.Second, Clock: clk, Logger: slog.New(slog.DiscardHandler), Sensors: idleSensors})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -521,7 +661,7 @@ func TestAConnectionWithoutRecordsKeepsBackingOffQuietly(t *testing.T) {
 func TestPostReportsEachKindOfFailure(t *testing.T) {
 	stopped := httptest.NewServer(http.NotFoundHandler())
 	stopped.Close()
-	a, err := New(Config{DroneID: "d", SocketPath: "s", ServerURL: stopped.URL, TelemetryInterval: time.Second, RequestTimeout: time.Second})
+	a, err := New(Config{DroneID: "d", SocketPath: "s", ServerURL: stopped.URL, TelemetryInterval: time.Second, RequestTimeout: time.Second, Sensors: idleSensors})
 	if err != nil {
 		t.Fatal(err)
 	}
