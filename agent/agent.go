@@ -1,6 +1,6 @@
 // Package agent is the edge agent that runs on each drone: it reads kernel
-// log records from the mock kernel's Unix socket, enriches them and ships them
-// to the central server, together with telemetry frames.
+// log records from the kernel's Unix socket, enriches them and ships them to
+// the central server, together with telemetry frames.
 //
 // This is version 0: every log goes out as its own one-item batch, telemetry
 // values are fixed, and there is no batching, gzip or retrying yet.
@@ -18,7 +18,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"os"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -30,7 +29,7 @@ import (
 // Config configures one drone's agent.
 type Config struct {
 	DroneID string
-	// SocketPath is the Unix socket the agent listens on for the kernel generator.
+	// SocketPath is the kernel's Unix socket, which the agent connects to.
 	SocketPath string
 	// ServerURL is the central server's base URL, for example http://server:8080.
 	ServerURL string
@@ -38,16 +37,19 @@ type Config struct {
 	TelemetryInterval time.Duration
 	// RequestTimeout bounds each POST to the server.
 	RequestTimeout time.Duration
-	// AcceptBackoffMin and AcceptBackoffMax bound the wait before accepting
-	// again after a failed accept (for example out of file descriptors). The
-	// wait starts at the minimum and doubles up to the maximum. Defaults: 100ms, 5s.
-	AcceptBackoffMin time.Duration
-	AcceptBackoffMax time.Duration
+	// ReconnectMin and ReconnectMax bound the wait before connecting to the
+	// kernel socket again, after it closed or could not be reached. The wait
+	// starts at the minimum and doubles up to the maximum, and starts over
+	// once a connection succeeds. Defaults: 100ms, 5s (KERNEL_RECONNECT_MIN,
+	// KERNEL_RECONNECT_MAX in the simulator).
+	ReconnectMin time.Duration
+	ReconnectMax time.Duration
 
 	// Optional.
-	HTTPClient *http.Client // default: a new client
-	Clock      clock.Clock  // default: clock.Real()
-	Logger     *slog.Logger // default: slog.Default()
+	OnKernelConnect func()       // called each time a kernel connection delivers its first record
+	HTTPClient      *http.Client // default: a new client
+	Clock           clock.Clock  // default: clock.Real()
+	Logger          *slog.Logger // default: slog.Default()
 }
 
 // Fixed values for version 0, until the drone model (E3) provides real ones.
@@ -55,6 +57,10 @@ var (
 	homeLocation = contract.Location{Lat: 52.37, Lon: 4.89}
 	firmwareVer  = "0.1.0"
 )
+
+// maxSocketPath is the smallest limit on a Unix socket path among the
+// systems we run on (macOS: 104 bytes including the NUL; Linux: 108).
+const maxSocketPath = 104
 
 // outboxSize bounds the batches waiting for the sender. When it is full new
 // items are dropped, so a slow server never blocks the socket reader.
@@ -65,7 +71,6 @@ type Agent struct {
 	cfg       Config
 	ingestURL string
 	bootID    string
-	ln        net.Listener
 	outbox    chan contract.Batch
 	log       *slog.Logger
 
@@ -86,6 +91,8 @@ func New(cfg Config) (*Agent, error) {
 		return nil, errors.New("agent: DroneID is required")
 	case cfg.SocketPath == "":
 		return nil, errors.New("agent: SocketPath is required")
+	case len(cfg.SocketPath) >= maxSocketPath:
+		return nil, fmt.Errorf("agent: SocketPath is %d bytes; Unix sockets allow fewer than %d", len(cfg.SocketPath), maxSocketPath)
 	case cfg.ServerURL == "":
 		return nil, errors.New("agent: ServerURL is required")
 	case cfg.TelemetryInterval <= 0:
@@ -97,11 +104,11 @@ func New(cfg Config) (*Agent, error) {
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
 		return nil, fmt.Errorf("agent: ServerURL %q must be an http or https URL", cfg.ServerURL)
 	}
-	if cfg.AcceptBackoffMin <= 0 {
-		cfg.AcceptBackoffMin = 100 * time.Millisecond
+	if cfg.ReconnectMin <= 0 {
+		cfg.ReconnectMin = 100 * time.Millisecond
 	}
-	if cfg.AcceptBackoffMax < cfg.AcceptBackoffMin {
-		cfg.AcceptBackoffMax = max(5*time.Second, cfg.AcceptBackoffMin)
+	if cfg.ReconnectMax < cfg.ReconnectMin {
+		cfg.ReconnectMax = max(5*time.Second, cfg.ReconnectMin)
 	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{}
@@ -135,117 +142,133 @@ func (a *Agent) Dropped() int64 {
 // connection, whose level the header doesn't define.
 func (a *Agent) UnknownLevels() int64 { return a.unknownLevels.Load() }
 
-// Listen creates the agent's Unix socket, replacing a stale file at its path.
-// Once it returns, the kernel generator can connect; call Serve next.
-func (a *Agent) Listen(ctx context.Context) error {
-	if err := os.Remove(a.cfg.SocketPath); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("agent: remove stale socket: %w", err)
-	}
-	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "unix", a.cfg.SocketPath)
-	if err != nil {
-		return fmt.Errorf("agent: listen: %w", err)
-	}
-	a.ln = ln
-	return nil
-}
-
-// Serve ships logs from the socket created by Listen, and telemetry, until
-// ctx is done. Closing the listener removes the socket file. It returns nil
-// after ctx is done, or the error that stopped it.
-//
-// Only one agent may use a socket path at a time: a replacement must wait for
-// the previous Serve to return, or its socket may be removed underneath it.
-func (a *Agent) Serve(ctx context.Context) error {
-	if a.ln == nil {
-		return errors.New("agent: Serve called before Listen")
-	}
-	ln := a.ln
+// Run reads the kernel socket and ships logs and telemetry until ctx is
+// done; then it returns nil. Telemetry and shipping carry on while the kernel
+// socket is unreachable.
+func (a *Agent) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
 	wg.Go(func() { a.sendLoop(ctx) })
 	wg.Go(func() { a.telemetryLoop(ctx) })
-	wg.Go(func() {
-		<-ctx.Done()
-		_ = ln.Close() // unblocks Accept and unlinks the socket
-	})
-
 	a.log.Info("agent started", "boot_id", a.bootID, "socket", a.cfg.SocketPath)
-	err := a.acceptLoop(ctx, ln)
+	a.kernelLoop(ctx)
 	cancel()
 	wg.Wait()
-	return err
+	return nil
 }
 
-// Run is Listen followed by Serve.
-func (a *Agent) Run(ctx context.Context) error {
-	if err := a.Listen(ctx); err != nil {
-		return err
-	}
-	return a.Serve(ctx)
-}
-
-// acceptLoop serves one generator connection at a time; when the generator
-// exits, it waits for the next one (the simulator restarts it). A failed
-// accept, such as running out of file descriptors, is retried with backoff.
-func (a *Agent) acceptLoop(ctx context.Context, ln net.Listener) error {
-	backoff := a.cfg.AcceptBackoffMin
-	for {
-		conn, err := ln.Accept()
+// kernelLoop connects to the kernel socket and reads it, until ctx is done.
+//
+// When a connection that delivered records ends, it logs a WARN agent event
+// and connects again; failed attempts, and connections that end before any
+// record, are retried with backoff from ReconnectMin doubling to
+// ReconnectMax. The backoff starts over only once records flow, so a source
+// that accepts and drops connections cannot make it spin or flood the logs.
+// Once records flow after a reported outage, an INFO event says how long the
+// kernel was gone.
+func (a *Agent) kernelLoop(ctx context.Context) {
+	var dialer net.Dialer
+	backoff := a.cfg.ReconnectMin
+	since := a.cfg.Clock.Now() // start of the current time without kernel records
+	lost := false              // a connection that delivered records has ended
+	warned := false            // the current outage has been reported
+	for ctx.Err() == nil {
+		conn, err := dialer.DialContext(ctx, "unix", a.cfg.SocketPath)
 		if err != nil {
+			a.log.Debug("kernel socket not reachable; retrying", "err", err, "backoff", backoff)
+		} else {
+			delivered := false
+			reason := a.readRecords(ctx, conn, func() {
+				delivered = true
+				if warned {
+					verb := "connected"
+					if lost {
+						verb = "reconnected"
+					}
+					a.agentLog(contract.LevelInfo, fmt.Sprintf("kernel source %s after %s", verb,
+						a.cfg.Clock.Since(since).Round(time.Millisecond)))
+				}
+				if a.cfg.OnKernelConnect != nil {
+					a.cfg.OnKernelConnect()
+				}
+			})
+			_ = conn.Close()
 			if ctx.Err() != nil {
-				return nil //nolint:nilerr // shutting down: the listener was closed on purpose
+				return
 			}
-			if errors.Is(err, net.ErrClosed) {
-				return fmt.Errorf("agent: accept: %w", err)
+			if delivered {
+				since, lost, warned, backoff = a.cfg.Clock.Now(), true, true, a.cfg.ReconnectMin
+				a.log.Warn("kernel source disconnected; reconnecting", "reason", reason)
+				a.agentLog(contract.LevelWarn, "kernel source disconnected ("+reason+"); reconnecting")
+			} else {
+				a.log.Debug("kernel source closed before sending a record; retrying", "reason", reason, "backoff", backoff)
 			}
-			a.log.Warn("accept failed; retrying", "err", err, "backoff", backoff)
-			select {
-			case <-ctx.Done():
-				return nil
-			case <-a.cfg.Clock.After(backoff):
-			}
-			backoff = min(2*backoff, a.cfg.AcceptBackoffMax)
-			continue
 		}
-		backoff = a.cfg.AcceptBackoffMin
-		a.readRecords(ctx, conn)
-		_ = conn.Close()
-		if ctx.Err() != nil {
-			return nil //nolint:nilerr // shutting down
+		if backoff == a.cfg.ReconnectMax && !warned {
+			// Still no records after the whole backoff ramp: say so once.
+			warned = true
+			a.agentLog(contract.LevelWarn, "kernel source not reachable; still trying")
 		}
-		a.log.Warn("kernel generator disconnected; waiting for it to reconnect")
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.cfg.Clock.After(backoff):
+		}
+		backoff = min(2*backoff, a.cfg.ReconnectMax) // 100ms, 200ms, 400ms, … 5s
 	}
 }
 
-func (a *Agent) readRecords(ctx context.Context, conn net.Conn) {
+// readRecords ships every record from conn until it ends, and says why it
+// ended. first is called before the first record is shipped.
+func (a *Agent) readRecords(ctx context.Context, conn net.Conn, first func()) string {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	d := NewDecoder(conn, &a.unknownLevels)
-	for {
+	for n := 0; ; n++ {
 		e, err := d.Next()
-		if err != nil {
-			if !errors.Is(err, io.EOF) && ctx.Err() == nil {
-				a.log.Warn("kernel socket read failed", "err", err)
-			}
-			return
+		switch {
+		case err == nil:
+		case errors.Is(err, io.EOF):
+			return "end of stream"
+		case errors.Is(err, ErrPartialRecord):
+			return "stream ended inside a record"
+		default:
+			return err.Error()
+		}
+		if n == 0 {
+			first()
 		}
 		a.enqueueLog(e)
 		e.Release()
 	}
 }
 
+// agentLog ships a log the agent writes itself (source agent).
+func (a *Agent) agentLog(level, msg string) {
+	a.enqueueEntry(contract.LogEntry{
+		Source: contract.SourceAgent, Level: level, Timestamp: contract.NewTimestamp(a.cfg.Clock.Now()), Message: msg,
+	})
+}
+
+// enqueueLog ships a decoded kernel record.
 func (a *Agent) enqueueLog(e *Event) {
+	a.enqueueEntry(contract.LogEntry{
+		Source: contract.SourceKernel, Level: e.Level, Timestamp: contract.NewTimestamp(e.Timestamp),
+		ErrorCode: e.ErrorCode, FlowID: e.FlowID, Message: string(e.Message()),
+	})
+}
+
+// enqueueEntry numbers a log entry, adds where and on what firmware it was
+// logged, and ships it.
+func (a *Agent) enqueueEntry(l contract.LogEntry) {
 	a.mu.Lock()
-	seq := a.logSeq
+	l.Seq = a.logSeq
 	a.logSeq++
 	a.mu.Unlock()
 	loc := homeLocation
-	a.enqueue(contract.Batch{Logs: []contract.LogEntry{{
-		Seq: seq, Source: contract.SourceKernel, Level: e.Level, Timestamp: contract.NewTimestamp(e.Timestamp),
-		ErrorCode: e.ErrorCode, FlowID: e.FlowID, Message: string(e.Message()), Location: &loc, FirmwareVer: firmwareVer,
-	}}})
+	l.Location, l.FirmwareVer = &loc, firmwareVer
+	a.enqueue(contract.Batch{Logs: []contract.LogEntry{l}})
 }
 
 func (a *Agent) telemetryLoop(ctx context.Context) {

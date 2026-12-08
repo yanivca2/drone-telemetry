@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -11,7 +10,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -93,23 +94,40 @@ func socketPath(t *testing.T) string {
 	return filepath.Join(dir, "k.sock")
 }
 
+// harness runs an agent against a fake kernel socket and a fake ingest server.
 type harness struct {
-	agent  *Agent
-	server *ingestServer
-	clock  *testutil.FakeClock
-	socket string
-	done   chan error
-	cancel context.CancelFunc
-	once   sync.Once
+	agent    *Agent
+	server   *ingestServer
+	clock    *testutil.FakeClock
+	socket   string
+	kernel   *net.UnixListener
+	connects atomic.Int32
+	done     chan error
+	cancel   context.CancelFunc
+	once     sync.Once
+}
+
+// listenKernel creates a fake kernel socket at path.
+func listenKernel(t *testing.T, path string) *net.UnixListener {
+	t.Helper()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	return ln.(*net.UnixListener) //nolint:forcetypeassert // a unix listener
 }
 
 func startAgent(t *testing.T) *harness {
 	t.Helper()
 	h := &harness{server: newIngestServer(t), clock: testutil.NewFakeClock(time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)), socket: socketPath(t)}
+	h.kernel = listenKernel(t, h.socket)
 	a, err := New(Config{
 		DroneID: "drn-0001", SocketPath: h.socket, ServerURL: h.server.url,
 		TelemetryInterval: time.Second, RequestTimeout: 5 * time.Second,
-		Clock: h.clock, Logger: slog.New(slog.DiscardHandler),
+		OnKernelConnect: func() { h.connects.Add(1) },
+		Clock:           h.clock, Logger: slog.New(slog.DiscardHandler),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +137,6 @@ func startAgent(t *testing.T) *harness {
 	h.cancel, h.done = cancel, make(chan error, 1)
 	go func() { h.done <- a.Run(ctx) }()
 	t.Cleanup(func() { h.stop(t) })
-	testutil.Eventually(t, 2*time.Second, func() bool { _, err := os.Stat(h.socket); return err == nil })
 	return h
 }
 
@@ -133,14 +150,26 @@ func (h *harness) stop(t *testing.T) {
 	})
 }
 
-func (h *harness) connect(t *testing.T) net.Conn {
+// accept returns the agent's next connection to the fake kernel.
+func (h *harness) accept(t *testing.T) net.Conn {
 	t.Helper()
-	conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", h.socket)
-	if err != nil {
+	if err := h.kernel.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)
+	}
+	conn, err := h.kernel.Accept()
+	if err != nil {
+		t.Fatalf("the agent did not connect: %v", err)
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return conn
+}
+
+// letReconnect waits until the agent is waiting to reconnect (its backoff
+// timer next to the telemetry ticker), then lets the first wait pass.
+func (h *harness) letReconnect(t *testing.T) {
+	t.Helper()
+	h.clock.WaitForWaiters(t, 2, 2*time.Second)
+	h.clock.Advance(100 * time.Millisecond)
 }
 
 func logsOf(batches []contract.Batch) []contract.LogEntry {
@@ -151,9 +180,20 @@ func logsOf(batches []contract.Batch) []contract.LogEntry {
 	return logs
 }
 
+// logsFrom keeps the logs of one source.
+func logsFrom(source string, logs []contract.LogEntry) []contract.LogEntry {
+	var out []contract.LogEntry
+	for _, l := range logs {
+		if l.Source == source {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
 func TestAgentShipsEachKernelLogAsOneItemBatch(t *testing.T) {
 	h := startAgent(t)
-	conn := h.connect(t)
+	conn := h.accept(t)
 	ts := time.Date(2026, 12, 8, 11, 59, 59, 500e6, time.UTC)
 	for i := range 3 {
 		if _, err := conn.Write(encodeRecord(ts, 3, -17, uint32(100+i), "dma timeout")); err != nil {
@@ -178,7 +218,7 @@ func TestAgentShipsEachKernelLogAsOneItemBatch(t *testing.T) {
 
 func TestAgentReadsRecordsSplitAcrossWrites(t *testing.T) {
 	h := startAgent(t)
-	conn := h.connect(t)
+	conn := h.accept(t)
 	rec := encodeRecord(time.Unix(1, 0), 1, 0, 7, "split")
 	for _, part := range [][]byte{rec[:5], rec[5 : RecordSize-20], rec[RecordSize-20:]} {
 		if _, err := conn.Write(part); err != nil {
@@ -192,22 +232,43 @@ func TestAgentReadsRecordsSplitAcrossWrites(t *testing.T) {
 	}
 }
 
-func TestAgentAcceptsARestartedGenerator(t *testing.T) {
+func TestAgentReconnectsWhenTheKernelSocketCloses(t *testing.T) {
 	h := startAgent(t)
-	first := h.connect(t)
+	first := h.accept(t)
 	if _, err := first.Write(encodeRecord(time.Unix(1, 0), 1, 0, 1, "before")); err != nil {
 		t.Fatal(err)
 	}
 	testutil.Eventually(t, 2*time.Second, func() bool { return len(logsOf(h.server.received())) == 1 })
 	_ = first.Close()
 
-	second := h.connect(t)
+	// A WARN agent event says so, then the agent connects again after 100 ms.
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(logsOf(h.server.received())) == 2 })
+	h.letReconnect(t)
+	second := h.accept(t)
 	if _, err := second.Write(encodeRecord(time.Unix(2, 0), 1, 0, 2, "after")); err != nil {
 		t.Fatal(err)
 	}
-	testutil.Eventually(t, 2*time.Second, func() bool { return len(logsOf(h.server.received())) == 2 })
-	if logs := logsOf(h.server.received()); logs[1].Message != "after" || logs[1].Seq != 1 {
-		t.Fatalf("log after restart = %+v; want seq to continue within the boot", logs[1])
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(logsOf(h.server.received())) == 4 })
+
+	logs := logsOf(h.server.received())
+	for i, l := range logs {
+		if l.Seq != int64(i) || l.Location == nil || l.FirmwareVer == "" {
+			t.Fatalf("log %d = %+v; want seq to continue within the boot, enriched", i, l)
+		}
+	}
+	warn, back, after := logs[1], logs[2], logs[3]
+	if warn.Source != contract.SourceAgent || warn.Level != contract.LevelWarn ||
+		warn.Message != "kernel source disconnected (end of stream); reconnecting" || !warn.Timestamp.Equal(h.clock.Now().Add(-100*time.Millisecond)) {
+		t.Fatalf("disconnect event = %+v", warn)
+	}
+	if back.Source != contract.SourceAgent || back.Level != contract.LevelInfo || back.Message != "kernel source reconnected after 100ms" {
+		t.Fatalf("reconnect event = %+v", back)
+	}
+	if after.Source != contract.SourceKernel || after.Message != "after" {
+		t.Fatalf("log after reconnecting = %+v", after)
+	}
+	if h.connects.Load() != 2 {
+		t.Fatalf("OnKernelConnect called %d times, want 2", h.connects.Load())
 	}
 }
 
@@ -234,7 +295,7 @@ func TestAgentSendsTelemetryEveryInterval(t *testing.T) {
 func TestAgentKeepsGoingWhenTheServerFails(t *testing.T) {
 	h := startAgent(t)
 	h.server.setStatus(http.StatusInternalServerError)
-	conn := h.connect(t)
+	conn := h.accept(t)
 	if _, err := conn.Write(encodeRecord(time.Unix(1, 0), 1, 0, 1, "lost")); err != nil {
 		t.Fatal(err)
 	}
@@ -263,55 +324,12 @@ func TestAgentDropsItemsWhenTheOutboxIsFull(t *testing.T) {
 	}
 }
 
-func TestRunStopsAndRemovesTheSocket(t *testing.T) {
-	h := startAgent(t)
-	h.stop(t)
-	if _, err := os.Stat(h.socket); !os.IsNotExist(err) {
-		t.Fatalf("socket still exists after Run returned: %v", err)
-	}
-}
-
-func TestRunReplacesAStaleSocketFile(t *testing.T) {
-	path := socketPath(t)
-	if err := os.WriteFile(path, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	a, err := New(Config{DroneID: "d", SocketPath: path, ServerURL: "http://127.0.0.1:1", TelemetryInterval: time.Hour, RequestTimeout: time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- a.Run(ctx) }()
-	testutil.Eventually(t, 2*time.Second, func() bool {
-		conn, err := (&net.Dialer{}).DialContext(t.Context(), "unix", path)
-		if err == nil {
-			_ = conn.Close()
-		}
-		return err == nil
-	})
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestRunFailsWhenItCannotListen(t *testing.T) {
-	a, err := New(Config{DroneID: "d", SocketPath: filepath.Join(t.TempDir(), "missing", "k.sock"), ServerURL: "http://x",
-		TelemetryInterval: time.Second, RequestTimeout: time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := a.Run(t.Context()); err == nil {
-		t.Fatal("Run succeeded on a socket in a missing directory")
-	}
-}
-
 func TestNewChecksTheConfig(t *testing.T) {
 	ok := Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second, RequestTimeout: time.Second}
 	for name, mutate := range map[string]func(*Config){
 		"drone":    func(c *Config) { c.DroneID = "" },
 		"socket":   func(c *Config) { c.SocketPath = "" },
+		"long":     func(c *Config) { c.SocketPath = "/tmp/" + strings.Repeat("x", 99) },
 		"server":   func(c *Config) { c.ServerURL = "" },
 		"interval": func(c *Config) { c.TelemetryInterval = 0 },
 		"timeout":  func(c *Config) { c.RequestTimeout = 0 },
@@ -332,69 +350,6 @@ func TestNewChecksTheConfig(t *testing.T) {
 	var check struct{ ID string }
 	if json.Unmarshal([]byte(`{"ID":"`+a.BootID()+`"}`), &check) != nil {
 		t.Fatal("boot ID does not survive JSON")
-	}
-}
-
-// failingListener fails Accept a set number of times, then reports closed.
-type failingListener struct {
-	net.Listener
-	mu       sync.Mutex
-	failures int
-	calls    int
-}
-
-func (l *failingListener) Accept() (net.Conn, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.calls++
-	if l.calls <= l.failures {
-		return nil, errors.New("too many open files")
-	}
-	return nil, net.ErrClosed
-}
-
-func (l *failingListener) Calls() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.calls
-}
-
-func TestAcceptRetriesWithBackoffThenStopsWhenClosed(t *testing.T) {
-	clk := testutil.NewFakeClock(time.Unix(0, 0))
-	a, err := New(Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second,
-		RequestTimeout: time.Second, Clock: clk, Logger: slog.New(slog.DiscardHandler),
-		AcceptBackoffMin: 100 * time.Millisecond, AcceptBackoffMax: 150 * time.Millisecond})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ln := &failingListener{failures: 3}
-	done := make(chan error, 1)
-	go func() { done <- a.acceptLoop(t.Context(), ln) }()
-
-	// 100ms, then 150ms (capped), then 150ms.
-	for _, wait := range []time.Duration{100, 150, 150} {
-		clk.WaitForWaiters(t, 1, 2*time.Second)
-		clk.Advance(wait*time.Millisecond - time.Millisecond)
-		if clk.Waiters() != 1 {
-			t.Fatalf("retried before the %dms backoff ended", wait)
-		}
-		clk.Advance(time.Millisecond)
-	}
-	if err := <-done; !errors.Is(err, net.ErrClosed) {
-		t.Fatalf("acceptLoop = %v, want net.ErrClosed", err)
-	}
-	if ln.Calls() != 4 {
-		t.Fatalf("Accept called %d times, want 4", ln.Calls())
-	}
-}
-
-func TestServeBeforeListenFails(t *testing.T) {
-	a, err := New(Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second, RequestTimeout: time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := a.Serve(t.Context()); err == nil {
-		t.Fatal("Serve without Listen succeeded")
 	}
 }
 
@@ -419,52 +374,147 @@ func TestServerURLIsJoinedAndChecked(t *testing.T) {
 	}
 }
 
-func TestAcceptLoopStopsWhenCanceledDuringBackoff(t *testing.T) {
+func TestAgentDropsAPartialRecordAndReconnects(t *testing.T) {
+	h := startAgent(t)
+	first := h.accept(t)
+	stream := append(encodeRecord(time.Unix(1, 0), 1, 0, 1, "whole"), encodeRecord(time.Unix(1, 0), 1, 0, 1, "half")[:RecordSize/2]...)
+	if _, err := first.Write(stream); err != nil {
+		t.Fatal(err)
+	}
+	_ = first.Close()
+	h.letReconnect(t)
+	second := h.accept(t)
+	if _, err := second.Write(encodeRecord(time.Unix(2, 0), 1, 0, 2, "next")); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(logsFrom(contract.SourceKernel, logsOf(h.server.received()))) == 2 })
+	if l := logsFrom(contract.SourceKernel, logsOf(h.server.received())); l[0].Message != "whole" || l[1].Message != "next" {
+		t.Fatalf("shipped %+v, want the whole records only", l)
+	}
+	if w := logsFrom(contract.SourceAgent, logsOf(h.server.received()))[0]; w.Message != "kernel source disconnected (stream ended inside a record); reconnecting" {
+		t.Fatalf("disconnect event = %+v", w)
+	}
+}
+
+func TestReconnectBacksOffUntilTheKernelSocketAppears(t *testing.T) {
 	clk := testutil.NewFakeClock(time.Unix(0, 0))
-	a, err := New(Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second,
+	server := newIngestServer(t)
+	path := socketPath(t)
+	connected := make(chan struct{}, 1)
+	a, err := New(Config{DroneID: "d", SocketPath: path, ServerURL: server.url, TelemetryInterval: time.Hour,
+		RequestTimeout: time.Second, Clock: clk, Logger: slog.New(slog.DiscardHandler),
+		ReconnectMin: 100 * time.Millisecond, ReconnectMax: 400 * time.Millisecond,
+		OnKernelConnect: func() { connected <- struct{}{} }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+
+	// No socket yet: 100ms, 200ms, then 400ms (capped) twice.
+	for _, wait := range []time.Duration{100, 200, 400, 400} {
+		clk.WaitForWaiters(t, 2, 2*time.Second) // the backoff timer and the telemetry ticker
+		clk.Advance(wait*time.Millisecond - time.Millisecond)
+		if clk.Waiters() != 2 {
+			t.Fatalf("retried before the %dms backoff ended", wait)
+		}
+		clk.Advance(time.Millisecond)
+	}
+	// Reaching the cap reports the outage once, as a WARN agent event.
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(logsOf(server.received())) == 1 })
+	if l := logsOf(server.received())[0]; l.Source != contract.SourceAgent || l.Level != contract.LevelWarn ||
+		l.Message != "kernel source not reachable; still trying" {
+		t.Fatalf("outage event = %+v", l)
+	}
+
+	// Wait for the 5th attempt to fail before the socket appears.
+	clk.WaitForWaiters(t, 2, 2*time.Second)
+	ln := listenKernel(t, path)
+	clk.Advance(400 * time.Millisecond)
+	conn, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Write(encodeRecord(time.Unix(1, 0), 1, 0, 1, "first")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-connected:
+	case <-time.After(2 * time.Second):
+		t.Fatal("OnKernelConnect was not called once records flowed")
+	}
+	// The reported outage ends with an INFO event: 100+200+400+400+400 ms after start.
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(logsOf(server.received())) == 3 })
+	if l := logsOf(server.received())[1]; l.Source != contract.SourceAgent || l.Level != contract.LevelInfo ||
+		l.Message != "kernel source connected after 1.5s" {
+		t.Fatalf("recovery event = %+v", l)
+	}
+
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("Run = %v", err)
+	}
+}
+
+func TestRunStopsWhileWaitingToReconnect(t *testing.T) {
+	clk := testutil.NewFakeClock(time.Unix(0, 0))
+	a, err := New(Config{DroneID: "d", SocketPath: socketPath(t), ServerURL: "http://127.0.0.1:1", TelemetryInterval: time.Hour,
 		RequestTimeout: time.Second, Clock: clk, Logger: slog.New(slog.DiscardHandler)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- a.acceptLoop(ctx, &failingListener{failures: 100}) }()
-	clk.WaitForWaiters(t, 1, 2*time.Second)
+	go func() { done <- a.Run(ctx) }()
+	clk.WaitForWaiters(t, 2, 2*time.Second)
 	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("acceptLoop = %v, want nil after cancel", err)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Run did not return")
 	}
 }
 
-func TestListenFailsWhenTheStaleSocketCannotBeRemoved(t *testing.T) {
-	dir := socketPath(t) // a non-empty directory where the socket should go
-	if err := os.MkdirAll(filepath.Join(dir, "inside"), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	a, err := New(Config{DroneID: "d", SocketPath: dir, ServerURL: "http://x", TelemetryInterval: time.Second, RequestTimeout: time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := a.Listen(t.Context()); err == nil {
-		t.Fatal("Listen replaced a directory")
-	}
-}
-
-func TestAgentDropsAPartialRecordAndAcceptsTheNextGenerator(t *testing.T) {
+func TestRunStopsWhileReading(t *testing.T) {
 	h := startAgent(t)
-	first := h.connect(t)
-	if _, err := first.Write(encodeRecord(time.Unix(1, 0), 1, 0, 1, "half")[:RecordSize/2]); err != nil {
+	conn := h.accept(t)
+	if _, err := conn.Write(encodeRecord(time.Unix(1, 0), 1, 0, 1, "x")); err != nil {
 		t.Fatal(err)
 	}
-	_ = first.Close()
+	testutil.Eventually(t, 2*time.Second, func() bool { return h.connects.Load() == 1 })
+	h.stop(t) // fails the test if Run does not return nil
+	// Count what was numbered, not what reached the server: an event still in
+	// the outbox at shutdown would never be posted.
+	h.agent.mu.Lock()
+	numbered := h.agent.logSeq
+	h.agent.mu.Unlock()
+	if numbered != 1 {
+		t.Fatalf("%d logs numbered, want only the kernel record; stopping is not a disconnect", numbered)
+	}
+}
 
-	second := h.connect(t)
-	if _, err := second.Write(encodeRecord(time.Unix(2, 0), 1, 0, 2, "whole")); err != nil {
-		t.Fatal(err)
+func TestAConnectionWithoutRecordsKeepsBackingOffQuietly(t *testing.T) {
+	h := startAgent(t)
+	for _, wait := range []time.Duration{100, 200, 400} {
+		_ = h.accept(t).Close() // accept and drop at once, with no record
+		h.clock.WaitForWaiters(t, 2, 2*time.Second)
+		h.clock.Advance(wait*time.Millisecond - time.Millisecond)
+		if h.clock.Waiters() != 2 {
+			t.Fatalf("redialed before the %dms backoff ended", wait)
+		}
+		h.clock.Advance(time.Millisecond)
 	}
-	testutil.Eventually(t, 2*time.Second, func() bool { return len(logsOf(h.server.received())) == 1 })
-	if l := logsOf(h.server.received())[0]; l.Message != "whole" {
-		t.Fatalf("shipped %+v, want only the whole record", l)
+	h.accept(t)
+	h.agent.mu.Lock()
+	numbered := h.agent.logSeq
+	h.agent.mu.Unlock()
+	if numbered != 0 || h.connects.Load() != 0 {
+		t.Fatalf("%d logs, %d connects; empty connections are neither", numbered, h.connects.Load())
 	}
 }
 
@@ -495,18 +545,21 @@ func TestPostReportsEachKindOfFailure(t *testing.T) {
 func TestAgentShipsUnknownLevelsAndCountsThemAcrossConnections(t *testing.T) {
 	h := startAgent(t)
 	for i, level := range []uint8{9, 200} {
-		conn := h.connect(t)
+		if i > 0 {
+			h.letReconnect(t)
+		}
+		conn := h.accept(t)
 		if _, err := conn.Write(encodeRecord(time.Unix(1, 0), level, 0, 1, "odd")); err != nil {
 			t.Fatal(err)
 		}
-		testutil.Eventually(t, 2*time.Second, func() bool { return len(logsOf(h.server.received())) == i+1 })
+		testutil.Eventually(t, 2*time.Second, func() bool { return len(logsFrom(contract.SourceKernel, logsOf(h.server.received()))) == i+1 })
 		// Counted while the connection is still open, not only when it ends.
 		if got := h.agent.UnknownLevels(); got != int64(i+1) {
 			t.Fatalf("unknown levels = %d with the connection open, want %d", got, i+1)
 		}
 		_ = conn.Close()
 	}
-	for _, l := range logsOf(h.server.received()) {
+	for _, l := range logsFrom(contract.SourceKernel, logsOf(h.server.received())) {
 		if l.Level != contract.LevelUnknown || l.Message != "odd" {
 			t.Fatalf("shipped %+v, want an UNKNOWN log", l)
 		}

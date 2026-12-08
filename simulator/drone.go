@@ -1,6 +1,6 @@
 // Package simulator runs virtual drones. Each drone runs the edge agent and,
-// as its kernel, the C mock generator (kernel/mockgen) as a child process
-// writing to the agent's Unix socket.
+// as its kernel, the C mock generator (kernel/mockgen) as a child process that
+// serves a Unix socket the agent connects to.
 //
 // This is version 0: one drone with fixed telemetry. The drone model, the
 // fleet, scenarios and chaos come later.
@@ -11,7 +11,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,15 +38,19 @@ type DroneConfig struct {
 	// StopTimeout is how long a generator may take to exit after SIGTERM before it is killed.
 	StopTimeout time.Duration
 
-	// OnReady, if set, is called once the drone's socket is open, just before
-	// the generator first starts.
+	// OnReady, if set, is called once, when the agent first connects to the
+	// generator's socket: from then on the drone's kernel logs flow.
 	OnReady func()
 	// OnGeneratorStart, if set, is called with each generator process's ID (for tests).
 	OnGeneratorStart func(pid int)
+	// OnGeneratorStop, if set, is called when a generator could not start or
+	// exited, just before the restart delay (for tests).
+	OnGeneratorStop func(err error)
 }
 
-// RunDrone runs one drone until ctx is done: it opens the agent's socket,
-// then starts the generator on it, restarting the generator whenever it exits.
+// RunDrone runs one drone until ctx is done: it starts the generator, which
+// creates the kernel socket, and the agent, which connects to it. The
+// generator is restarted whenever it exits; the agent reconnects by itself.
 func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 	if cfg.GeneratorPath == "" {
 		return errors.New("simulator: GeneratorPath is required")
@@ -54,29 +60,32 @@ func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 	}
 	cfg.Agent.SocketPath = filepath.Join(cfg.SocketDir, cfg.Agent.DroneID+".sock")
 	cfg.Agent.Logger = logger
+	if cfg.OnReady != nil {
+		var once sync.Once
+		next := cfg.Agent.OnKernelConnect
+		cfg.Agent.OnKernelConnect = func() {
+			once.Do(cfg.OnReady)
+			if next != nil {
+				next()
+			}
+		}
+	}
 	a, err := agent.New(cfg.Agent)
 	if err != nil {
 		return err
-	}
-	// Listen before the generator starts, so its first connect succeeds.
-	if err := a.Listen(ctx); err != nil {
-		return err
-	}
-	if cfg.OnReady != nil {
-		cfg.OnReady()
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var wg sync.WaitGroup
-	var serveErr error
+	var runErr error
 	wg.Go(func() {
-		serveErr = a.Serve(ctx)
+		runErr = a.Run(ctx)
 		cancel() // if the agent stops, stop the generator too
 	})
 	superviseGenerator(ctx, cfg, logger.With("drone_id", cfg.Agent.DroneID))
 	wg.Wait()
-	return serveErr
+	return runErr
 }
 
 // superviseGenerator runs the generator and restarts it after RestartDelay
@@ -92,23 +101,60 @@ func superviseGenerator(ctx context.Context, cfg DroneConfig, logger *slog.Logge
 		cmd.Stdout = io.Discard
 		cmd.Stderr = &logWriter{logger: logger}
 
-		if err := cmd.Start(); err != nil {
+		err := clearStaleSocket(ctx, cfg.Agent.SocketPath)
+		if err == nil {
+			err = cmd.Start()
+		}
+		if err != nil {
 			logger.Error("cannot start kernel generator", "path", cfg.GeneratorPath, "err", err)
 		} else {
 			if cfg.OnGeneratorStart != nil {
 				cfg.OnGeneratorStart(cmd.Process.Pid)
 			}
-			err := cmd.Wait()
+			err = cmd.Wait()
 			if ctx.Err() != nil {
 				return
 			}
 			logger.Warn("kernel generator exited; restarting", "err", err, "delay", cfg.RestartDelay)
+		}
+		if cfg.OnGeneratorStop != nil {
+			cfg.OnGeneratorStop(err)
 		}
 		select {
 		case <-ctx.Done():
 		case <-time.After(cfg.RestartDelay):
 		}
 	}
+}
+
+// clearStaleSocket removes a socket file at path that nobody serves, as a
+// generator that was killed leaves behind, so the next generator can create
+// its socket there; ours checks this itself, but a swapped-in one may not. A
+// live socket or another kind of file is an error, and is left alone.
+func clearStaleSocket(ctx context.Context, path string) error {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&fs.ModeSocket == 0 {
+		return fmt.Errorf("%s exists and is not a socket", path)
+	}
+	var dialer net.Dialer
+	conn, err := dialer.DialContext(ctx, "unix", path)
+	if err == nil {
+		_ = conn.Close()
+		return fmt.Errorf("another process is serving %s", path)
+	}
+	if !errors.Is(err, syscall.ECONNREFUSED) {
+		return fmt.Errorf("probe %s: %w", path, err)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // logWriter turns the generator's stderr into log records.

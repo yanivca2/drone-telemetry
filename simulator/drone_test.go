@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -156,25 +157,30 @@ func TestDroneConfigErrors(t *testing.T) {
 	}
 }
 
-func TestOnReadyIsCalledOnceTheSocketIsOpen(t *testing.T) {
-	cfg := droneConfig("http://127.0.0.1:1", "/bin/true", kerneltest.ShortDir(t))
-	ready := make(chan bool, 1)
+func TestOnReadyIsCalledOnceTheAgentReachesTheGenerator(t *testing.T) {
+	cfg := droneConfig("http://127.0.0.1:1", kerneltest.BuildMockgen(t), kerneltest.ShortDir(t))
+	calls := make(chan bool, 10)
 	cfg.OnReady = func() {
 		_, err := os.Stat(filepath.Join(cfg.SocketDir, "drn-0001.sock"))
-		ready <- err == nil
+		calls <- err == nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	if err := RunDrone(ctx, cfg, slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case ok := <-ready:
-		if !ok {
-			t.Fatal("OnReady ran before the socket existed")
+	cfg.Agent.OnKernelConnect = func() { calls <- true }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- RunDrone(ctx, cfg, slog.New(slog.DiscardHandler)) }()
+	for range 2 { // OnReady, then the agent's own hook, which is kept
+		select {
+		case ok := <-calls:
+			if !ok {
+				t.Fatal("OnReady ran before the generator's socket existed")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("OnReady was not called")
 		}
-	default:
-		t.Fatal("OnReady was not called")
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -187,4 +193,104 @@ func TestGeneratorStderrIsLogged(t *testing.T) {
 	if out := buf.String(); out == "" {
 		t.Fatal("nothing logged")
 	}
+}
+
+func TestDroneStopsDuringTheRestartDelay(t *testing.T) {
+	cfg := droneConfig("http://127.0.0.1:1", filepath.Join(t.TempDir(), "no-such-mockgen"), kerneltest.ShortDir(t))
+	cfg.RestartDelay = time.Hour // the start fails, then the supervisor waits
+	waiting := make(chan error, 1)
+	cfg.OnGeneratorStop = func(err error) { waiting <- err }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- RunDrone(ctx, cfg, slog.New(slog.DiscardHandler)) }()
+	if err := <-waiting; err == nil {
+		t.Fatal("a missing generator started")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("RunDrone waited out the restart delay after cancel")
+	}
+}
+
+func TestClearStaleSocket(t *testing.T) {
+	dir := kerneltest.ShortDir(t)
+	ctx := t.Context()
+
+	if err := clearStaleSocket(ctx, filepath.Join(dir, "none.sock")); err != nil {
+		t.Fatalf("missing path: %v", err)
+	}
+
+	stale := filepath.Join(dir, "stale.sock")
+	staleSocket(t, stale) // the file stays, as after a SIGKILL
+	if err := clearStaleSocket(ctx, stale); err != nil {
+		t.Fatalf("stale socket: %v", err)
+	}
+	if _, err := os.Lstat(stale); !os.IsNotExist(err) {
+		t.Fatalf("stale socket still there: %v", err)
+	}
+
+	live := filepath.Join(dir, "live.sock")
+	var lc net.ListenConfig
+	l2, err := lc.Listen(ctx, "unix", live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l2.Close() }()
+	if err := clearStaleSocket(ctx, live); err == nil || !strings.Contains(err.Error(), "serving") {
+		t.Fatalf("live socket: %v", err)
+	}
+
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearStaleSocket(ctx, file); err == nil || !strings.Contains(err.Error(), "not a socket") {
+		t.Fatalf("regular file: %v", err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("regular file removed: %v", err)
+	}
+
+	// Errors: a path through a file, a socket we may not use, and a stale
+	// socket in a directory we may not change.
+	if err := clearStaleSocket(ctx, filepath.Join(file, "x.sock")); err == nil {
+		t.Error("path through a file accepted")
+	}
+	locked := filepath.Join(dir, "locked.sock")
+	staleSocket(t, locked)
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearStaleSocket(ctx, locked); err == nil || !strings.Contains(err.Error(), "probe") {
+		t.Errorf("socket without permission: %v", err)
+	}
+	ro := filepath.Join(dir, "ro")
+	if err := os.Mkdir(ro, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staleSocket(t, filepath.Join(ro, "k.sock"))
+	if err := os.Chmod(ro, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ro, 0o700) })
+	if err := clearStaleSocket(ctx, filepath.Join(ro, "k.sock")); err == nil {
+		t.Error("removed a socket from a read-only directory")
+	}
+}
+
+// staleSocket leaves a socket file at path that nobody listens on.
+func staleSocket(t *testing.T, path string) {
+	t.Helper()
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false) //nolint:forcetypeassert // a unix listener
+	_ = ln.Close()
 }

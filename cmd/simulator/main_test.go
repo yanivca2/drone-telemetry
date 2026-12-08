@@ -11,6 +11,7 @@ import (
 
 	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/testutil"
+	"drone-telemetry/internal/testutil/kerneltest"
 )
 
 func TestMain(m *testing.M) {
@@ -34,11 +35,16 @@ func TestLoadConfig(t *testing.T) {
 	}
 	if cfg.ServerURL != "http://server:8080" || cfg.TelemetryInterval != time.Second || cfg.IngestTimeout != 10*time.Second ||
 		cfg.SocketDir != "/tmp/kernel" || cfg.GeneratorPath != "mockgen" || cfg.RestartDelay != time.Second ||
-		cfg.StopTimeout != 5*time.Second || cfg.LogLevel != "info" {
+		cfg.StopTimeout != 5*time.Second || cfg.ReconnectMin != 100*time.Millisecond || cfg.ReconnectMax != 5*time.Second ||
+		cfg.LogLevel != "info" {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err := loadConfig(config.FromMap(map[string]string{"TELEMETRY_INTERVAL": "0s"})); err == nil {
 		t.Fatal("bad interval accepted")
+	}
+	if _, err := loadConfig(config.FromMap(map[string]string{"KERNEL_RECONNECT_MIN": "10s", "KERNEL_RECONNECT_MAX": "2s"})); err == nil ||
+		!strings.Contains(err.Error(), "KERNEL_RECONNECT_MIN") {
+		t.Fatalf("min above max: %v", err)
 	}
 }
 
@@ -46,7 +52,7 @@ func TestRunLogsReadyAndReturnsWhenCanceled(t *testing.T) {
 	var buf testutil.SyncBuffer
 	cfg, _ := loadConfig(config.FromMap(map[string]string{
 		"SERVER_URL": "http://127.0.0.1:1", "KERNEL_SOCKET_DIR": shortDir(t),
-		"MOCKGEN_PATH": "true", // a stand-in that exits at once; the drone restarts it
+		"MOCKGEN_PATH": kerneltest.BuildMockgen(t), // ready means the agent reached the generator
 	}))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -90,7 +96,7 @@ func TestRunFailsWhenTheGeneratorIsMissing(t *testing.T) {
 func TestMainExitsCleanlyOnSIGTERM(t *testing.T) {
 	t.Setenv("SERVER_URL", "http://127.0.0.1:1")
 	t.Setenv("KERNEL_SOCKET_DIR", shortDir(t))
-	t.Setenv("MOCKGEN_PATH", "true")
+	t.Setenv("MOCKGEN_PATH", kerneltest.BuildMockgen(t))
 	out := testutil.RunUntilSIGTERM(t, "TestMainExitsCleanlyOnSIGTERM", `"msg":"ready"`, 5*time.Second)
 	for _, want := range []string{`"service":"simulator"`, `"msg":"shutting down"`} {
 		if !strings.Contains(out, want) {
@@ -105,7 +111,7 @@ func TestReadyFileExistsOnlyWhileReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, _ := loadConfig(config.FromMap(map[string]string{
-		"SERVER_URL": "http://127.0.0.1:1", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": "true", "READY_FILE": ready,
+		"SERVER_URL": "http://127.0.0.1:1", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": kerneltest.BuildMockgen(t), "READY_FILE": ready,
 	}))
 	var logs testutil.SyncBuffer
 	ctx, cancel := context.WithCancel(context.Background())
@@ -127,7 +133,7 @@ func TestReadyFileExistsOnlyWhileReady(t *testing.T) {
 
 func TestReadyFileThatCannotBeWrittenIsLogged(t *testing.T) {
 	cfg, _ := loadConfig(config.FromMap(map[string]string{
-		"SERVER_URL": "http://127.0.0.1:1", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": "true",
+		"SERVER_URL": "http://127.0.0.1:1", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": kerneltest.BuildMockgen(t),
 		"READY_FILE": filepath.Join(t.TempDir(), "missing-dir", "ready"),
 	}))
 	var logs testutil.SyncBuffer

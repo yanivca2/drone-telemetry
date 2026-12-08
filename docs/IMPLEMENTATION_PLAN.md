@@ -199,7 +199,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Add a `go test -fuzz` target seeded with the golden records. CI runs it for 30 s.
 
   *Done when:* the fuzz run finds no panics. *Commit:* `test(agent): fuzz kernel decoder`
-- [ ] **E2.6 Reader reconnects \[E2E\]**
+- [x] **E2.6 Reader reconnects \[E2E\]**
 
   When the socket closes, the reader logs a WARN agent event and reconnects with backoff from 100 ms doubling to 5 s. The simulator restarts a dead generator.
 

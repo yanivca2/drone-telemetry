@@ -81,7 +81,7 @@ Every setting is an environment variable with a default; `deploy/.env` lists the
 
 ## Work on the mock kernel
 
-The C mock kernel in `kernel/` stands in for a drone's kernel: `kernel_log.h` defines the 128-byte record, and `mockgen` writes records to an agent's Unix socket.
+The C mock kernel in `kernel/` stands in for a drone's kernel: `kernel_log.h` defines the 128-byte record, and `mockgen` creates a Unix socket and writes records to the agent connected to it. If the socket closes, the agent logs a WARN line and reconnects with backoff (100 ms doubling to 5 s; `KERNEL_RECONNECT_MIN`, `KERNEL_RECONNECT_MAX`), and the simulator restarts a generator that exited.
 
 ```sh
 make -C kernel                              # build kernel/build/<OS>/mockgen
@@ -91,11 +91,11 @@ go generate ./agent/kernelabi               # regenerate the decoder's layout fr
 kernel/build/$(uname -s)/mockgen [--rate <events/s>] [--seed <n>] <socket-path>
 ```
 
-`--rate` is the average number of events per second (default 5) and `--seed` fixes the randomness, so a seed replays the same levels, messages and flows. `mockgen --golden <n> --seed <s> <file>` writes n records to a file without a socket and prints the JSON they must decode to; `kernel/testdata/records.bin` and `records.json` come from it. Single characters on stdin switch the mode: `n` normal, `e` a 5 s error episode (ERROR and CRITICAL only, in one flow), `s` a 10 s log storm (50 times the rate), `q` quit. Closing stdin leaves the mode as it is. To watch the messages, listen on a socket in one terminal and start the generator in another, then type `e` and Enter for an error burst:
+`--rate` is the average number of events per second (default 5) and `--seed` fixes the randomness, so a seed replays the same levels, messages and flows. `mockgen --golden <n> --seed <s> <file>` writes n records to a file without a socket and prints the JSON they must decode to; `kernel/testdata/records.bin` and `records.json` come from it. Single characters on stdin switch the mode: `n` normal, `e` a 5 s error episode (ERROR and CRITICAL only, in one flow), `s` a 10 s log storm (50 times the rate), `q` quit. Closing stdin leaves the mode as it is. To watch the messages, start the generator in one terminal and connect to its socket from another, then type `e` and Enter in the first for an error burst:
 
 ```sh
-nc -lU /tmp/k.sock | LC_ALL=C tr -c '[:print:]' '\n' | grep -E '.{6,}'   # terminal 1
-kernel/build/$(uname -s)/mockgen /tmp/k.sock; rm /tmp/k.sock              # terminal 2
+kernel/build/$(uname -s)/mockgen /tmp/k.sock                          # terminal 1
+nc -U /tmp/k.sock | LC_ALL=C tr -c '[:print:]' '\n' | grep -E '.{6,}'  # terminal 2
 ```
 
 After changing `kernel_log.h` (and the layout checks in it and in `kernel/tests`, which pin our own header's layout), run both regenerate commands above and commit the results. The agent's decoder reads the record layout only from the generated `agent/kernelabi/layout_gen.go`, so it needs no code change, and tests fail while either output is stale. Generating needs cgo (a C compiler); building the agent does not.

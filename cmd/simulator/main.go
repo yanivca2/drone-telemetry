@@ -32,6 +32,8 @@ type Config struct {
 	GeneratorPath     string        // MOCKGEN_PATH: the C mock kernel generator binary
 	RestartDelay      time.Duration // GENERATOR_RESTART_DELAY: pause before restarting an exited generator
 	StopTimeout       time.Duration // GENERATOR_STOP_TIMEOUT: time a generator gets to exit after SIGTERM
+	ReconnectMin      time.Duration // KERNEL_RECONNECT_MIN: first wait before reconnecting to a closed kernel socket
+	ReconnectMax      time.Duration // KERNEL_RECONNECT_MAX: the wait doubles up to this
 	LogLevel          string        // LOG_LEVEL: debug, info, warn or error
 	ReadyFile         string        // READY_FILE: if set, created once the simulator is ready (for health checks)
 }
@@ -45,10 +47,16 @@ func loadConfig(env *config.Env) (Config, error) {
 		GeneratorPath:     env.String("MOCKGEN_PATH", "mockgen"),
 		RestartDelay:      env.Duration("GENERATOR_RESTART_DELAY", time.Second),
 		StopTimeout:       env.Duration("GENERATOR_STOP_TIMEOUT", 5*time.Second),
+		ReconnectMin:      env.Duration("KERNEL_RECONNECT_MIN", 100*time.Millisecond),
+		ReconnectMax:      env.Duration("KERNEL_RECONNECT_MAX", 5*time.Second),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 		ReadyFile:         env.String("READY_FILE", ""),
 	}
-	return cfg, env.Err()
+	err := env.Err()
+	if cfg.ReconnectMin > cfg.ReconnectMax {
+		err = errors.Join(err, fmt.Errorf("KERNEL_RECONNECT_MIN (%s) is above KERNEL_RECONNECT_MAX (%s)", cfg.ReconnectMin, cfg.ReconnectMax))
+	}
+	return cfg, err
 }
 
 func main() {
@@ -89,6 +97,8 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			ServerURL:         cfg.ServerURL,
 			TelemetryInterval: cfg.TelemetryInterval,
 			RequestTimeout:    cfg.IngestTimeout,
+			ReconnectMin:      cfg.ReconnectMin,
+			ReconnectMax:      cfg.ReconnectMax,
 		},
 		SocketDir:     cfg.SocketDir,
 		GeneratorPath: generator,

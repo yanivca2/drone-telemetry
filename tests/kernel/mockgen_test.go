@@ -5,6 +5,8 @@ package kernel_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"drone-telemetry/internal/contract"
+	"drone-telemetry/internal/testutil"
 	"drone-telemetry/internal/testutil/kerneltest"
 )
 
@@ -162,6 +165,104 @@ func TestMockgen(t *testing.T) {
 		}
 		if code := g.Wait(t, 5*time.Second); code != 0 {
 			t.Fatalf("exit %d", code)
+		}
+	})
+
+	t.Run("serves the next agent after one disconnects", func(t *testing.T) {
+		t.Parallel()
+		g := kerneltest.Start(t, bin, "--rate", "200", "--seed", "9")
+		g.Next(t, 5*time.Second)
+		g.Disconnect()
+		g.Connect(t)
+		g.Next(t, 5*time.Second)
+		if !g.Running() {
+			t.Fatal("mockgen exited when its agent disconnected")
+		}
+	})
+
+	t.Run("removes its socket on exit", func(t *testing.T) {
+		t.Parallel()
+		g := kerneltest.Start(t, bin, "--seed", "10")
+		if err := g.Cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if code := g.Wait(t, 5*time.Second); code != 0 {
+			t.Fatalf("exit %d", code)
+		}
+		if _, err := os.Lstat(g.Socket); !os.IsNotExist(err) {
+			t.Fatalf("socket left after exit: %v", err)
+		}
+	})
+
+	t.Run("replaces a stale socket left by a crash", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(kerneltest.ShortDir(t), "k.sock")
+		var lc net.ListenConfig
+		ln, err := lc.Listen(t.Context(), "unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ln.(*net.UnixListener).SetUnlinkOnClose(false) //nolint:forcetypeassert // a unix listener
+		_ = ln.Close()                                 // the socket file stays, as after a SIGKILL
+
+		g := kerneltest.RunAt(t, bin, path, "--seed", "11")
+		g.Connect(t)
+		g.Next(t, 5*time.Second)
+	})
+
+	t.Run("leaves a live socket and other files alone", func(t *testing.T) {
+		t.Parallel()
+		dir := kerneltest.ShortDir(t)
+		live := filepath.Join(dir, "live.sock")
+		var lc net.ListenConfig
+		ln, err := lc.Listen(t.Context(), "unix", live)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = ln.Close() }()
+		file := filepath.Join(dir, "records.bin")
+		if err := os.WriteFile(file, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for path, want := range map[string]string{live: "another process is serving", file: "is not a socket"} {
+			out, err := exec.CommandContext(t.Context(), bin, path).CombinedOutput() //nolint:gosec // G204: test binary.
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), want) {
+				t.Errorf("mockgen %s: %v %q, want exit 1 saying %q", path, err, out, want)
+			}
+		}
+		if data, err := os.ReadFile(file); err != nil || string(data) != "keep" {
+			t.Fatalf("regular file changed: %q, %v", data, err)
+		}
+		if _, err := os.Lstat(live); err != nil {
+			t.Fatalf("live socket removed: %v", err)
+		}
+	})
+
+	t.Run("exits when its parent dies", func(t *testing.T) {
+		t.Parallel()
+		sock := filepath.Join(kerneltest.ShortDir(t), "k.sock")
+		// A shell starts the generator in the background and exits soon after
+		// (but not before the generator has seen its parent).
+		out, err := exec.CommandContext(t.Context(), "sh", "-c", `"$0" --seed 12 "$1" </dev/null >/dev/null 2>&1 & echo $!; sleep 0.3`, bin, sock).Output() //nolint:gosec // G204: test binary.
+		if err != nil {
+			t.Fatal(err)
+		}
+		var pid int
+		if _, err := fmt.Sscan(string(out), &pid); err != nil {
+			t.Fatalf("pid %q: %v", out, err)
+		}
+		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+		testutil.Eventually(t, 5*time.Second, func() bool { return syscall.Kill(pid, 0) != nil })
+		testutil.Eventually(t, 2*time.Second, func() bool { _, err := os.Lstat(sock); return os.IsNotExist(err) })
+	})
+
+	t.Run("exits 1 when it cannot create the socket", func(t *testing.T) {
+		t.Parallel()
+		cmd := exec.CommandContext(t.Context(), bin, filepath.Join(t.TempDir(), "missing", "k.sock")) //nolint:gosec // G204: test binary.
+		var exit *exec.ExitError
+		if err := cmd.Run(); !errors.As(err, &exit) || exit.ExitCode() != 1 {
+			t.Fatalf("mockgen = %v, want exit 1", err)
 		}
 	})
 

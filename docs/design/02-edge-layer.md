@@ -75,7 +75,7 @@ func TestLayoutMatchesHeader(t *testing.T) {
 }
 ```
 
-**Socket failures.** If the generator exits or the socket closes, the reader logs a `WARN` agent event and reconnects with backoff (100 ms doubling to 5 s). Telemetry and shipping carry on meanwhile.
+**Socket failures.** The generator creates the socket and listens on it, as a kernel exposing its log would; the reader connects to it. If the generator exits or the socket closes, the reader logs a `WARN` agent event and reconnects with backoff (100 ms doubling to 5 s). Telemetry and shipping carry on meanwhile.
 
 ## Processing pipeline
 

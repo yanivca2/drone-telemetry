@@ -80,28 +80,51 @@ type Generator struct {
 	Records <-chan Record
 	// Stderr collects what the generator wrote to stderr.
 	Stderr *testutil.SyncBuffer
+	// Socket is the path of the socket the generator serves.
+	Socket string
 	done   chan error
+	conn   net.Conn
 }
 
-// Start runs bin with args and the socket path last, accepts its connection
-// and decodes its records. The process is killed when the test ends if it is
-// still running.
+// Running reports whether the process has not exited yet.
+func (g *Generator) Running() bool {
+	select {
+	case err := <-g.done:
+		g.done <- err // keep it for Wait and the cleanup
+		return false
+	default:
+		return true
+	}
+}
+
+// Disconnect closes the current connection, as an agent going away would.
+func (g *Generator) Disconnect() { _ = g.conn.Close() }
+
+// Start runs bin with args and the socket path last, connects to the socket
+// it creates, and decodes its records. The process is killed when the test
+// ends if it is still running.
 func Start(t testing.TB, bin string, args ...string) *Generator {
 	t.Helper()
-	sock := filepath.Join(ShortDir(t), "k.sock")
-	var lc net.ListenConfig
-	ln, err := lc.Listen(t.Context(), "unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = ln.Close() })
+	g := Run(t, bin, args...)
+	g.Connect(t)
+	return g
+}
 
+// Run starts bin with args and a new socket path last, without connecting.
+func Run(t testing.TB, bin string, args ...string) *Generator {
+	t.Helper()
+	return RunAt(t, bin, filepath.Join(ShortDir(t), "k.sock"), args...)
+}
+
+// RunAt starts bin with args and the socket path sock last, without connecting.
+func RunAt(t testing.TB, bin, sock string, args ...string) *Generator {
+	t.Helper()
 	cmd := exec.CommandContext(t.Context(), bin, append(args, sock)...) //nolint:gosec // G204: test binary.
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
 	}
-	g := &Generator{Cmd: cmd, Stdin: stdin, Stderr: &testutil.SyncBuffer{}, done: make(chan error, 1)}
+	g := &Generator{Cmd: cmd, Stdin: stdin, Socket: sock, Stderr: &testutil.SyncBuffer{}, done: make(chan error, 1)}
 	cmd.Stderr = g.Stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -113,26 +136,29 @@ func Start(t testing.TB, bin string, args ...string) *Generator {
 			t.Logf("mockgen: %v", err) // usually the kill above
 		}
 	})
+	return g
+}
 
-	type accepted struct {
-		c   net.Conn
-		err error
-	}
-	acc := make(chan accepted, 1)
-	go func() {
-		c, err := ln.Accept()
-		acc <- accepted{c, err}
-	}()
+// Connect connects to the generator's socket, as the agent does, and starts
+// decoding its records into Records. The connection is closed when the test
+// ends; close it earlier with Disconnect.
+func (g *Generator) Connect(t testing.TB) {
+	t.Helper()
 	var conn net.Conn
-	select {
-	case a := <-acc:
-		if a.err != nil {
-			t.Fatal(a.err)
+	var dialer net.Dialer
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		c, err := dialer.DialContext(t.Context(), "unix", g.Socket)
+		if err == nil {
+			conn = c
+			break
 		}
-		conn = a.c
-	case <-time.After(5 * time.Second):
-		t.Fatalf("mockgen did not connect; stderr: %s", g.Stderr.String())
+		if time.Now().After(deadline) {
+			t.Fatalf("cannot connect to mockgen: %v; stderr: %s", err, g.Stderr.String())
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
+	g.conn = conn
 	stop := make(chan struct{})
 	t.Cleanup(func() {
 		close(stop) // unblocks the reader if nobody drains Records
@@ -158,7 +184,6 @@ func Start(t testing.TB, bin string, args ...string) *Generator {
 			}
 		}
 	}()
-	return g
 }
 
 // Send writes control characters to the generator's stdin.

@@ -58,13 +58,16 @@ services:
     environment:
       SERVER_URL: http://server:8080
       TELEMETRY_INTERVAL: ${TELEMETRY_INTERVAL:-1s}
+      KERNEL_RECONNECT_MIN: ${KERNEL_RECONNECT_MIN:-100ms}
+      KERNEL_RECONNECT_MAX: ${KERNEL_RECONNECT_MAX:-5s}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       READY_FILE: /tmp/simulator.ready
     depends_on:
       server:
         condition: service_healthy
     healthcheck:
-      # The simulator creates this file once its drones are ready.
+      # The simulator creates this file once its drones' agents have reached
+      # their kernel generators.
       test: ["CMD", "test", "-f", "/tmp/simulator.ready"]
       interval: 2s
       timeout: 3s
