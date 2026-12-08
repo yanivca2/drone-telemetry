@@ -14,7 +14,7 @@ ENV_FILES   := --env-file $(COMPOSE_DIR)/.env $(if $(wildcard $(COMPOSE_DIR)/.en
 COMPOSE     := docker compose --file $(COMPOSE_DIR)/docker-compose.yml $(ENV_FILES)
 
 .PHONY: help doctor lint lint-go lint-web test test-unit test-go test-go-unit test-c test-web \
-        web-deps up down logs reset coverage e2e load
+        web-deps up down logs reset images coverage e2e load
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9][a-z0-9-]*:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -74,6 +74,9 @@ logs: ## Follow the stack's logs
 
 reset: ## Stop the stack and delete its data volumes
 	$(COMPOSE) down --volumes --remove-orphans
+
+images: ## Build the stack's Docker images without starting them
+	$(COMPOSE) build
 
 # ---- Placeholders --------------------------------------------------------
 

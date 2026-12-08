@@ -115,7 +115,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `deploy/docker-compose.yml` with a `postgres:16` service, a named volume and a `pg_isready` health check. Add `deploy/.env` with the shared defaults: start with `DRONE_COUNT=10` (E5.8 raises it to 1,000) and take the rest from the high-level design's settings table. `make up` runs `docker compose --env-file deploy/.env up --build -d`. When an untracked `deploy/.env.local` exists, `make up` passes it as a second `--env-file`, for per-machine overrides such as `C_KERNEL_DRONES` (E3.4).
 
   *Done when:* `make up` brings PostgreSQL up healthy, and `make reset` removes it with its data. *Commit:* `chore(deploy): compose file with PostgreSQL`
-- [ ] **E0.7 Continuous integration**
+- [x] **E0.7 Continuous integration**
 
   GitHub Actions workflow on every push: set up Go and Node, run `make lint test`, and build the Docker images (no push).
 

@@ -30,7 +30,10 @@ make lint         # golangci-lint, go vet, ESLint and the TypeScript check
 make test         # all tests: Go (with the race detector), C and web; needs Docker running
 make test-unit    # the same without the Docker-based integration tests, for a fast loop
 make doctor       # check the toolchain
+make images       # build the stack's Docker images
 ```
+
+GitHub Actions runs `make lint`, `make test` and `make images` on every push (`.github/workflows/ci.yml`).
 
 Go tests that need Docker (Testcontainers) start with the build constraint `//go:build integration`, so `make test` runs them and `make test-unit` skips them. The first web target installs the web dependencies with pnpm.
 
