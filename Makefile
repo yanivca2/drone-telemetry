@@ -25,7 +25,7 @@ COMPOSE_DIR := deploy
 ENV_FILES   := --env-file $(COMPOSE_DIR)/.env $(if $(wildcard $(COMPOSE_DIR)/.env.local),--env-file $(COMPOSE_DIR)/.env.local)
 COMPOSE     := docker compose --file $(COMPOSE_DIR)/docker-compose.yml $(ENV_FILES)
 
-.PHONY: help doctor lint lint-go lint-web test test-unit test-go test-go-unit test-c test-c-unit test-web \
+.PHONY: help doctor lint lint-go lint-web test test-unit test-go test-go-unit test-go-alloc test-c test-c-unit test-web \
         docker-check ctest-image web-deps up down logs reset images coverage e2e load
 
 help: ## Show this list
@@ -55,11 +55,16 @@ test-unit: test-go-unit test-c-unit test-web ## Run the tests that don't need Do
 docker-check:
 	@docker info >/dev/null 2>&1 || { echo "Docker is not running: start OrbStack or Docker Desktop, or use 'make test-unit'." >&2; exit 1; }
 
-test-go: docker-check
+test-go: docker-check test-go-alloc
 	go test -race -tags $(INTEGRATION_TAG) ./...
 
-test-go-unit:
+test-go-unit: test-go-alloc
 	go test -race ./...
+
+# Zero-allocation tests (named *DoesNotAllocate) need a run without the race
+# detector, which makes sync.Pool drop items on purpose.
+test-go-alloc:
+	go test -count=1 -run 'DoesNotAllocate' ./...
 
 # C tests in a Linux container with gcc, AddressSanitizer and UBSan, as in CI.
 test-c: ctest-image
@@ -89,6 +94,7 @@ $(WEB)/node_modules/.modules.yaml: $(WEB)/package.json $(WEB)/pnpm-lock.yaml
 # reports into coverage/index.html and fails if the total is below coverage/floor.txt.
 coverage: docker-check ctest-image web-deps ## Run all tests with coverage; report in coverage/index.html
 	@mkdir -p coverage
+	$(MAKE) test-go-alloc
 	go test -race -covermode=atomic -tags $(INTEGRATION_TAG) -coverpkg=./... -coverprofile=coverage/go.out ./...
 	go tool gcov2lcov -infile coverage/go.out -outfile coverage/go.lcov
 	pnpm --dir $(WEB) coverage

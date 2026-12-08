@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"drone-telemetry/internal/clock"
@@ -67,6 +68,10 @@ type Agent struct {
 	ln        net.Listener
 	outbox    chan contract.Batch
 	log       *slog.Logger
+
+	// unknownLevels counts kernel records with a level the header doesn't
+	// define; each connection's decoder adds to it as it decodes.
+	unknownLevels atomic.Int64
 
 	mu       sync.Mutex
 	logSeq   int64
@@ -125,6 +130,10 @@ func (a *Agent) Dropped() int64 {
 	defer a.mu.Unlock()
 	return a.dropped
 }
+
+// UnknownLevels is the number of kernel records so far, over every generator
+// connection, whose level the header doesn't define.
+func (a *Agent) UnknownLevels() int64 { return a.unknownLevels.Load() }
 
 // Listen creates the agent's Unix socket, replacing a stale file at its path.
 // Once it returns, the kernel generator can connect; call Serve next.
@@ -213,27 +222,29 @@ func (a *Agent) acceptLoop(ctx context.Context, ln net.Listener) error {
 func (a *Agent) readRecords(ctx context.Context, conn net.Conn) {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
-	buf := make([]byte, RecordSize)
+	d := NewDecoder(conn, &a.unknownLevels)
 	for {
-		if _, err := io.ReadFull(conn, buf); err != nil {
+		e, err := d.Next()
+		if err != nil {
 			if !errors.Is(err, io.EOF) && ctx.Err() == nil {
 				a.log.Warn("kernel socket read failed", "err", err)
 			}
 			return
 		}
-		a.enqueueLog(DecodeRecord(buf))
+		a.enqueueLog(e)
+		e.Release()
 	}
 }
 
-func (a *Agent) enqueueLog(r Record) {
+func (a *Agent) enqueueLog(e *Event) {
 	a.mu.Lock()
 	seq := a.logSeq
 	a.logSeq++
 	a.mu.Unlock()
 	loc := homeLocation
 	a.enqueue(contract.Batch{Logs: []contract.LogEntry{{
-		Seq: seq, Source: contract.SourceKernel, Level: r.Level, Timestamp: contract.NewTimestamp(r.Timestamp),
-		ErrorCode: r.ErrorCode, FlowID: r.FlowID, Message: r.Message, Location: &loc, FirmwareVer: firmwareVer,
+		Seq: seq, Source: contract.SourceKernel, Level: e.Level, Timestamp: contract.NewTimestamp(e.Timestamp),
+		ErrorCode: e.ErrorCode, FlowID: e.FlowID, Message: string(e.Message()), Location: &loc, FirmwareVer: firmwareVer,
 	}}})
 }
 

@@ -61,6 +61,15 @@ func ShortDir(t testing.TB) string {
 	return dir
 }
 
+// Record is one decoded kernel record, as a comparable value.
+type Record struct {
+	Timestamp time.Time
+	Level     string
+	ErrorCode int32
+	FlowID    uint32
+	Message   string
+}
+
 // Generator is a running mockgen connected to a test socket.
 type Generator struct {
 	Cmd *exec.Cmd
@@ -68,7 +77,7 @@ type Generator struct {
 	Stdin io.WriteCloser
 	// Records delivers every decoded record; it is closed when the
 	// connection ends.
-	Records <-chan agent.Record
+	Records <-chan Record
 	// Stderr collects what the generator wrote to stderr.
 	Stderr *testutil.SyncBuffer
 	done   chan error
@@ -130,18 +139,20 @@ func Start(t testing.TB, bin string, args ...string) *Generator {
 		_ = conn.Close()
 	})
 
-	records := make(chan agent.Record, 100000)
+	records := make(chan Record, 100000)
 	g.Records = records
 	go func() {
 		defer close(records)
-		r := bufio.NewReader(conn)
-		buf := make([]byte, agent.RecordSize)
+		d := agent.NewDecoder(bufio.NewReader(conn), nil)
 		for {
-			if _, err := io.ReadFull(r, buf); err != nil {
+			e, err := d.Next()
+			if err != nil {
 				return
 			}
+			r := Record{e.Timestamp, e.Level, e.ErrorCode, e.FlowID, string(e.Message())}
+			e.Release()
 			select {
-			case records <- agent.DecodeRecord(buf):
+			case records <- r:
 			case <-stop:
 				return
 			}
@@ -179,7 +190,7 @@ func (g *Generator) Wait(t testing.TB, d time.Duration) int {
 }
 
 // Next returns the next record, failing the test after d.
-func (g *Generator) Next(t testing.TB, d time.Duration) agent.Record {
+func (g *Generator) Next(t testing.TB, d time.Duration) Record {
 	t.Helper()
 	select {
 	case r, ok := <-g.Records:
@@ -189,6 +200,6 @@ func (g *Generator) Next(t testing.TB, d time.Duration) agent.Record {
 		return r
 	case <-time.After(d):
 		t.Fatal("no record in time")
-		return agent.Record{}
+		return Record{}
 	}
 }

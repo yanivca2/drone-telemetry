@@ -249,7 +249,7 @@ func TestAgentDropsItemsWhenTheOutboxIsFull(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range outboxSize + 3 {
-		a.enqueueLog(Record{Level: contract.LevelInfo})
+		a.enqueueLog(&Event{Level: contract.LevelInfo})
 	}
 	if got := a.Dropped(); got != 3 {
 		t.Fatalf("dropped = %d, want 3", got)
@@ -482,5 +482,26 @@ func TestPostReportsEachKindOfFailure(t *testing.T) {
 	a.ingestURL = "http://bad host/"
 	if err := a.post(t.Context(), ok); err == nil {
 		t.Error("post to an invalid URL succeeded")
+	}
+}
+
+func TestAgentShipsUnknownLevelsAndCountsThemAcrossConnections(t *testing.T) {
+	h := startAgent(t)
+	for i, level := range []uint8{9, 200} {
+		conn := h.connect(t)
+		if _, err := conn.Write(encodeRecord(time.Unix(1, 0), level, 0, 1, "odd")); err != nil {
+			t.Fatal(err)
+		}
+		testutil.Eventually(t, 2*time.Second, func() bool { return len(logsOf(h.server.received())) == i+1 })
+		// Counted while the connection is still open, not only when it ends.
+		if got := h.agent.UnknownLevels(); got != int64(i+1) {
+			t.Fatalf("unknown levels = %d with the connection open, want %d", got, i+1)
+		}
+		_ = conn.Close()
+	}
+	for _, l := range logsOf(h.server.received()) {
+		if l.Level != contract.LevelUnknown || l.Message != "odd" {
+			t.Fatalf("shipped %+v, want an UNKNOWN log", l)
+		}
 	}
 }

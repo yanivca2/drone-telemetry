@@ -184,7 +184,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `mockgen --golden <n> --seed <s>` writes deterministic records to a file. Commit `kernel/testdata/records.bin` together with the expected decoded JSON.
 
   *Done when:* regenerating the file with the same seed gives identical bytes. *Commit:* `test(kernel): golden record fixtures`
-- [ ] **E2.3 Production decoder**
+- [x] **E2.3 Production decoder**
 
   Read records with `io.ReadFull` into a reused buffer and decode little-endian using only the layout constants generated from the header in E2.4 (hand-written until then). Trim `message` at the first NUL and replace invalid UTF-8. Map unknown levels to `UNKNOWN` and count them. Take events from a `sync.Pool`.
 

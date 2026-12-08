@@ -13,12 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"drone-telemetry/agent"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/testutil/kerneltest"
 )
 
-func isErrorLevel(r agent.Record) bool {
+func isErrorLevel(r kerneltest.Record) bool {
 	return r.Level == contract.LevelError || r.Level == contract.LevelCritical
 }
 
