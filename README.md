@@ -63,6 +63,18 @@ go run ./cmd/server       # start the central server (stop with Ctrl-C)
 go run ./cmd/simulator    # start the drone simulator
 ```
 
+To run the server and one simulated drone locally without Docker, build the mock kernel first and start each in its own terminal:
+
+```sh
+make -C kernel
+LOG_LEVEL=debug go run ./cmd/server                      # debug logs each batch received
+SERVER_URL=http://localhost:8080 \
+  MOCKGEN_PATH=$PWD/kernel/build/$(uname -s)/mockgen \
+  go run ./cmd/simulator
+```
+
+Every setting is an environment variable with a default; `deploy/.env` lists the shared ones.
+
 ## Work on the web dashboard
 
 The web dashboard is a Next.js app in `web/` and needs Node.js 26 or later:

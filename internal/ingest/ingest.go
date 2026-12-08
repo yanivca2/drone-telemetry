@@ -146,6 +146,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.Store.setFrame(f)
 		h.Publisher.Publish(StreamTelemetry, f)
 	}
+	h.logger().Debug("ingest: batch accepted", "drone_id", batch.DroneID, "batch_seq", batch.BatchSeq,
+		"logs", len(batch.Logs), "telemetry", len(batch.Telemetry))
 	w.WriteHeader(http.StatusAccepted)
 }
 

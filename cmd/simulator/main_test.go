@@ -4,10 +4,12 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/testutil"
 )
 
@@ -16,31 +18,79 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
+func shortDir(t *testing.T) string {
+	dir, err := os.MkdirTemp("", "simcmd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func TestLoadConfig(t *testing.T) {
+	cfg, err := loadConfig(config.FromMap(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.ServerURL != "http://server:8080" || cfg.TelemetryInterval != time.Second || cfg.IngestTimeout != 10*time.Second ||
+		cfg.SocketDir != "/tmp/kernel" || cfg.GeneratorPath != "mockgen" || cfg.RestartDelay != time.Second ||
+		cfg.StopTimeout != 5*time.Second || cfg.LogLevel != "info" {
+		t.Fatalf("defaults = %+v", cfg)
+	}
+	if _, err := loadConfig(config.FromMap(map[string]string{"TELEMETRY_INTERVAL": "0s"})); err == nil {
+		t.Fatal("bad interval accepted")
+	}
+}
+
 func TestRunLogsReadyAndReturnsWhenCanceled(t *testing.T) {
 	var buf testutil.SyncBuffer
-	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	cfg, _ := loadConfig(config.FromMap(map[string]string{
+		"SERVER_URL": "http://127.0.0.1:1", "KERNEL_SOCKET_DIR": shortDir(t),
+		"MOCKGEN_PATH": "true", // a stand-in that exits at once; the drone restarts it
+	}))
 	ctx, cancel := context.WithCancel(context.Background())
-
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, logger) }()
+	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&buf, nil)), cfg) }()
 
-	testutil.Eventually(t, time.Second, func() bool { return strings.Contains(buf.String(), `"msg":"ready"`) })
+	testutil.Eventually(t, 2*time.Second, func() bool { return strings.Contains(buf.String(), `"msg":"ready"`) })
 	cancel()
-
 	select {
 	case err := <-done:
 		if err != nil {
-			t.Fatalf("run returned %v, want nil", err)
+			t.Fatalf("run returned %v", err)
 		}
-	case <-time.After(time.Second):
-		t.Fatal("run did not return after the context was canceled")
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not return after cancel")
 	}
 	if !strings.Contains(buf.String(), `"msg":"shutting down"`) {
 		t.Errorf("log does not record the shutdown:\n%s", buf.String())
 	}
 }
 
+func TestRunReportsAFailedStart(t *testing.T) {
+	var buf testutil.SyncBuffer
+	logger := slog.New(slog.NewJSONHandler(&buf, nil))
+	cfg, _ := loadConfig(config.FromMap(map[string]string{"SERVER_URL": "not a url", "MOCKGEN_PATH": "true"}))
+	if err := run(t.Context(), logger, cfg); err == nil {
+		t.Fatal("run succeeded with a bad server URL")
+	}
+	if strings.Contains(buf.String(), `"msg":"ready"`) {
+		t.Fatal(`logged "ready" for a simulator that failed to start`)
+	}
+}
+
+func TestRunFailsWhenTheGeneratorIsMissing(t *testing.T) {
+	cfg, _ := loadConfig(config.FromMap(map[string]string{"MOCKGEN_PATH": filepath.Join(t.TempDir(), "missing")}))
+	err := run(t.Context(), slog.New(slog.DiscardHandler), cfg)
+	if err == nil || !strings.Contains(err.Error(), "MOCKGEN_PATH") {
+		t.Fatalf("run = %v, want an error naming MOCKGEN_PATH", err)
+	}
+}
+
 func TestMainExitsCleanlyOnSIGTERM(t *testing.T) {
+	t.Setenv("SERVER_URL", "http://127.0.0.1:1")
+	t.Setenv("KERNEL_SOCKET_DIR", shortDir(t))
+	t.Setenv("MOCKGEN_PATH", "true")
 	out := testutil.RunUntilSIGTERM(t, "TestMainExitsCleanlyOnSIGTERM", `"msg":"ready"`, 5*time.Second)
 	for _, want := range []string{`"service":"simulator"`, `"msg":"shutting down"`} {
 		if !strings.Contains(out, want) {

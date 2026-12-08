@@ -17,6 +17,7 @@ import (
 
 	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/ingest"
+	"drone-telemetry/internal/obs"
 	"drone-telemetry/internal/stream"
 )
 
@@ -29,6 +30,7 @@ type Config struct {
 	WSClientBuffer    int           // WS_CLIENT_BUFFER: messages queued per dashboard client
 	WSAllowedOrigins  []string      // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
 	ShutdownTimeout   time.Duration // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
+	LogLevel          string        // LOG_LEVEL: debug, info, warn or error; debug logs every batch
 }
 
 func loadConfig(env *config.Env) (Config, error) {
@@ -40,14 +42,18 @@ func loadConfig(env *config.Env) (Config, error) {
 		WSClientBuffer:    env.Int("WS_CLIENT_BUFFER", 1024, 1),
 		WSAllowedOrigins:  env.List("WS_ALLOWED_ORIGINS", []string{"localhost:3000", "127.0.0.1:3000"}),
 		ShutdownTimeout:   env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
+		LogLevel:          env.String("LOG_LEVEL", "info"),
 	}
 	return cfg, env.Err()
 }
 
 func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", "server")
-
 	cfg, err := loadConfig(config.New(os.LookupEnv))
+	logger, logErr := obs.NewLogger(os.Stdout, "server", cfg.LogLevel)
+	if logErr != nil {
+		logger, _ = obs.NewLogger(os.Stdout, "server", "")
+		err = errors.Join(err, logErr)
+	}
 	if err != nil {
 		logger.Error("invalid configuration", "err", err)
 		os.Exit(2)

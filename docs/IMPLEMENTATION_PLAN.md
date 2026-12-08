@@ -152,7 +152,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `POST /v1/ingest` accepts plain JSON, keeps the last 500 logs and each drone's latest frame in memory, and broadcasts every item to all clients on `GET /ws` (no filters yet). Add `/healthz`.
 
   *Done when:* an `httptest` test posts a batch and a WebSocket test client receives it. *Commit:* `feat(server): v0 ingest endpoint and broadcast WebSocket`
-- [ ] **E1.5 Simulator v0**
+- [x] **E1.5 Simulator v0**
 
   `cmd/simulator` runs one drone, `drn-0001`. It starts `mockgen` as a child process on that drone's socket and runs the agent. If the child exits, it is restarted.
 
