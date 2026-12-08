@@ -58,6 +58,7 @@ services:
     environment:
       SERVER_URL: http://server:8080
       TELEMETRY_INTERVAL: ${TELEMETRY_INTERVAL:-1s}
+      KERNEL_GEN_CMD: ${KERNEL_GEN_CMD:-mockgen {socket}}
       KERNEL_RECONNECT_MIN: ${KERNEL_RECONNECT_MIN:-100ms}
       KERNEL_RECONNECT_MAX: ${KERNEL_RECONNECT_MAX:-5s}
       LOG_LEVEL: ${LOG_LEVEL:-info}

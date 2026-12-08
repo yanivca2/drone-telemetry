@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,7 +35,7 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.ServerURL != "http://server:8080" || cfg.TelemetryInterval != time.Second || cfg.IngestTimeout != 10*time.Second ||
-		cfg.SocketDir != "/tmp/kernel" || cfg.GeneratorPath != "mockgen" || cfg.RestartDelay != time.Second ||
+		cfg.SocketDir != "/tmp/kernel" || cfg.RestartDelay != time.Second ||
 		cfg.StopTimeout != 5*time.Second || cfg.ReconnectMin != 100*time.Millisecond || cfg.ReconnectMax != 5*time.Second ||
 		cfg.LogLevel != "info" {
 		t.Fatalf("defaults = %+v", cfg)
@@ -45,6 +46,52 @@ func TestLoadConfig(t *testing.T) {
 	if _, err := loadConfig(config.FromMap(map[string]string{"KERNEL_RECONNECT_MIN": "10s", "KERNEL_RECONNECT_MAX": "2s"})); err == nil ||
 		!strings.Contains(err.Error(), "KERNEL_RECONNECT_MIN") {
 		t.Fatalf("min above max: %v", err)
+	}
+}
+
+func TestGeneratorCommandDefaultsToTodaysMockgenCommand(t *testing.T) {
+	const sock = "/tmp/kernel/drn-0001.sock"
+	for env, want := range map[string][]string{
+		"":                            {"mockgen", sock},
+		"MOCKGEN_PATH=/opt/my gen/mg": {"/opt/my gen/mg", sock}, // a path with a space stays one argument
+	} {
+		vars := map[string]string{}
+		if k, v, ok := strings.Cut(env, "="); ok {
+			vars[k] = v
+		}
+		cfg, err := loadConfig(config.FromMap(vars))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := cfg.GeneratorCmd.For(sock); !slices.Equal(got, want) {
+			t.Errorf("%q: command %q, want %q", env, got, want)
+		}
+	}
+}
+
+func TestGeneratorCommandFromKernelGenCmd(t *testing.T) {
+	cfg, err := loadConfig(config.FromMap(map[string]string{
+		"KERNEL_GEN_CMD": "/usr/bin/othergen --socket {socket} --quiet", "MOCKGEN_PATH": "ignored",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sock := range []string{"/tmp/kernel/drn-0001.sock", "/tmp/kernel/drn-0042.sock"} {
+		want := []string{"/usr/bin/othergen", "--socket", sock, "--quiet"}
+		if got := cfg.GeneratorCmd.For(sock); !slices.Equal(got, want) {
+			t.Errorf("command %q, want %q", got, want)
+		}
+	}
+	if _, err := loadConfig(config.FromMap(map[string]string{"KERNEL_GEN_CMD": "/usr/bin/othergen --quiet"})); err == nil ||
+		!strings.Contains(err.Error(), "KERNEL_GEN_CMD") || !strings.Contains(err.Error(), "{socket}") {
+		t.Fatalf("template without {socket}: %v", err)
+	}
+}
+
+func TestMainRejectsAGeneratorCommandWithoutTheSocket(t *testing.T) {
+	out, code := testutil.RunHelperProcess(t, "TestMainRejectsAGeneratorCommandWithoutTheSocket", "KERNEL_GEN_CMD=mockgen --quiet")
+	if code != 2 || !strings.Contains(out, "KERNEL_GEN_CMD") || !strings.Contains(out, "{socket}") {
+		t.Fatalf("exit %d, want 2 with an error naming KERNEL_GEN_CMD and {socket}:\n%s", code, out)
 	}
 }
 
@@ -90,6 +137,11 @@ func TestRunFailsWhenTheGeneratorIsMissing(t *testing.T) {
 	err := run(t.Context(), slog.New(slog.DiscardHandler), cfg)
 	if err == nil || !strings.Contains(err.Error(), "MOCKGEN_PATH") {
 		t.Fatalf("run = %v, want an error naming MOCKGEN_PATH", err)
+	}
+	cfg, _ = loadConfig(config.FromMap(map[string]string{"KERNEL_GEN_CMD": "no-such-generator-x {socket}", "MOCKGEN_PATH": "mockgen"}))
+	err = run(t.Context(), slog.New(slog.DiscardHandler), cfg)
+	if err == nil || !strings.Contains(err.Error(), "KERNEL_GEN_CMD") || strings.Contains(err.Error(), "MOCKGEN_PATH") {
+		t.Fatalf("run = %v, want an error naming KERNEL_GEN_CMD only", err)
 	}
 }
 

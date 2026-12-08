@@ -29,13 +29,18 @@ type Config struct {
 	TelemetryInterval time.Duration // TELEMETRY_INTERVAL: default reporting interval
 	IngestTimeout     time.Duration // INGEST_TIMEOUT: timeout of one POST to the server
 	SocketDir         string        // KERNEL_SOCKET_DIR: directory for the drones' kernel sockets
-	GeneratorPath     string        // MOCKGEN_PATH: the C mock kernel generator binary
-	RestartDelay      time.Duration // GENERATOR_RESTART_DELAY: pause before restarting an exited generator
-	StopTimeout       time.Duration // GENERATOR_STOP_TIMEOUT: time a generator gets to exit after SIGTERM
-	ReconnectMin      time.Duration // KERNEL_RECONNECT_MIN: first wait before reconnecting to a closed kernel socket
-	ReconnectMax      time.Duration // KERNEL_RECONNECT_MAX: the wait doubles up to this
-	LogLevel          string        // LOG_LEVEL: debug, info, warn or error
-	ReadyFile         string        // READY_FILE: if set, created once the simulator is ready (for health checks)
+	// GeneratorCmd is KERNEL_GEN_CMD: the command that starts each drone's
+	// kernel generator, with {socket} for the drone's socket path, run
+	// without a shell. Default: "$MOCKGEN_PATH {socket}" (MOCKGEN_PATH:
+	// our C mock generator, default mockgen).
+	GeneratorCmd    simulator.GeneratorCommand
+	GeneratorSource string        // the setting GeneratorCmd came from, for error messages
+	RestartDelay    time.Duration // GENERATOR_RESTART_DELAY: pause before restarting an exited generator
+	StopTimeout     time.Duration // GENERATOR_STOP_TIMEOUT: time a generator gets to exit after SIGTERM
+	ReconnectMin    time.Duration // KERNEL_RECONNECT_MIN: first wait before reconnecting to a closed kernel socket
+	ReconnectMax    time.Duration // KERNEL_RECONNECT_MAX: the wait doubles up to this
+	LogLevel        string        // LOG_LEVEL: debug, info, warn or error
+	ReadyFile       string        // READY_FILE: if set, created once the simulator is ready (for health checks)
 }
 
 func loadConfig(env *config.Env) (Config, error) {
@@ -44,7 +49,6 @@ func loadConfig(env *config.Env) (Config, error) {
 		TelemetryInterval: env.Duration("TELEMETRY_INTERVAL", time.Second),
 		IngestTimeout:     env.Duration("INGEST_TIMEOUT", 10*time.Second),
 		SocketDir:         env.String("KERNEL_SOCKET_DIR", "/tmp/kernel"),
-		GeneratorPath:     env.String("MOCKGEN_PATH", "mockgen"),
 		RestartDelay:      env.Duration("GENERATOR_RESTART_DELAY", time.Second),
 		StopTimeout:       env.Duration("GENERATOR_STOP_TIMEOUT", 5*time.Second),
 		ReconnectMin:      env.Duration("KERNEL_RECONNECT_MIN", 100*time.Millisecond),
@@ -52,7 +56,17 @@ func loadConfig(env *config.Env) (Config, error) {
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 		ReadyFile:         env.String("READY_FILE", ""),
 	}
-	err := env.Err()
+	// Built from MOCKGEN_PATH as a list, so a path with spaces still works.
+	cfg.GeneratorCmd = simulator.GeneratorCommand{env.String("MOCKGEN_PATH", "mockgen"), simulator.SocketPlaceholder}
+	cfg.GeneratorSource = "MOCKGEN_PATH"
+	var cmdErr error
+	if template := env.String("KERNEL_GEN_CMD", ""); template != "" { // unset or empty: the default
+		cfg.GeneratorSource = "KERNEL_GEN_CMD" // MOCKGEN_PATH no longer matters
+		if cfg.GeneratorCmd, cmdErr = simulator.ParseGeneratorCommand(template); cmdErr != nil {
+			cmdErr = fmt.Errorf("KERNEL_GEN_CMD: %w", cmdErr)
+		}
+	}
+	err := errors.Join(env.Err(), cmdErr)
 	if cfg.ReconnectMin > cfg.ReconnectMax {
 		err = errors.Join(err, fmt.Errorf("KERNEL_RECONNECT_MIN (%s) is above KERNEL_RECONNECT_MAX (%s)", cfg.ReconnectMin, cfg.ReconnectMax))
 	}
@@ -87,10 +101,11 @@ func runUntilSignal(logger *slog.Logger, cfg Config) error {
 // run simulates the drone until ctx is canceled.
 func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	// Fail at startup if the generator is missing, rather than retrying forever.
-	generator, err := exec.LookPath(cfg.GeneratorPath)
+	generator, err := exec.LookPath(cfg.GeneratorCmd[0])
 	if err != nil {
-		return fmt.Errorf("MOCKGEN_PATH=%q: %w", cfg.GeneratorPath, err)
+		return fmt.Errorf("%s: generator %q: %w", cfg.GeneratorSource, cfg.GeneratorCmd[0], err)
 	}
+	command := append(simulator.GeneratorCommand{generator}, cfg.GeneratorCmd[1:]...)
 	drone := simulator.DroneConfig{
 		Agent: agent.Config{
 			DroneID:           droneID,
@@ -100,10 +115,10 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			ReconnectMin:      cfg.ReconnectMin,
 			ReconnectMax:      cfg.ReconnectMax,
 		},
-		SocketDir:     cfg.SocketDir,
-		GeneratorPath: generator,
-		RestartDelay:  cfg.RestartDelay,
-		StopTimeout:   cfg.StopTimeout,
+		SocketDir:    cfg.SocketDir,
+		GeneratorCmd: command,
+		RestartDelay: cfg.RestartDelay,
+		StopTimeout:  cfg.StopTimeout,
 		OnReady: func() {
 			if cfg.ReadyFile != "" {
 				if werr := os.WriteFile(cfg.ReadyFile, nil, 0o600); werr != nil {

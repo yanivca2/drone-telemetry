@@ -15,13 +15,36 @@ import (
 const helperEnv = "DRONE_TELEMETRY_HELPER_PROCESS"
 
 // RunAsHelperProcess runs mainFn and exits with status 0 when the test binary was
-// started by RunUntilSIGTERM; otherwise it returns at once. Call it first in TestMain.
+// started by RunUntilSIGTERM or RunHelperProcess; otherwise it returns at once.
+// Call it first in TestMain.
 func RunAsHelperProcess(mainFn func()) {
 	if os.Getenv(helperEnv) != "1" {
 		return
 	}
 	mainFn()
 	os.Exit(0)
+}
+
+// RunHelperProcess re-executes the current test binary as the command under
+// test (see RunAsHelperProcess) with extra environment variables (KEY=value),
+// waits for it to exit, and returns its combined output and exit code.
+// testName is the test calling it, which the child names in -test.run.
+func RunHelperProcess(t *testing.T, testName string, env ...string) (string, int) {
+	t.Helper()
+	//nolint:gosec // G204: re-runs this test binary, chosen by the test itself.
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+testName+"$")
+	cmd.Env = append(append(os.Environ(), helperEnv+"=1"), env...)
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return string(out), 0
+	case errors.As(err, &exit):
+		return string(out), exit.ExitCode()
+	default:
+		t.Fatalf("run helper process: %v", err)
+		return "", -1
+	}
 }
 
 // RunUntilSIGTERM re-executes the current test binary as the command under test

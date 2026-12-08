@@ -54,11 +54,11 @@ func (c *logCollector) count() int {
 
 func droneConfig(serverURL, generator, socketDir string) DroneConfig {
 	return DroneConfig{
-		Agent:         agent.Config{DroneID: "drn-0001", ServerURL: serverURL, TelemetryInterval: time.Hour, RequestTimeout: 5 * time.Second},
-		SocketDir:     socketDir,
-		GeneratorPath: generator,
-		RestartDelay:  20 * time.Millisecond,
-		StopTimeout:   2 * time.Second,
+		Agent:        agent.Config{DroneID: "drn-0001", ServerURL: serverURL, TelemetryInterval: time.Hour, RequestTimeout: 5 * time.Second},
+		SocketDir:    socketDir,
+		GeneratorCmd: GeneratorCommand{generator, SocketPlaceholder},
+		RestartDelay: 20 * time.Millisecond,
+		StopTimeout:  2 * time.Second,
 	}
 }
 
@@ -133,7 +133,12 @@ func TestDroneConfigErrors(t *testing.T) {
 
 	cfg := droneConfig("http://x", "", kerneltest.ShortDir(t))
 	if err := RunDrone(ctx, cfg, logger); err == nil {
-		t.Error("empty GeneratorPath accepted")
+		t.Error("empty generator command accepted")
+	}
+	cfg = droneConfig("http://x", "/bin/true", kerneltest.ShortDir(t))
+	cfg.GeneratorCmd = GeneratorCommand{"/bin/true"}
+	if err := RunDrone(ctx, cfg, logger); err == nil || !strings.Contains(err.Error(), "{socket}") {
+		t.Errorf("command without {socket}: %v", err)
 	}
 
 	cfg = droneConfig("not a url", "/bin/true", kerneltest.ShortDir(t))
@@ -293,4 +298,35 @@ func staleSocket(t *testing.T, path string) {
 	}
 	ln.(*net.UnixListener).SetUnlinkOnClose(false) //nolint:forcetypeassert // a unix listener
 	_ = ln.Close()
+}
+
+func TestGeneratorGetsEveryArgumentWithItsSocket(t *testing.T) {
+	dir := kerneltest.ShortDir(t)
+	argv := filepath.Join(dir, "argv")
+	script := filepath.Join(dir, "gen.sh")
+	// Records its arguments, then stays up until stopped.
+	body := "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\" > '" + argv + "'\nexec sleep 30\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil { //nolint:gosec // G306: the script must be executable.
+		t.Fatal(err)
+	}
+	cfg := droneConfig("http://127.0.0.1:1", script, dir)
+	cfg.GeneratorCmd = GeneratorCommand{script, "--rate", "5", "--out={socket}", "last"}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- RunDrone(ctx, cfg, slog.New(slog.DiscardHandler)) }()
+
+	var got []byte
+	testutil.Eventually(t, 5*time.Second, func() bool {
+		data, err := os.ReadFile(argv) //nolint:gosec // G304: the test's own file.
+		got = data
+		return err == nil && strings.Count(string(data), "\n") == 5
+	})
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	want := script + "\n--rate\n5\n--out=" + filepath.Join(dir, "drn-0001.sock") + "\nlast\n"
+	if string(got) != want {
+		t.Fatalf("generator argv:\n%s\nwant:\n%s", got, want)
+	}
 }

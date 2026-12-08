@@ -37,7 +37,7 @@ Work through the tasks top to bottom. Each task is one commit that leaves the sy
 **Assumptions**
 
 - Development happens on macOS with Homebrew. E0.1 has notes for Linux and Windows (WSL2).
-- No `kernel_log.h` or mock generator is provided. The team confirmed on Dec 8 that we define both from the fields in the brief's section 2A (`timestamp`, `log_level`, `error_code`, `flow_id`, `message`) and document the struct layout and framing in the README (E14.2). The kernel boundary stays easy to swap (E2.4, E2.7).
+- No `kernel_log.h` or mock generator is provided. The team confirmed on Dec 8 that we define both from the fields in the brief's section 2A (`timestamp`, `log_level`, `error_code`, `flow_id`, `message`) and document the struct layout and framing in the README (E14.2). The kernel boundary stays easy to change because the decoder layout is generated from the header (E2.4) and everything after the decoder works on Go structs, not raw bytes.
 - The team's priorities (Dec 8): first the end-to-end slice with backpressure, then resilience and state integrity, then one-command reproducibility with realistic seed data and automated tests. Visual polish and scale beyond 1,000 drones are lower priority: the UI is built on a standard component kit for a clean, modern look within a fixed time budget (E6.0, E12.6), and 10,000+ drones is covered in the README (E14.4).
 
 **Repository layout** (created in E0.3)
@@ -154,7 +154,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   *Done when:* an `httptest` test posts a batch and a WebSocket test client receives it. *Commit:* `feat(server): v0 ingest endpoint and broadcast WebSocket`
 - [x] **E1.5 Simulator v0**
 
-  `cmd/simulator` runs one drone, `drn-0001`. It starts `mockgen` as a child process on that drone's socket and runs the agent. If the child exits, it is restarted.
+  `cmd/simulator` runs one drone, `drn-0001`. It starts `mockgen` as a child process on that drone's socket and runs the agent. If the child exits, it is restarted. The simulator starts the generator from `KERNEL_GEN_CMD`, a command template with a `{socket}` placeholder, defaulting to our `mockgen`.
 
   *Done when:* running the server and simulator locally shows logs arriving in the server's output. *Commit:* `feat(simulator): v0 single drone with C generator`
 - [x] **E1.6 Web v0**
@@ -176,7 +176,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 - [x] **E2.1 Complete the mock generator**
 
-  Add a realistic level mix (mostly DEBUG/INFO, some WARN, rare ERROR/CRITICAL), message templates, `error_code` and `flow_id` values, and a rate flag. Add the stdin control channel: `n` normal, `e` error episode, `s` log storm (×50 for 10 s), `q` quit. Seed the generator's randomness from a flag. C unit tests in `kernel/tests` cover the templates, the level mix and the control channel. The control channel is our own extra: nothing after the decoder may depend on it, because a different generator might not have it (E2.7).
+  Add a realistic level mix (mostly DEBUG/INFO, some WARN, rare ERROR/CRITICAL), message templates, `error_code` and `flow_id` values, and a rate flag. Add the stdin control channel: `n` normal, `e` error episode, `s` log storm (×50 for 10 s), `q` quit. Seed the generator's randomness from a flag. C unit tests in `kernel/tests` cover the templates, the level mix and the control channel. The control channel is our own extra: nothing after the decoder may depend on it, because a different generator might not have it.
 
   *Done when:* piping `e` into a running generator produces an ERROR/CRITICAL burst. *Commit:* `feat(kernel): level mix, templates and stdin control modes`
 - [x] **E2.2 Golden records**
@@ -204,13 +204,8 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   When the socket closes, the reader logs a WARN agent event and reconnects with backoff from 100 ms doubling to 5 s. The simulator restarts a dead generator.
 
   *Done when:* killing `mockgen` inside the running stack shows a WARN line in the browser, and logs resume within 5 s. *Commit:* `feat(agent): reconnecting kernel reader`
-- [ ] **E2.7 Swap-ready kernel boundary**
 
-  The team confirmed we write our own header and generator, so this stays light: just enough that a different header or generator is a configuration change. Our files live in `kernel/ours/`, and `KERNEL_DIR` (a Docker build argument and the `go generate` input) selects the folder. The simulator starts the generator from `KERNEL_GEN_CMD`, a command template with a `{socket}` placeholder. `KERNEL_GEN_CONTROL=stdin|none` says whether it accepts our control channel: with `none`, scenarios still run, and kernel error bursts are simply not timed to them. Kernel level values map to our levels through `kernel/<dir>/levels.yaml`.
-
-  *Done when:* switching `KERNEL_DIR` to a copy of our files and rebuilding passes every test without Go code changes, and unit tests cover the `KERNEL_GEN_CMD` template and `levels.yaml` parsing. *Commit:* `refactor(kernel): swap-ready kernel boundary`
-
-**Epic done when:** golden, layout and fuzz tests pass in CI, the stack survives the generator being killed, and switching `KERNEL_DIR` needs configuration changes only.
+**Epic done when:** golden, layout and fuzz tests pass in CI, and the stack survives the generator being killed.
 
 ## E3 · Drone model and fleet simulator
 
@@ -645,7 +640,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   *Done when:* someone following only the README gets a running demo. *Commit:* `docs: setup and testing instructions`
 - [ ] **E14.2 Architecture decisions**
 
-  The architecture diagram and the protocol choices (HTTP + gzip JSON, long-poll for commands, WebSockets to the dashboard), the database design (tables, keys, partitions, rollup, `point` locations) and the concurrency strategy (shards, rings, broker). A kernel section, as the team asked: our `kernel_log.h` field table (offsets, sizes, types), little-endian byte order, the fixed 128-byte record with no length prefix (one record is one frame on the Unix socket), how `message` handles NUL padding and invalid UTF-8, the level enum, what happens on a short read or a reconnect, and how a different header or generator would be swapped in (E2.7).
+  The architecture diagram and the protocol choices (HTTP + gzip JSON, long-poll for commands, WebSockets to the dashboard), the database design (tables, keys, partitions, rollup, `point` locations) and the concurrency strategy (shards, rings, broker). A kernel section, as the team asked: our `kernel_log.h` field table (offsets, sizes, types), little-endian byte order, the fixed 128-byte record with no length prefix (one record is one frame on the Unix socket), how `message` handles NUL padding and invalid UTF-8, the level enum, what happens on a short read or a reconnect, and what a different header or generator would touch: rerun `go generate` for a new header, and change `KERNEL_GEN_CMD` for a new generator.
 
   *Done when:* each choice states the alternative it was weighed against. *Commit:* `docs: architecture decisions`
 - [ ] **E14.3 Resilience strategy**
@@ -675,7 +670,7 @@ Every requirement in the assignment maps to the tasks that deliver it. Tick a ro
 - [ ] Read binary kernel events (`timestamp`, `log_level`, `error_code`, `flow_id`, `message`) through a socket: E1.2, E2.1–E2.6
 - [ ] Enrich into JSON with `drone_id`, `location`, `firmware_ver`: E4.1
 - [ ] Ring-buffered queue that drops low-priority logs and keeps ERROR/CRITICAL under bursts: E4.2, E4.6
-- [ ] C header and mock kernel generator, defined by us and documented in the README: E1.2, E2.1, E2.4, E2.7, E14.2
+- [ ] C header and mock kernel generator, defined by us and documented in the README: E1.2, E2.1, E2.4, E14.2
 
 **Central server (brief section 2B)**
 

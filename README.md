@@ -100,6 +100,8 @@ nc -U /tmp/k.sock | LC_ALL=C tr -c '[:print:]' '\n' | grep -E '.{6,}'  # termina
 
 After changing `kernel_log.h` (and the layout checks in it and in `kernel/tests`, which pin our own header's layout), run both regenerate commands above and commit the results. The agent's decoder reads the record layout only from the generated `agent/kernelabi/layout_gen.go`, so it needs no code change, and tests fail while either output is stale. Generating needs cgo (a C compiler); building the agent does not.
 
+The simulator starts each drone's generator from `KERNEL_GEN_CMD`, a command template in which `{socket}` becomes the drone's socket path (`deploy/.env` sets `mockgen {socket}`). It runs without a shell, split on whitespace with no quoting, and must contain `{socket}`. If `KERNEL_GEN_CMD` is unset, the command is `$MOCKGEN_PATH {socket}` (`MOCKGEN_PATH` defaults to `mockgen` and may contain spaces); when `KERNEL_GEN_CMD` is set, `MOCKGEN_PATH` is ignored. A different generator only needs this setting, as long as it serves the socket and writes `struct kernel_log` records; a different header also needs the regenerate commands above.
+
 ## Work on the web dashboard
 
 The web dashboard is a Next.js app in `web/` and needs Node.js 26 or later:

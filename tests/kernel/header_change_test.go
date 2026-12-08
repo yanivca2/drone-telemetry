@@ -14,7 +14,7 @@ import (
 
 // A kernel header with a different layout: fields reordered, other integer
 // sizes and a shorter message. The level values stay, because the generator
-// indexes its tables by them (E2.7 maps other level values).
+// indexes its tables by them.
 const otherHeader = `#ifndef KERNEL_LOG_H
 #define KERNEL_LOG_H
 #include <stdint.h>

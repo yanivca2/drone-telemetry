@@ -30,9 +30,9 @@ type DroneConfig struct {
 	Agent agent.Config
 	// SocketDir holds the drones' kernel sockets, named <drone_id>.sock.
 	SocketDir string
-	// GeneratorPath is the mock kernel generator binary; it is started as
-	// "<GeneratorPath> <socket>".
-	GeneratorPath string
+	// GeneratorCmd starts the drone's kernel generator, with {socket}
+	// replaced by the drone's socket path.
+	GeneratorCmd GeneratorCommand
 	// RestartDelay is the pause before restarting a generator that exited.
 	RestartDelay time.Duration
 	// StopTimeout is how long a generator may take to exit after SIGTERM before it is killed.
@@ -52,8 +52,8 @@ type DroneConfig struct {
 // creates the kernel socket, and the agent, which connects to it. The
 // generator is restarted whenever it exits; the agent reconnects by itself.
 func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
-	if cfg.GeneratorPath == "" {
-		return errors.New("simulator: GeneratorPath is required")
+	if err := cfg.GeneratorCmd.Check(); err != nil {
+		return fmt.Errorf("simulator: %w", err)
 	}
 	if err := os.MkdirAll(cfg.SocketDir, 0o750); err != nil {
 		return fmt.Errorf("simulator: socket directory: %w", err)
@@ -92,7 +92,8 @@ func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 // whenever it exits, until ctx is done.
 func superviseGenerator(ctx context.Context, cfg DroneConfig, logger *slog.Logger) {
 	for ctx.Err() == nil {
-		cmd := exec.CommandContext(ctx, cfg.GeneratorPath, cfg.Agent.SocketPath) //nolint:gosec // G204: the path comes from our own configuration.
+		args := cfg.GeneratorCmd.For(cfg.Agent.SocketPath)
+		cmd := exec.CommandContext(ctx, args[0], args[1:]...) //nolint:gosec // G204: the command comes from our own configuration.
 		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 		// Its own process group, so a Ctrl-C in the terminal reaches only the
 		// simulator, which then stops the generator itself.
@@ -106,7 +107,7 @@ func superviseGenerator(ctx context.Context, cfg DroneConfig, logger *slog.Logge
 			err = cmd.Start()
 		}
 		if err != nil {
-			logger.Error("cannot start kernel generator", "path", cfg.GeneratorPath, "err", err)
+			logger.Error("cannot start kernel generator", "command", args, "err", err)
 		} else {
 			if cfg.OnGeneratorStart != nil {
 				cfg.OnGeneratorStart(cmd.Process.Pid)
