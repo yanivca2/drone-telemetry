@@ -15,9 +15,12 @@ const unhandled: string[] = [];
 /** Starts the server, refusing and recording requests that have no handler. */
 export function listen(): void {
   server.listen({
-    onUnhandledFrame: ({ frame, defaults }) => {
-      unhandled.push(describeFrame(frame));
-      defaults.error(); // the request fails with a network error
+    onUnhandledFrame: ({ frame }) => {
+      const description = describeFrame(frame);
+      unhandled.push(description);
+      // Throwing refuses the request with a network error. (defaults.error()
+      // only prints, and the request would still reach the real network.)
+      throw new Error(`[MSW] no handler for ${description}`);
     },
   });
 }

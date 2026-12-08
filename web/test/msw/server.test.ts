@@ -11,9 +11,12 @@ test("a handler added with server.use answers fetch", async () => {
 });
 
 test("handlers added by a test are reset, and an unhandled request is refused and recorded", async () => {
-  const error = await fetch("http://localhost:8080/api/ping").catch((e: unknown) => e);
+  // MSW answers a refused request itself with a 500, so it never reaches the
+  // network, even when a real server is listening on that port (as under make up).
+  const res = await fetch("http://localhost:8080/api/ping");
 
-  expect(error).toBeInstanceOf(TypeError);
+  expect(res.status).toBe(500);
+  expect(res.statusText).toBe("Unhandled Exception");
   // Taken here so this deliberate miss doesn't fail the test in afterEach.
   expect(takeUnhandled()).toEqual(["GET http://localhost:8080/api/ping"]);
 });
