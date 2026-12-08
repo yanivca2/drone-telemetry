@@ -3,6 +3,11 @@
 package kernel_test
 
 import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
@@ -173,4 +178,50 @@ func TestMockgen(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The committed golden files (kernel/testdata) are exactly what the current
+// generator writes: `make -C kernel golden` into a temporary directory, twice,
+// gives identical bytes, and the same bytes as the committed files.
+func TestGoldenFilesAreCurrentAndReproducible(t *testing.T) {
+	kerneltest.BuildMockgen(t) // skips without a C compiler
+	var runs [2]string
+	for i := range runs {
+		runs[i] = t.TempDir()
+		out, err := exec.CommandContext(t.Context(), "make", "-s", "-C", kerneltest.KernelDir(), "golden", "GOLDEN_OUT="+runs[i]).CombinedOutput() //nolint:gosec // G204: fixed target.
+		if err != nil {
+			t.Fatalf("make golden: %v\n%s", err, out)
+		}
+	}
+	for _, name := range []string{"records.bin", "records.json"} {
+		a, errA := os.ReadFile(filepath.Join(runs[0], name))
+		b, errB := os.ReadFile(filepath.Join(runs[1], name))
+		if errA != nil || errB != nil || !bytes.Equal(a, b) {
+			t.Fatalf("two runs with the same seed differ (%s)", name)
+		}
+		want, err := os.ReadFile(filepath.Join(kerneltest.KernelDir(), "testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(a, want) {
+			t.Errorf("kernel/testdata/%s is stale: run `make -C kernel golden` and commit the result", name)
+		}
+	}
+}
+
+func TestGoldenModeErrors(t *testing.T) {
+	bin := kerneltest.BuildMockgen(t)
+	for _, tc := range []struct {
+		args []string
+		code int
+	}{
+		{[]string{"--golden", "5", "out.bin"}, 2}, // no --seed
+		{[]string{"--golden", "5", "--seed", "1", filepath.Join(t.TempDir(), "missing", "out.bin")}, 1},
+	} {
+		err := exec.CommandContext(t.Context(), bin, tc.args...).Run() //nolint:gosec // G204: test binary.
+		var exit *exec.ExitError
+		if !errors.As(err, &exit) || exit.ExitCode() != tc.code {
+			t.Errorf("mockgen %v: %v, want exit %d", tc.args, err, tc.code)
+		}
+	}
 }

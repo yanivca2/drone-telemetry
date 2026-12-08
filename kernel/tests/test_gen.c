@@ -2,6 +2,7 @@
 
 /* The generator's templates, level mix, flows, rate and control channel (gen.h). */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "gen.h"
@@ -363,7 +364,7 @@ TEST(args_default_to_rate_five_and_no_seed) {
     char err[160] = "";
     char *args[] = {"mockgen", "/tmp/k.sock", NULL};
     CHECK_EQ_INT(parse(&opt, err, args), 0);
-    CHECK_EQ_STR(opt.socket_path, "/tmp/k.sock");
+    CHECK_EQ_STR(opt.path, "/tmp/k.sock");
     CHECK(opt.rate == GEN_DEFAULT_RATE);
     CHECK_EQ_INT(opt.seed_set, 0);
 }
@@ -373,7 +374,7 @@ TEST(args_accept_rate_and_seed_in_any_order) {
     char err[160] = "";
     char *args[] = {"mockgen", "--seed", "18446744073709551615", "/tmp/k.sock", "--rate", "2.5", NULL};
     CHECK_EQ_INT(parse(&opt, err, args), 0);
-    CHECK_EQ_STR(opt.socket_path, "/tmp/k.sock");
+    CHECK_EQ_STR(opt.path, "/tmp/k.sock");
     CHECK(opt.rate == 2.5);
     CHECK(opt.seed == UINT64_MAX);
     CHECK_EQ_INT(opt.seed_set, 1);
@@ -388,7 +389,7 @@ TEST(args_accept_rate_and_seed_in_any_order) {
 
 TEST(args_reject_bad_input_with_a_message) {
     struct {
-        char *args[6];
+        char *args[8];
         const char *want;
     } cases[] = {
         {{"mockgen", NULL}, "missing socket path"},
@@ -409,6 +410,12 @@ TEST(args_reject_bad_input_with_a_message) {
         {{"mockgen", "--seed", " 1", "a", NULL}, "--seed must be"},
         {{"mockgen", "--seed", "12x", "a", NULL}, "--seed must be"},
         {{"mockgen", "--seed", "18446744073709551616", "a", NULL}, "--seed must be"},
+        {{"mockgen", "--golden", "10", "f", NULL}, "--golden needs --seed"},
+        {{"mockgen", "--golden", "10", "--seed", "1", NULL}, "missing output file"},
+        {{"mockgen", "--golden", "0", "--seed", "1", "f", NULL}, "--golden must be"},
+        {{"mockgen", "--golden", "1000001", "--seed", "1", "f", NULL}, "--golden must be"},
+        {{"mockgen", "--golden", "x", "--seed", "1", "f", NULL}, "--golden must be"},
+        {{"mockgen", "f", "--golden", NULL}, "--golden needs a value"},
     };
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
         struct gen_options opt;
@@ -417,4 +424,218 @@ TEST(args_reject_bad_input_with_a_message) {
         if (strncmp(err, cases[i].want, strlen(cases[i].want)) != 0)
             test_fail(__FILE__, __LINE__, "case %zu: error \"%s\", want prefix \"%s\"", i, err, cases[i].want);
     }
+}
+
+TEST(args_accept_golden_with_a_seed) {
+    struct gen_options opt;
+    char err[160] = "";
+    char *args[] = {"mockgen", "--golden", "200", "--seed", "42", "out.bin", NULL};
+    CHECK_EQ_INT(parse(&opt, err, args), 0);
+    CHECK_EQ_INT(opt.golden, 200);
+    CHECK_EQ_STR(opt.path, "out.bin");
+    char *max[] = {"mockgen", "--golden", "1000000", "--seed", "0", "f", NULL};
+    CHECK_EQ_INT(parse(&opt, err, max), 0);
+    CHECK_EQ_INT(opt.golden, GEN_MAX_GOLDEN);
+}
+
+TEST(level_names_match_the_contract) {
+    CHECK_EQ_STR(gen_level_name(KERNEL_LOG_DEBUG), "DEBUG");
+    CHECK_EQ_STR(gen_level_name(KERNEL_LOG_INFO), "INFO");
+    CHECK_EQ_STR(gen_level_name(KERNEL_LOG_WARN), "WARN");
+    CHECK_EQ_STR(gen_level_name(KERNEL_LOG_ERROR), "ERROR");
+    CHECK_EQ_STR(gen_level_name(KERNEL_LOG_CRITICAL), "CRITICAL");
+    CHECK_EQ_STR(gen_level_name(5), "UNKNOWN");
+    CHECK_EQ_STR(gen_level_name(255), "UNKNOWN");
+}
+
+static struct kernel_log record(uint64_t ts, uint8_t level, int32_t code, uint32_t flow, const char *msg) {
+    struct kernel_log rec;
+    memset(&rec, 0, sizeof(rec));
+    rec.timestamp = ts;
+    rec.log_level = level;
+    rec.error_code = code;
+    rec.flow_id = flow;
+    memcpy(rec.message, msg, strnlen(msg, sizeof(rec.message)));
+    return rec;
+}
+
+TEST(json_has_every_field_with_millisecond_utc_time) {
+    /* 2026-12-07T10:41:03.120999999Z: truncated, not rounded. */
+    struct kernel_log rec = record(1796640063120999999ULL, KERNEL_LOG_ERROR, 110, 4294967295u, "dma timeout");
+    char buf[1024];
+    int n = gen_format_json(&rec, buf, sizeof(buf));
+    CHECK_EQ_STR(buf, "{\"timestamp\":\"2026-12-07T10:41:03.120Z\",\"timestamp_ns\":1796640063120999999,"
+                      "\"level\":\"ERROR\",\"error_code\":110,\"flow_id\":4294967295,\"message\":\"dma timeout\"}");
+    CHECK_EQ_INT(n, (long long)strlen(buf));
+
+    struct kernel_log neg = record(0, 9, -5, 0, "");
+    gen_format_json(&neg, buf, sizeof(buf));
+    CHECK_EQ_STR(buf, "{\"timestamp\":\"1970-01-01T00:00:00.000Z\",\"timestamp_ns\":0,\"level\":\"UNKNOWN\","
+                      "\"error_code\":-5,\"flow_id\":0,\"message\":\"\"}");
+}
+
+TEST(json_refuses_timestamps_go_cannot_represent) {
+    char buf[1024];
+    struct kernel_log last = record((uint64_t)INT64_MAX, 1, 0, 1, "x");
+    CHECK(gen_format_json(&last, buf, sizeof(buf)) > 0);
+    struct kernel_log beyond = record((uint64_t)INT64_MAX + 1, 1, 0, 1, "x");
+    CHECK_EQ_INT(gen_format_json(&beyond, buf, sizeof(buf)), -1);
+}
+
+/* The message part of the JSON for msg (len bytes, NULs allowed). */
+static const char *json_message(const char *msg, size_t len, char *buf, size_t buf_len) {
+    struct kernel_log rec = record(0, 0, 0, 1, "");
+    memcpy(rec.message, msg, len);
+    gen_format_json(&rec, buf, buf_len);
+    return strstr(buf, "\"message\":\"") + 11;
+}
+
+TEST(json_replaces_invalid_utf8_like_go) {
+    char buf[1024];
+    struct {
+        const char *in;
+        const char *want;
+    } cases[] = {
+        {"a\x80\x81\x82" "b", "a\\ufffdb\"}"},              /* one replacement per run */
+        {"\xc3\xa9t\xc3\xa9", "\xc3\xa9t\xc3\xa9\"}"},      /* valid two-byte sequences stay */
+        {"\xe2\x82\xac \xf0\x9f\x9a\x81", "\xe2\x82\xac \xf0\x9f\x9a\x81\"}"}, /* three and four bytes */
+        {"\xc0\xaf", "\\ufffd\"}"},                        /* overlong */
+        {"\xe0\x80\xaf", "\\ufffd\"}"},                    /* overlong, three bytes */
+        {"\xed\xa0\x80", "\\ufffd\"}"},                    /* surrogate */
+        {"\xf4\x90\x80\x80", "\\ufffd\"}"},                /* above U+10FFFF */
+        {"\xf0\x80\x80\x80", "\\ufffd\"}"},                /* overlong, four bytes */
+        {"\xf5\x80", "\\ufffd\"}"},                        /* never a lead byte */
+        {"\xe2\x28\xa1", "\\ufffd(\\ufffd\"}"},            /* bad continuation, then ASCII */
+        {"\xf0\x9f\x9a", "\\ufffd\"}"},                    /* cut short by the end */
+        {"\xe2\x82\xac\xff", "\xe2\x82\xac\\ufffd\"}"},     /* valid, then invalid */
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        const char *got = json_message(cases[i].in, strlen(cases[i].in), buf, sizeof(buf));
+        if (strcmp(got, cases[i].want) != 0)
+            test_fail(__FILE__, __LINE__, "case %zu: got %s, want %s", i, got, cases[i].want);
+    }
+}
+
+TEST(json_escapes_the_message_and_stops_at_its_end) {
+    struct kernel_log rec = record(0, 0, 0, 1, "a\"b\\c\n\x01");
+    char buf[1024];
+    gen_format_json(&rec, buf, sizeof(buf));
+    CHECK(strstr(buf, "\"message\":\"a\\\"b\\\\c\\u000a\\u0001\"}") != NULL);
+
+    /* The message ends at its first NUL, whatever follows. */
+    CHECK_EQ_STR(json_message("cut\0more", 8, buf, sizeof(buf)), "cut\"}");
+
+    /* A message that fills the array has no NUL: all 108 bytes, no more. */
+    memset(rec.message, 'x', sizeof(rec.message));
+    gen_format_json(&rec, buf, sizeof(buf));
+    const char *m = strstr(buf, "\"message\":\"") + 11;
+    CHECK_EQ_INT(strspn(m, "x"), KERNEL_LOG_MESSAGE_LEN);
+    CHECK_EQ_STR(m + KERNEL_LOG_MESSAGE_LEN, "\"}");
+}
+
+TEST(json_reports_a_buffer_that_is_too_small) {
+    struct kernel_log rec = record(0, 1, 0, 1, "hello");
+    char buf[200];
+    int full = gen_format_json(&rec, buf, sizeof(buf));
+    CHECK(full > 0);
+    CHECK_EQ_INT(gen_format_json(&rec, buf, (size_t)full + 1), full);
+    CHECK_EQ_INT(gen_format_json(&rec, buf, (size_t)full), -1);   /* no room for the NUL */
+    CHECK_EQ_INT(gen_format_json(&rec, buf, 20), -1);            /* fails in the header */
+    CHECK_EQ_INT(gen_format_json(&rec, buf, (size_t)full - 3), -1); /* fails in the message */
+    CHECK_EQ_INT(gen_format_json(&rec, buf, 0), -1);
+}
+
+/* Reads a whole temporary file into a new buffer. */
+static char *slurp(FILE *f, long *len) {
+    fflush(f);
+    *len = ftell(f);
+    char *buf = calloc(1, (size_t)*len + 1);
+    rewind(f);
+    if (buf != NULL && fread(buf, 1, (size_t)*len, f) != (size_t)*len) *len = -1;
+    return buf;
+}
+
+TEST(golden_output_is_reproducible_and_matches_its_json) {
+    FILE *bin1 = tmpfile(), *json1 = tmpfile(), *bin2 = tmpfile(), *json2 = tmpfile();
+    CHECK(bin1 && json1 && bin2 && json2);
+    if (!(bin1 && json1 && bin2 && json2)) return;
+    CHECK_EQ_INT(gen_write_golden(100, 42, 5, bin1, json1), 0);
+    CHECK_EQ_INT(gen_write_golden(100, 42, 5, bin2, json2), 0);
+
+    long lb1, lj1, lb2, lj2;
+    char *b1 = slurp(bin1, &lb1), *j1 = slurp(json1, &lj1), *b2 = slurp(bin2, &lb2), *j2 = slurp(json2, &lj2);
+    const int total = 100 + (int)gen_golden_edge_count();
+    CHECK_EQ_INT(lb1, (long long)total * KERNEL_LOG_RECORD_SIZE);
+    CHECK(lb1 == lb2 && memcmp(b1, b2, (size_t)lb1) == 0);
+    CHECK(lj1 == lj2 && strcmp(j1, j2) == 0);
+
+    /* One JSON line per record, each the formatting of that record. */
+    CHECK(strncmp(j1, "[\n", 2) == 0);
+    CHECK_EQ_STR(j1 + lj1 - 2, "]\n");
+    const char *line = j1 + 2;
+    int levels[KERNEL_LOG_CRITICAL + 1] = {0};
+    for (int i = 0; i < total; i++) {
+        struct kernel_log rec;
+        memcpy(&rec, b1 + (size_t)i * KERNEL_LOG_RECORD_SIZE, sizeof(rec));
+        char want[1024];
+        int n = gen_format_json(&rec, want, sizeof(want));
+        CHECK(n > 0 && strncmp(line, want, (size_t)n) == 0);
+        CHECK_EQ_INT(line[n], i < total - 1 ? ',' : '\n');
+        line = strchr(line, '\n') + 1;
+        if (i < 100 && rec.log_level <= KERNEL_LOG_CRITICAL) levels[rec.log_level]++;
+        if (i == 0) CHECK(rec.timestamp == GEN_GOLDEN_EPOCH_NS);
+    }
+    /* The error episode halfway through makes errors common. */
+    for (int l = 0; l <= KERNEL_LOG_CRITICAL; l++) CHECK(levels[l] > 0);
+    CHECK(levels[KERNEL_LOG_ERROR] + levels[KERNEL_LOG_CRITICAL] >= 20);
+
+    /* The edge records follow: an unknown level, set padding, a full message. */
+    const unsigned char *edges = (const unsigned char *)b1 + 100 * KERNEL_LOG_RECORD_SIZE;
+    CHECK_EQ_INT(edges[8], 5);
+    CHECK_EQ_INT(edges[KERNEL_LOG_RECORD_SIZE + 9], 0xFF);
+    int full = 0;
+    for (size_t i = 0; i < gen_golden_edge_count(); i++) {
+        const char *m = (const char *)edges + i * KERNEL_LOG_RECORD_SIZE + 20;
+        if (memchr(m, 0, KERNEL_LOG_MESSAGE_LEN) == NULL) full++;
+    }
+    CHECK_EQ_INT(full, 2);
+
+    free(b1);
+    free(j1);
+    free(b2);
+    free(j2);
+    fclose(bin1);
+    fclose(json1);
+    fclose(bin2);
+    fclose(json2);
+}
+
+TEST(golden_depends_on_the_seed) {
+    FILE *a = tmpfile(), *b = tmpfile(), *j = tmpfile();
+    CHECK(a && b && j);
+    if (!(a && b && j)) return;
+    gen_write_golden(10, 1, 5, a, j);
+    gen_write_golden(10, 2, 5, b, j);
+    long la, lb;
+    char *ba = slurp(a, &la), *bb = slurp(b, &lb);
+    CHECK(la == lb && memcmp(ba, bb, (size_t)la) != 0);
+    free(ba);
+    free(bb);
+    fclose(a);
+    fclose(b);
+    fclose(j);
+}
+
+TEST(golden_reports_write_errors) {
+    FILE *ro = tmpfile();
+    CHECK(ro != NULL);
+    if (ro == NULL) return;
+    /* A stream opened read-only fails every write. */
+    FILE *bad = fopen("/dev/null", "r");
+    CHECK(bad != NULL);
+    if (bad == NULL) return;
+    CHECK_EQ_INT(gen_write_golden(3, 1, 5, ro, bad), -1); /* the JSON header */
+    CHECK_EQ_INT(gen_write_golden(3, 1, 5, bad, ro), -1); /* the first record */
+    fclose(bad);
+    fclose(ro);
 }

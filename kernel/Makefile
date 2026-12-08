@@ -3,18 +3,21 @@
 #
 #   make            build build/<OS>/mockgen
 #   make test       build and run the tests (with sanitizers and coverage)
+#   make golden     regenerate the golden records in testdata/
 #
 # From the repository root, `make test` runs the tests inside a Linux container
 # and `make test-unit` runs them natively.
 
 CC      ?= cc
 # -O0 keeps every source line separate, so coverage shows exactly which lines ran.
-CFLAGS  := -std=c11 -Wall -Wextra -Wpedantic -Werror -g -O0
+# -ffp-contract=off keeps floating-point results identical across compilers
+# (no fused multiply-add), so golden records match on every platform.
+CFLAGS  := -std=c11 -Wall -Wextra -Wpedantic -Werror -ffp-contract=off -g -O0
 
 UNAME := $(shell uname -s)
 
 # The generator itself is built optimised, without sanitizers or coverage.
-MOCKGEN_CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -Werror -O2
+MOCKGEN_CFLAGS := -std=c11 -Wall -Wextra -Wpedantic -Werror -ffp-contract=off -O2
 
 # Tests run with AddressSanitizer and UBSan, and any finding fails the run.
 # Apple clang's AddressSanitizer hangs at start-up on macOS 27, so native macOS
@@ -36,7 +39,7 @@ LIB_SRCS   := $(filter-out mockgen.c,$(wildcard *.c))
 RUNNER  := $(BUILD)/test-runner
 MOCKGEN := $(BUILD)/mockgen
 
-.PHONY: all test coverage clean FORCE
+.PHONY: all test coverage golden clean FORCE
 
 all: $(MOCKGEN)
 
@@ -55,6 +58,21 @@ $(RUNNER): FORCE | $(BUILD)
 
 $(BUILD):
 	mkdir -p $@
+
+# Golden records for the agent's decoder tests: GOLDEN_N records from seed
+# GOLDEN_SEED plus the edge records, and the JSON they must decode to. The
+# output depends only on these and the sources, so rerunning it changes
+# nothing unless the generator did; tests/kernel checks that by running this
+# target with GOLDEN_OUT set to a temporary directory. The files are written
+# to temporary names first, so a failed run leaves the old ones intact.
+GOLDEN_N    := 200
+GOLDEN_SEED := 42
+GOLDEN_OUT  := testdata
+golden: $(MOCKGEN)
+	mkdir -p $(GOLDEN_OUT)
+	./$(MOCKGEN) --golden $(GOLDEN_N) --seed $(GOLDEN_SEED) $(GOLDEN_OUT)/records.bin.tmp > $(GOLDEN_OUT)/records.json.tmp
+	mv $(GOLDEN_OUT)/records.bin.tmp $(GOLDEN_OUT)/records.bin
+	mv $(GOLDEN_OUT)/records.json.tmp $(GOLDEN_OUT)/records.json
 
 # Line coverage of the kernel sources (not the tests) as LCOV, for the root
 # `make coverage`. Needs lcov, which the test container provides.

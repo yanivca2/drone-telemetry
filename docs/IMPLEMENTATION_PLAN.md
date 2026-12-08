@@ -179,7 +179,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Add a realistic level mix (mostly DEBUG/INFO, some WARN, rare ERROR/CRITICAL), message templates, `error_code` and `flow_id` values, and a rate flag. Add the stdin control channel: `n` normal, `e` error episode, `s` log storm (×50 for 10 s), `q` quit. Seed the generator's randomness from a flag. C unit tests in `kernel/tests` cover the templates, the level mix and the control channel. The control channel is our own extra: nothing after the decoder may depend on it, because a different generator might not have it (E2.7).
 
   *Done when:* piping `e` into a running generator produces an ERROR/CRITICAL burst. *Commit:* `feat(kernel): level mix, templates and stdin control modes`
-- [ ] **E2.2 Golden records**
+- [x] **E2.2 Golden records**
 
   `mockgen --golden <n> --seed <s>` writes deterministic records to a file. Commit `kernel/testdata/records.bin` together with the expected decoded JSON.
 

@@ -3,6 +3,7 @@
  * to a drone agent.
  *
  *   mockgen [--rate <events/s>] [--seed <n>] <socket-path>
+ *   mockgen --golden <n> --seed <s> [--rate <events/s>] <file> > expected.json
  *
  * Connects to the agent's Unix domain socket and writes records at --rate
  * events per second on average (default 5), with a realistic level mix and
@@ -14,8 +15,11 @@
  * generator keeps running in its current mode. The control channel is our own
  * extra; nothing after the agent's decoder may rely on it.
  *
- * Exit status: 0 on q or SIGTERM/SIGINT, 1 when it cannot connect or write
- * (the simulator restarts it), 2 on bad usage.
+ * Golden mode writes n records to <file> without a socket or the clock, and
+ * the values the agent must decode from them as JSON to stdout (gen.h).
+ *
+ * Exit status: 0 on q, SIGTERM/SIGINT or finished golden files; 1 when it
+ * cannot connect or write (the simulator restarts it); 2 on bad usage.
  */
 #define _POSIX_C_SOURCE 200809L
 
@@ -115,6 +119,22 @@ static int read_control(int fd, struct gen *g, int *changed) {
     return 0;
 }
 
+/* --golden: records to opt->path, the expected decoded JSON to stdout. */
+static int write_golden(const struct gen_options *opt) {
+    FILE *bin = fopen(opt->path, "wb");
+    if (bin == NULL) {
+        fprintf(stderr, "mockgen: %s: %s\n", opt->path, strerror(errno));
+        return 1;
+    }
+    int rc = gen_write_golden(opt->golden, opt->seed, opt->rate, bin, stdout);
+    if (fclose(bin) != 0) rc = -1;
+    if (rc != 0) {
+        fprintf(stderr, "mockgen: writing golden records failed\n");
+        return 1;
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     struct gen_options opt;
     char err[160];
@@ -122,6 +142,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "mockgen: %s\n" GEN_USAGE, err);
         return 2;
     }
+    if (opt.golden > 0) return write_golden(&opt);
     if (!opt.seed_set) opt.seed = clock_ns(CLOCK_REALTIME) ^ ((uint64_t)getpid() << 32);
 
     struct sigaction sa;
@@ -131,7 +152,7 @@ int main(int argc, char **argv) {
     sigaction(SIGTERM, &sa, NULL);
     signal(SIGPIPE, SIG_IGN); /* a closed socket shows up as a write error */
 
-    int fd = connect_socket(opt.socket_path);
+    int fd = connect_socket(opt.path);
     if (fd < 0) return 1;
 
     struct gen g;

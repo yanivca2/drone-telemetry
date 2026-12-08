@@ -25,6 +25,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "kernel_log.h"
 
@@ -102,18 +103,52 @@ void gen_next(struct gen *g, uint64_t now, uint64_t wall_ns, struct kernel_log *
  * [0.5, 1.5) of the mode's mean interval, so the rate is right on average. */
 uint64_t gen_interval_ns(struct gen *g, uint64_t now);
 
+/* Golden records (E2.2): a fixed, replayable run for the decoder's tests.
+ * Timestamps start at GEN_GOLDEN_EPOCH_NS and advance by the generator's own
+ * intervals, so the output depends only on n, the seed and the rate. Halfway
+ * through, an error episode starts, so every level appears. After the n
+ * generated records come gen_golden_edge_count() hand-built ones with what
+ * the generator never writes: unknown levels, set padding, a message with no
+ * NUL or with bytes after it, invalid UTF-8, extreme codes and sub-millisecond
+ * times. */
+#define GEN_GOLDEN_EPOCH_NS 1796637600000000000ULL /* 2026-12-07T10:00:00Z */
+#define GEN_MAX_GOLDEN 1000000
+
+size_t gen_golden_edge_count(void);
+
+/* Writes n records (plus the edge records) to bin (raw struct kernel_log, back to back) and the
+ * matching decoded values to json, as a JSON array with one object per line.
+ * Returns 0, or -1 on a write error. */
+int gen_write_golden(uint32_t n, uint64_t seed, double rate, FILE *bin, FILE *json);
+
+/* Formats one record as the JSON object the agent's decoder must produce:
+ * {"timestamp","timestamp_ns","level","error_code","flow_id","message"}, with
+ * the timestamp in RFC 3339 UTC truncated to milliseconds (timestamp_ns keeps
+ * every digit), and the message cut at its first NUL with each run of invalid
+ * UTF-8 replaced by one U+FFFD, as Go's strings.ToValidUTF8 does. Returns the
+ * length written, or -1 if buf is too small or the timestamp is 2^63 ns or
+ * later (beyond what the Go decoder can represent). */
+int gen_format_json(const struct kernel_log *rec, char *buf, size_t len);
+
+/* The contract's name for a kernel level; UNKNOWN for any other value. */
+const char *gen_level_name(uint8_t level);
+
 /* Command-line options of mockgen. */
 struct gen_options {
-    const char *socket_path;
+    const char *path;    /* the agent's socket, or the golden output file */
     double rate;
     uint64_t seed;
-    int seed_set; /* 0: no --seed given; the caller picks one */
+    int seed_set;        /* 0: no --seed given; the caller picks one */
+    uint32_t golden;     /* > 0: write this many golden records and exit */
 };
 
-/* Parses `mockgen [--rate <events/s>] [--seed <n>] <socket-path>`.
+/* Parses the command line (see GEN_USAGE). --golden requires --seed.
  * Returns 0, or -1 with a message in err. */
 int gen_parse_args(int argc, char **argv, struct gen_options *opt, char *err, size_t err_len);
 
-#define GEN_USAGE "usage: mockgen [--rate <events/s>] [--seed <n>] <socket-path>\n"
+#define GEN_USAGE                                                          \
+    "usage: mockgen [--rate <events/s>] [--seed <n>] <socket-path>\n"      \
+    "       mockgen --golden <n> --seed <s> [--rate <events/s>] <file>\n"   \
+    "       (golden: records to <file>, the expected decoded JSON to stdout)\n"
 
 #endif /* KERNEL_GEN_H */

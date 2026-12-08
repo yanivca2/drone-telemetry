@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -103,6 +104,46 @@ func TestDecodeRecordLevels(t *testing.T) {
 	for id, want := range []string{"DEBUG", "INFO", "WARN", "ERROR", "CRITICAL", "UNKNOWN"} {
 		if got := DecodeRecord(encodeRecord(time.Unix(0, 0), uint8(id), 0, 0, "")).Level; got != want {
 			t.Errorf("level %d = %s, want %s", id, got, want)
+		}
+	}
+}
+
+// goldenRecord is one line of kernel/testdata/records.json: the values the C
+// generator put into a record, which the decoder must recover.
+type goldenRecord struct {
+	Timestamp   contract.Timestamp `json:"timestamp"`
+	TimestampNS int64              `json:"timestamp_ns"`
+	Level       string             `json:"level"`
+	ErrorCode   int32              `json:"error_code"`
+	FlowID      uint32             `json:"flow_id"`
+	Message     string             `json:"message"`
+}
+
+// TestDecodeRecordMatchesGolden decodes records written by the real generator
+// (make -C kernel golden), including its hand-built edge records, and checks
+// every field against the JSON the generator wrote from its own values.
+func TestDecodeRecordMatchesGolden(t *testing.T) {
+	bin, err := os.ReadFile("../kernel/testdata/records.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile("../kernel/testdata/records.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want []goldenRecord
+	if err := json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	if len(bin)%RecordSize != 0 || len(bin)/RecordSize != len(want) || len(want) == 0 {
+		t.Fatalf("%d bytes of records for %d JSON entries", len(bin), len(want))
+	}
+	for i, w := range want {
+		r := DecodeRecord(bin[i*RecordSize:])
+		got := goldenRecord{contract.NewTimestamp(r.Timestamp), r.Timestamp.UnixNano(), r.Level, r.ErrorCode, r.FlowID, r.Message}
+		if !got.Timestamp.Equal(w.Timestamp.Time) || got.TimestampNS != w.TimestampNS || got.Level != w.Level || got.ErrorCode != w.ErrorCode ||
+			got.FlowID != w.FlowID || got.Message != w.Message {
+			t.Fatalf("record %d:\n got %+v\nwant %+v", i, got, w)
 		}
 	}
 }

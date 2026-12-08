@@ -85,10 +85,11 @@ The C mock kernel in `kernel/` stands in for a drone's kernel: `kernel_log.h` de
 ```sh
 make -C kernel                              # build kernel/build/<OS>/mockgen
 make -C kernel test                         # its C tests
+make -C kernel golden                       # regenerate the golden records in kernel/testdata
 kernel/build/$(uname -s)/mockgen [--rate <events/s>] [--seed <n>] <socket-path>
 ```
 
-`--rate` is the average number of events per second (default 5) and `--seed` fixes the randomness, so a seed replays the same levels, messages and flows. Single characters on stdin switch the mode: `n` normal, `e` a 5 s error episode (ERROR and CRITICAL only, in one flow), `s` a 10 s log storm (50 times the rate), `q` quit. Closing stdin leaves the mode as it is. To watch the messages, listen on a socket in one terminal and start the generator in another, then type `e` and Enter for an error burst:
+`--rate` is the average number of events per second (default 5) and `--seed` fixes the randomness, so a seed replays the same levels, messages and flows. `mockgen --golden <n> --seed <s> <file>` writes n records to a file without a socket and prints the JSON they must decode to; `kernel/testdata/records.bin` and `records.json` come from it. Single characters on stdin switch the mode: `n` normal, `e` a 5 s error episode (ERROR and CRITICAL only, in one flow), `s` a 10 s log storm (50 times the rate), `q` quit. Closing stdin leaves the mode as it is. To watch the messages, listen on a socket in one terminal and start the generator in another, then type `e` and Enter for an error burst:
 
 ```sh
 nc -lU /tmp/k.sock | LC_ALL=C tr -c '[:print:]' '\n' | grep -E '.{6,}'   # terminal 1

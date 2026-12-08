@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 void gen_rng_seed(struct gen_rng *r, uint64_t seed) { r->state = seed; }
 
@@ -231,6 +232,15 @@ static int parse_rate(const char *s, double *out) {
     return 0;
 }
 
+static int parse_seed(const char *s, uint64_t *out);
+
+static int parse_count(const char *s, uint32_t *out) {
+    uint64_t v;
+    if (parse_seed(s, &v) != 0 || v == 0 || v > GEN_MAX_GOLDEN) return -1;
+    *out = (uint32_t)v;
+    return 0;
+}
+
 static int parse_seed(const char *s, uint64_t *out) {
     char *end;
     if (*s < '0' || *s > '9') return -1; /* strtoull would accept "-1" and " 1" */
@@ -247,7 +257,9 @@ int gen_parse_args(int argc, char **argv, struct gen_options *opt, char *err, si
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
         int is_rate = strcmp(arg, "--rate") == 0;
-        if (is_rate || strcmp(arg, "--seed") == 0) {
+        int is_seed = strcmp(arg, "--seed") == 0;
+        int is_golden = strcmp(arg, "--golden") == 0;
+        if (is_rate || is_seed || is_golden) {
             if (i + 1 >= argc) {
                 snprintf(err, err_len, "%s needs a value", arg);
                 return -1;
@@ -257,26 +269,192 @@ int gen_parse_args(int argc, char **argv, struct gen_options *opt, char *err, si
                 snprintf(err, err_len, "--rate must be events per second in [%g, %g]: %s", GEN_MIN_RATE, GEN_MAX_RATE, val);
                 return -1;
             }
-            if (!is_rate) {
-                if (parse_seed(val, &opt->seed) != 0) {
-                    snprintf(err, err_len, "--seed must be an unsigned 64-bit integer: %s", val);
-                    return -1;
-                }
-                opt->seed_set = 1;
+            if (is_seed && parse_seed(val, &opt->seed) != 0) {
+                snprintf(err, err_len, "--seed must be an unsigned 64-bit integer: %s", val);
+                return -1;
             }
+            if (is_golden && parse_count(val, &opt->golden) != 0) {
+                snprintf(err, err_len, "--golden must be a record count in [1, %d]: %s", GEN_MAX_GOLDEN, val);
+                return -1;
+            }
+            if (is_seed) opt->seed_set = 1;
         } else if (strncmp(arg, "--", 2) == 0) {
             snprintf(err, err_len, "unknown flag %s", arg);
             return -1;
-        } else if (opt->socket_path == NULL) {
-            opt->socket_path = arg;
+        } else if (opt->path == NULL) {
+            opt->path = arg;
         } else {
             snprintf(err, err_len, "unexpected argument %s", arg);
             return -1;
         }
     }
-    if (opt->socket_path == NULL) {
-        snprintf(err, err_len, "missing socket path");
+    if (opt->path == NULL) {
+        snprintf(err, err_len, opt->golden ? "missing output file" : "missing socket path");
+        return -1;
+    }
+    if (opt->golden && !opt->seed_set) {
+        snprintf(err, err_len, "--golden needs --seed, so the output is reproducible");
         return -1;
     }
     return 0;
+}
+
+const char *gen_level_name(uint8_t level) {
+    static const char *const names[] = {"DEBUG", "INFO", "WARN", "ERROR", "CRITICAL"};
+    return level <= KERNEL_LOG_CRITICAL ? names[level] : "UNKNOWN";
+}
+
+/* The length of the valid UTF-8 sequence at p (1 to 4 bytes), or 0 if the
+ * bytes there are not one. Follows Go's unicode/utf8: no overlong forms, no
+ * surrogates, nothing above U+10FFFF. */
+static size_t utf8_valid_len(const unsigned char *p, size_t n) {
+    unsigned char c = p[0];
+    if (c < 0x80) return 1;
+    size_t len;
+    unsigned char lo = 0x80, hi = 0xBF; /* allowed range of the second byte */
+    if (c >= 0xC2 && c <= 0xDF) {
+        len = 2;
+    } else if (c >= 0xE0 && c <= 0xEF) {
+        len = 3;
+        if (c == 0xE0) lo = 0xA0;
+        if (c == 0xED) hi = 0x9F;
+    } else if (c >= 0xF0 && c <= 0xF4) {
+        len = 4;
+        if (c == 0xF0) lo = 0x90;
+        if (c == 0xF4) hi = 0x8F;
+    } else {
+        return 0;
+    }
+    if (n < len || p[1] < lo || p[1] > hi) return 0;
+    for (size_t i = 2; i < len; i++) {
+        if (p[i] < 0x80 || p[i] > 0xBF) return 0;
+    }
+    return len;
+}
+
+_Static_assert(sizeof(time_t) >= 8, "golden timestamps need a 64-bit time_t");
+
+int gen_format_json(const struct kernel_log *rec, char *buf, size_t len) {
+    time_t secs = (time_t)(rec->timestamp / 1000000000u);
+    unsigned ms = (unsigned)(rec->timestamp % 1000000000u / 1000000u);
+    struct tm tm;
+    if (rec->timestamp > (uint64_t)INT64_MAX || gmtime_r(&secs, &tm) == NULL) return -1;
+
+    size_t n = 0;
+#define APPEND(...)                                                        \
+    do {                                                                   \
+        int w_ = snprintf(buf + n, len - n, __VA_ARGS__);                  \
+        if (w_ < 0 || (size_t)w_ >= len - n) return -1;                    \
+        n += (size_t)w_;                                                   \
+    } while (0)
+
+    if (len == 0) return -1;
+    APPEND("{\"timestamp\":\"%04d-%02d-%02dT%02d:%02d:%02d.%03uZ\",\"timestamp_ns\":%llu,\"level\":\"%s\","
+           "\"error_code\":%d,\"flow_id\":%u,\"message\":\"",
+           tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, ms,
+           (unsigned long long)rec->timestamp,
+           gen_level_name(rec->log_level), (int)rec->error_code, (unsigned)rec->flow_id);
+    const unsigned char *msg = (const unsigned char *)rec->message;
+    size_t msg_len = strnlen(rec->message, sizeof(rec->message));
+    int in_invalid = 0; /* inside a run of invalid UTF-8 bytes */
+    for (size_t i = 0; i < msg_len;) {
+        unsigned char c = msg[i];
+        size_t valid = utf8_valid_len(msg + i, msg_len - i);
+        if (valid == 0) {
+            /* Like Go's strings.ToValidUTF8: one U+FFFD per run of invalid bytes. */
+            if (!in_invalid) APPEND("\\ufffd");
+            in_invalid = 1;
+            i++;
+            continue;
+        }
+        in_invalid = 0;
+        if (c == '"' || c == '\\') {
+            APPEND("\\%c", c);
+        } else if (c < 0x20) {
+            APPEND("\\u%04x", c);
+        } else {
+            APPEND("%.*s", (int)valid, (const char *)msg + i);
+        }
+        i += valid;
+    }
+    APPEND("\"}");
+#undef APPEND
+    return (int)n;
+}
+
+/* Hand-built records after the generated ones, for the decoder edge cases
+ * the generator never produces. Timestamps stay below 2^63 ns, where Go's
+ * time.Unix(0, ns) would wrap. */
+static const char long_ascii[] = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                                 "0123456789abcdefghijklmnopqrstuvwxyz0123456789!";
+static const struct {
+    uint64_t offset_ns; /* after GEN_GOLDEN_EPOCH_NS */
+    uint8_t level;
+    uint8_t padding;    /* written to bytes 9 to 11, which the decoder ignores */
+    int32_t error_code;
+    uint32_t flow_id;
+    const char *message;
+    size_t message_len; /* bytes of message copied: may include NULs, may be 108 */
+} golden_edges[] = {
+#define M(s) s, sizeof(s) - 1 /* a literal and its length, NULs included */
+    {1, 5, 0, 0, 1, M("level 5 is unknown")},
+    {2, 255, 0xFF, INT32_MIN, UINT32_MAX, M("level 255, padding set, extreme codes")},
+    {123456789, KERNEL_LOG_INFO, 0, -1, 7, M("sub-millisecond time, negative code")},
+    {3, KERNEL_LOG_DEBUG, 0, 0, 8, long_ascii, KERNEL_LOG_MESSAGE_LEN}, /* no NUL */
+    {4, KERNEL_LOG_WARN, 0, 0, 9, M("cut here\0junk after the NUL")},
+    {5, KERNEL_LOG_ERROR, 0, 5, 10,
+     M("bad \x80\x81 run, \xc3\xa9 ok, \xed\xa0\x80 surrogate, \xf4\x90\x80\x80 too big, \xc0\xaf overlong")},
+    {6, KERNEL_LOG_CRITICAL, 0, 5, 11, M("tab\there \"quoted\" back\\slash \x01")},
+    {7, KERNEL_LOG_INFO, 0, 0, 12, M("")}, /* filled in by golden_edge */
+#undef M
+};
+
+_Static_assert(sizeof(long_ascii) > KERNEL_LOG_MESSAGE_LEN, "long_ascii must fill the message");
+
+#define GOLDEN_EDGES (sizeof(golden_edges) / sizeof(golden_edges[0]))
+
+/* The edge record i; the last one fills the array and ends in a cut-off
+ * three-byte sequence. */
+static void golden_edge(size_t i, struct kernel_log *rec) {
+    memset(rec, 0, sizeof(*rec));
+    rec->timestamp = GEN_GOLDEN_EPOCH_NS + golden_edges[i].offset_ns;
+    rec->log_level = golden_edges[i].level;
+    memset((unsigned char *)rec + offsetof(struct kernel_log, log_level) + 1, golden_edges[i].padding,
+           offsetof(struct kernel_log, error_code) - offsetof(struct kernel_log, log_level) - 1);
+    rec->error_code = golden_edges[i].error_code;
+    rec->flow_id = golden_edges[i].flow_id;
+    memcpy(rec->message, golden_edges[i].message, golden_edges[i].message_len);
+    if (i == GOLDEN_EDGES - 1) {
+        memset(rec->message, 'y', sizeof(rec->message) - 2);
+        rec->message[sizeof(rec->message) - 2] = (char)0xE2;
+        rec->message[sizeof(rec->message) - 1] = (char)0x82;
+    }
+}
+
+size_t gen_golden_edge_count(void) { return GOLDEN_EDGES; }
+
+int gen_write_golden(uint32_t n, uint64_t seed, double rate, FILE *bin, FILE *json) {
+    struct gen g;
+    gen_init(&g, seed, rate);
+    uint64_t now = 0; /* simulated monotonic time */
+    char line[1024];
+    if (fputs("[\n", json) == EOF) return -1;
+    for (uint32_t i = 0; i < n; i++) {
+        if (i == n / 2) gen_control(&g, 'e', now);
+        struct kernel_log rec;
+        gen_next(&g, now, GEN_GOLDEN_EPOCH_NS + now, &rec);
+        int w = gen_format_json(&rec, line, sizeof(line));
+        if (fwrite(&rec, sizeof(rec), 1, bin) != 1) return -1;
+        if (w < 0 || fprintf(json, "%s,\n", line) < 0) return -1;
+        now += gen_interval_ns(&g, now);
+    }
+    for (size_t i = 0; i < GOLDEN_EDGES; i++) {
+        struct kernel_log rec;
+        golden_edge(i, &rec);
+        int w = gen_format_json(&rec, line, sizeof(line));
+        if (fwrite(&rec, sizeof(rec), 1, bin) != 1) return -1;
+        if (w < 0 || fprintf(json, "%s%s\n", line, i + 1 < GOLDEN_EDGES ? "," : "") < 0) return -1;
+    }
+    if (fputs("]\n", json) == EOF) return -1;
+    return fflush(bin) == 0 && fflush(json) == 0 ? 0 : -1;
 }

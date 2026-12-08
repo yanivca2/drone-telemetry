@@ -1,0 +1,3 @@
+# Golden kernel records are compared byte for byte: never convert line endings.
+kernel/testdata/*.bin binary
+kernel/testdata/*.json -text

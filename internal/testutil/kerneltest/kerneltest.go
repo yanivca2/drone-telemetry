@@ -41,7 +41,7 @@ func BuildMockgen(t testing.TB) string {
 		t.Fatalf("no kernel sources: %v", err)
 	}
 	bin := filepath.Join(t.TempDir(), "mockgen")
-	args := append([]string{"-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-O2", "-o", bin}, srcs...)
+	args := append([]string{"-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror", "-ffp-contract=off", "-O2", "-o", bin}, srcs...)
 	out, err := exec.CommandContext(t.Context(), cc, args...).CombinedOutput() //nolint:gosec // G204: our own sources.
 	if err != nil {
 		t.Fatalf("compile mockgen: %v\n%s", err, out)
