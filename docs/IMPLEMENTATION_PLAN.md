@@ -137,7 +137,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   In `internal/contract/`: `Batch` (with `v`, `drone_id`, `boot_id`, `batch_seq`, `logs`, `telemetry`), `LogEntry` and `TelemetryFrame`, using the field names from the high-level design (`timestamp`, `location: {lat, lon}`). Unit test: the high-level design's example batch round-trips through JSON unchanged.
 
   *Done when:* tests pass. *Commit:* `feat(contract): v1 batch, log and telemetry types`
-- [ ] **E1.2 Kernel header and minimal generator**
+- [x] **E1.2 Kernel header and minimal generator**
 
   `kernel/kernel_log.h` with the fixed 128-byte layout and `_Static_assert`. `kernel/mockgen.c` connects to the Unix socket path given as its first argument and writes one INFO record every 200 ms. `kernel/Makefile` builds it with `-Wall -Werror`.
 

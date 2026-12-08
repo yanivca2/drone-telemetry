@@ -32,6 +32,7 @@ make test-unit    # the fast loop without Docker: no integration tests, C built 
 make coverage     # all tests with coverage; report in coverage/index.html, fails below coverage/floor.txt
 make doctor       # check the toolchain
 make images       # build the stack's Docker images
+make -C kernel    # build the mock kernel generator into kernel/build/<OS>/mockgen
 ```
 
 GitHub Actions runs `make lint`, `make coverage` and `make images` on every push (`.github/workflows/ci.yml`) and keeps the coverage report as a build artifact.
