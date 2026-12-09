@@ -68,7 +68,11 @@ func TestPostedBatchReachesWebSocketClients(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	ws := wstest.Dial(t, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws")
-	testutil.Eventually(t, 2*time.Second, func() bool { return broker.Clients() == 1 })
+	ws.Subscribe("l", stream.StreamLogs, nil)
+	ws.Subscribe("t", stream.StreamTelemetry, map[string]string{"drone_id": "drn-0001"})
+	testutil.Eventually(t, 2*time.Second, func() bool {
+		return broker.Subscriptions(stream.StreamLogs) == 1 && broker.Subscriptions(stream.StreamTelemetry) == 1
+	})
 
 	body, logTimestamp := exampleBatch()
 	resp, err := http.Post(srv.URL+"/v1/ingest", "application/json", strings.NewReader(body)) //nolint:noctx // test

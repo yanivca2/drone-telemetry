@@ -7,6 +7,14 @@ import (
 	"drone-telemetry/internal/fleet"
 	"drone-telemetry/internal/shard"
 	"drone-telemetry/internal/store"
+	"drone-telemetry/internal/stream"
+)
+
+// The shards' live events say what the broker's subscription filters need.
+var (
+	_ stream.Filterable = shard.LogEvent{}
+	_ stream.Filterable = shard.FrameEvent{}
+	_ stream.Filterable = shard.PresenceEvent{}
 )
 
 // storeSink passes the shards' rows to the database writers, keeping the

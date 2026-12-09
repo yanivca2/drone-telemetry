@@ -1,84 +1,175 @@
 // Package stream is the WebSocket broker that pushes live data to dashboards
-// on GET /ws.
+// on GET /ws (central server design, "WebSocket broker").
 //
-// This is version 0: every published item goes to every client, with no
-// subscriptions or filters yet (one stream stands in for one subscription).
-// Messages already use the final protocol's shape:
-// {"type":"event","stream":"logs","seq":N,"data":{...}}.
+// A client subscribes to the streams it wants, each subscription with its own
+// ID and an optional filter, and receives only matching events:
 //
-// Delivery rules (central server design, "Protocol"):
+//	→ {"type":"subscribe","sub":"s1","stream":"logs","filter":{"drone_id":"drn-0042","severity":["WARN"],"source":"kernel"}}
+//	→ {"type":"unsubscribe","sub":"s1"}
+//	← {"type":"event","sub":"s1","stream":"logs","seq":18233,"data":{...}}
+//	← {"type":"skipped","sub":"s1","stream":"logs","seq":18234,"count":312}
+//	← {"type":"resync","sub":"s2","stream":"fleet","seq":18235}
+//
+// Delivery rules (design, "Protocol"):
 //   - seq is assigned by the connection's writer as each message is sent, so
 //     it increases by one for everything a client actually receives.
 //   - A message dropped because the client's buffer was full uses no seq.
-//     Instead it is reported: drops on logs and telemetry add to a pending
-//     {"type":"skipped","count":N}; drops on a state stream (fleet, alerts,
-//     commands) set a pending {"type":"resync"}.
+//     Instead it is reported per subscription: drops on logs and telemetry
+//     add to a pending skipped count; drops on a state stream (fleet,
+//     alerts, commands) set a pending resync.
 //   - Setting a pending marker wakes the writer, which sends pending markers
 //     before any queued event, so a quiet stream never delays one and a
-//     marker always precedes the stream's later events. A skipped count
-//     covers the drops since the stream's previous marker, so the counts add
-//     up to the drops. A resync is one flag however many drops it covers.
+//     marker always precedes its subscription's later events. A skipped
+//     count covers the drops since the subscription's previous marker, so
+//     the counts add up to the drops. A resync is one flag however many
+//     drops it covers.
 //
 // No drop is silent, so a seq gap means an unreported loss, which the client
 // treats as a reason to reload over REST.
+//
+// A client that sends a message the broker cannot use (not JSON, an unknown
+// type, stream or severity, a filter the stream does not support, or more than
+// MaxSubscriptions subscriptions) is disconnected with status 1008 (policy
+// violation) and the reason. The server pings every PingInterval and
+// disconnects a client that misses two pongs in a row.
 package stream
 
 import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
-)
 
-// writeTimeout bounds a single write to a client.
-const writeTimeout = 10 * time.Second
+	"drone-telemetry/internal/contract"
+)
 
 // Message types.
 const (
-	TypeEvent   = "event"
-	TypeSkipped = "skipped"
-	TypeResync  = "resync"
+	TypeEvent       = "event"
+	TypeSkipped     = "skipped"
+	TypeResync      = "resync"
+	TypeSubscribe   = "subscribe"
+	TypeUnsubscribe = "unsubscribe"
+)
+
+// Streams.
+const (
+	StreamFleet     = "fleet"
+	StreamAlerts    = "alerts"
+	StreamCommands  = "commands"
+	StreamLogs      = "logs"
+	StreamTelemetry = "telemetry"
 )
 
 // stateStreams carry state changes: a client that misses one must reload,
 // so their drops are reported with resync rather than skipped.
-var stateStreams = map[string]bool{"fleet": true, "alerts": true, "commands": true}
+var stateStreams = map[string]bool{StreamFleet: true, StreamAlerts: true, StreamCommands: true}
 
-// Message is one frame sent to a client: an event, a skipped marker that
-// stands for Count dropped events of the stream, or a resync marker.
+// knownStreams are the streams a client may subscribe to.
+var knownStreams = map[string]bool{StreamFleet: true, StreamAlerts: true, StreamCommands: true, StreamLogs: true, StreamTelemetry: true}
+
+// Defaults for Config.
+const (
+	// DefaultPingInterval is how often the server pings each client.
+	DefaultPingInterval = 15 * time.Second
+	// DefaultMaxSubscriptions bounds one connection's subscriptions; a
+	// dashboard tab needs a handful.
+	DefaultMaxSubscriptions = 64
+	// DefaultWriteTimeout bounds one write to a client; a client that takes
+	// longer is disconnected.
+	DefaultWriteTimeout = 10 * time.Second
+)
+
+// logLevels are the levels a logs subscription may filter on.
+var logLevels = map[string]bool{
+	contract.LevelDebug: true, contract.LevelInfo: true, contract.LevelWarn: true,
+	contract.LevelError: true, contract.LevelCritical: true, contract.LevelUnknown: true,
+}
+
+// maxSubIDLen bounds a subscription ID.
+const maxSubIDLen = 64
+
+// Message is one frame sent to a client: an event of subscription Sub, a
+// skipped marker that stands for Count dropped events of it, or a resync
+// marker.
 type Message struct {
 	Type   string          `json:"type"`
+	Sub    string          `json:"sub,omitempty"`
 	Stream string          `json:"stream"`
 	Seq    int64           `json:"seq"`
 	Data   json.RawMessage `json:"data,omitempty"`
 	Count  int64           `json:"count,omitempty"`
 }
 
+// Filter narrows a subscription; empty fields match everything. Severity
+// and Source apply to the logs stream only.
+type Filter struct {
+	DroneID  string   `json:"drone_id,omitempty"`
+	Severity []string `json:"severity,omitempty"`
+	Source   string   `json:"source,omitempty"`
+}
+
+// Filterable is published data that says what filters match it. Data that
+// does not implement it reaches only subscriptions without a filter.
+type Filterable interface {
+	// FilterFields returns the item's drone, and for a log line its level
+	// and source ("" where they do not apply).
+	FilterFields() (droneID, level, source string)
+}
+
 // Config configures a Broker.
 type Config struct {
 	// ClientBuffer is how many messages may wait for a slow client before
-	// newer ones are dropped for that client.
+	// newer ones are dropped for that client (WS_CLIENT_BUFFER).
 	ClientBuffer int
 	// AllowedOrigins are the host patterns browsers may connect from, for
 	// example "localhost:3000". Requests from the server's own host are always allowed.
 	AllowedOrigins []string
-	Logger         *slog.Logger
+	// PingInterval is how often each client is pinged; a client that misses
+	// two pongs in a row is disconnected. Default 15 s.
+	PingInterval time.Duration
+	// MaxSubscriptions bounds one connection's subscriptions. Default 64.
+	MaxSubscriptions int
+	// WriteTimeout bounds one write to a client. Default 10 s.
+	WriteTimeout time.Duration
+	Logger       *slog.Logger
 }
 
-// Broker fans published items out to every connected client.
+// Broker fans published events out to the subscriptions that match them.
 type Broker struct {
 	cfg Config
 	log *slog.Logger
 
-	mu      sync.Mutex
+	mu      sync.RWMutex
 	clients map[*client]struct{}
-	closed  bool
+	// index finds subscriptions by stream, then drone ID ("" for those that
+	// take every drone), so a publish touches only matching subscribers.
+	index  map[string]map[string]map[*subscription]struct{}
+	closed bool
+}
+
+type subscription struct {
+	id       string
+	stream   string
+	filter   Filter
+	severity map[string]bool // nil: every level
+	client   *client
+	active   atomic.Bool // false once unsubscribed: its queued events are not sent
+}
+
+// matches reports whether an item with this level and source passes the
+// subscription's filter. The drone is matched by the index.
+func (s *subscription) matches(level, source string) bool {
+	return (s.severity == nil || s.severity[level]) && (s.filter.Source == "" || s.filter.Source == source)
 }
 
 type client struct {
@@ -86,21 +177,27 @@ type client struct {
 	send   chan outgoing
 	notify chan struct{} // one slot: wakes the writer when a marker is pending
 
-	// Guarded by Broker.mu.
+	// mu serializes enqueues with taking markers, so a drop's marker is
+	// always visible to the writer before any event queued after the drop.
+	mu      sync.Mutex
 	dropped int64
-	skipped map[string]int64 // per stream: drops not yet reported
-	resync  map[string]bool  // per state stream: a resync is owed
+	skipped map[*subscription]int64 // drops not yet reported
+	resync  map[*subscription]bool  // a resync is owed
+
+	// subs is touched only by the client's reader goroutine, and by remove
+	// once that goroutine has stopped.
+	subs map[string]*subscription
 }
 
 type outgoing struct {
-	stream string
-	data   json.RawMessage
+	sub  *subscription
+	data json.RawMessage
 }
 
 func newClient(conn *websocket.Conn, buffer int) *client {
 	return &client{
 		conn: conn, send: make(chan outgoing, buffer), notify: make(chan struct{}, 1),
-		skipped: make(map[string]int64), resync: make(map[string]bool),
+		skipped: make(map[*subscription]int64), resync: make(map[*subscription]bool), subs: make(map[string]*subscription),
 	}
 }
 
@@ -109,76 +206,125 @@ func New(cfg Config) *Broker {
 	if cfg.ClientBuffer < 1 {
 		cfg.ClientBuffer = 1
 	}
+	if cfg.PingInterval <= 0 {
+		cfg.PingInterval = DefaultPingInterval
+	}
+	if cfg.MaxSubscriptions <= 0 {
+		cfg.MaxSubscriptions = DefaultMaxSubscriptions
+	}
+	if cfg.WriteTimeout <= 0 {
+		cfg.WriteTimeout = DefaultWriteTimeout
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
-	return &Broker{cfg: cfg, log: cfg.Logger, clients: make(map[*client]struct{})}
+	return &Broker{cfg: cfg, log: cfg.Logger, clients: make(map[*client]struct{}),
+		index: make(map[string]map[string]map[*subscription]struct{})}
 }
 
-// Publish sends data to every client on the given stream. It never blocks: a
-// client whose buffer is full misses the message.
+// Publish sends data to every subscription on stream that matches it. It
+// never blocks: a client whose buffer is full misses the message, and is
+// told so with a marker. Data is encoded once, and only if someone takes it.
 func (b *Broker) Publish(stream string, data any) {
-	raw, err := json.Marshal(data)
-	if err != nil {
-		b.log.Error("stream: cannot encode message", "stream", stream, "err", err)
+	var droneID, level, source string
+	if f, ok := data.(Filterable); ok {
+		droneID, level, source = f.FilterFields()
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	byDrone := b.index[stream]
+	if len(byDrone) == 0 {
 		return
 	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	for c := range b.clients {
-		c.enqueue(stream, raw)
+	keys := []string{""}
+	if droneID != "" {
+		keys = append(keys, droneID)
+	}
+	var raw json.RawMessage
+	for _, key := range keys {
+		for s := range byDrone[key] {
+			if !s.matches(level, source) {
+				continue
+			}
+			if raw == nil {
+				var err error
+				if raw, err = json.Marshal(data); err != nil {
+					b.log.Error("stream: cannot encode message", "stream", stream, "err", err)
+					return
+				}
+			}
+			s.client.enqueue(s, raw)
+		}
 	}
 }
 
 // enqueue queues an event for the client without blocking. If the buffer is
-// full, the drop becomes a pending marker and the writer is woken to send it.
-// The caller holds Broker.mu.
-func (c *client) enqueue(stream string, data json.RawMessage) {
+// full, the drop becomes a pending marker of its subscription and the writer
+// is woken to send it.
+func (c *client) enqueue(s *subscription, data json.RawMessage) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	select {
-	case c.send <- outgoing{stream: stream, data: data}:
+	case c.send <- outgoing{sub: s, data: data}:
+		return
 	default:
-		c.dropped++
-		if stateStreams[stream] {
-			c.resync[stream] = true
-		} else {
-			c.skipped[stream]++
-		}
-		select {
-		case c.notify <- struct{}{}:
-		default: // already woken
-		}
+	}
+	c.dropped++
+	if stateStreams[s.stream] {
+		c.resync[s] = true
+	} else {
+		c.skipped[s]++
+	}
+	select {
+	case c.notify <- struct{}{}:
+	default: // already woken
 	}
 }
 
-// takeMarkers returns the client's pending markers, in a stable order, and
-// clears them.
-func (b *Broker) takeMarkers(c *client) []Message {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+// takeMarkers returns the client's pending markers of active subscriptions,
+// in a stable order, and clears them all.
+func (c *client) takeMarkers() []Message {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	var markers []Message
-	for stream, n := range c.skipped {
-		markers = append(markers, Message{Type: TypeSkipped, Stream: stream, Count: n})
+	for s, n := range c.skipped {
+		if s.active.Load() {
+			markers = append(markers, Message{Type: TypeSkipped, Sub: s.id, Stream: s.stream, Count: n})
+		}
 	}
-	for stream := range c.resync {
-		markers = append(markers, Message{Type: TypeResync, Stream: stream})
+	for s := range c.resync {
+		if s.active.Load() {
+			markers = append(markers, Message{Type: TypeResync, Sub: s.id, Stream: s.stream})
+		}
 	}
 	clear(c.skipped)
 	clear(c.resync)
 	slices.SortFunc(markers, func(a, b Message) int {
-		return cmp.Or(cmp.Compare(a.Stream, b.Stream), cmp.Compare(a.Type, b.Type))
+		return cmp.Or(cmp.Compare(a.Sub, b.Sub), cmp.Compare(a.Type, b.Type))
 	})
 	return markers
 }
 
 // Clients returns the number of connected clients.
 func (b *Broker) Clients() int {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+	b.mu.RLock()
+	defer b.mu.RUnlock()
 	return len(b.clients)
 }
 
-// ServeHTTP upgrades the request to a WebSocket and streams messages to it
-// until the client goes away or the broker closes.
+// Subscriptions returns the number of subscriptions to stream.
+func (b *Broker) Subscriptions(stream string) int {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	n := 0
+	for _, subs := range b.index[stream] {
+		n += len(subs)
+	}
+	return n
+}
+
+// ServeHTTP upgrades the request to a WebSocket and serves the client's
+// subscriptions until it goes away or the broker closes.
 func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: b.cfg.AllowedOrigins})
 	if err != nil {
@@ -189,18 +335,186 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
 		return
 	}
-	defer b.remove(c)
+	ctx, cancel := context.WithCancel(r.Context())
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		defer cancel()
+		b.readLoop(ctx, c)
+	})
+	wg.Go(func() { b.pingLoop(ctx, c) })
+	b.writeLoop(ctx, c, func(m Message) error { return writeMessage(ctx, conn, m, b.cfg.WriteTimeout) })
+	cancel()
+	_ = conn.CloseNow() // ends a read still waiting; harmless after a close
+	wg.Wait()
+	b.remove(c)
+}
 
-	// The client sends nothing yet; CloseRead handles its close and pings,
-	// and cancels ctx when the connection ends.
-	ctx := conn.CloseRead(r.Context())
-	b.writeLoop(ctx, c, func(m Message) error { return writeMessage(ctx, conn, m) })
+// clientMessage is a message from a client.
+type clientMessage struct {
+	Type   string `json:"type"`
+	Sub    string `json:"sub"`
+	Stream string `json:"stream"`
+	Filter Filter `json:"filter"`
+}
+
+// policyError is a client message the broker refuses; the connection is
+// closed with its text as the reason.
+type policyError string
+
+func (e policyError) Error() string { return string(e) }
+
+// readLoop handles the client's subscribe and unsubscribe messages until the
+// connection ends or the client breaks the protocol.
+func (b *Broker) readLoop(ctx context.Context, c *client) {
+	for {
+		_, data, err := c.conn.Read(ctx)
+		if err != nil {
+			return
+		}
+		if err = b.handle(c, data); err != nil {
+			if _, ok := errors.AsType[policyError](err); ok {
+				_ = c.conn.Close(websocket.StatusPolicyViolation, err.Error())
+			}
+			return
+		}
+	}
+}
+
+// handle applies one client message.
+func (b *Broker) handle(c *client, data []byte) error {
+	var m clientMessage
+	if err := json.Unmarshal(data, &m); err != nil {
+		return policyError("message is not valid JSON")
+	}
+	switch m.Type {
+	case TypeSubscribe:
+		s, err := b.newSubscription(c, m)
+		if err != nil {
+			return err
+		}
+		b.unsubscribe(c, m.Sub) // the same ID again replaces it
+		if len(c.subs) >= b.cfg.MaxSubscriptions {
+			return policyError(fmt.Sprintf("more than %d subscriptions", b.cfg.MaxSubscriptions))
+		}
+		return b.subscribe(c, s)
+	case TypeUnsubscribe:
+		b.unsubscribe(c, m.Sub)
+		return nil
+	default:
+		return policyError(fmt.Sprintf("unknown message type %q", m.Type))
+	}
+}
+
+// newSubscription checks a subscribe message and makes its subscription.
+func (b *Broker) newSubscription(c *client, m clientMessage) (*subscription, error) {
+	switch {
+	case m.Sub == "" || len(m.Sub) > maxSubIDLen:
+		return nil, policyError(fmt.Sprintf("sub must be 1 to %d characters", maxSubIDLen))
+	case !knownStreams[m.Stream]:
+		return nil, policyError(fmt.Sprintf("unknown stream %q", m.Stream))
+	case m.Stream != StreamLogs && (len(m.Filter.Severity) > 0 || m.Filter.Source != ""):
+		return nil, policyError(fmt.Sprintf("stream %q has no severity or source", m.Stream))
+	}
+	s := &subscription{id: m.Sub, stream: m.Stream, filter: m.Filter, client: c}
+	if len(m.Filter.Severity) > 0 {
+		s.severity = make(map[string]bool, len(m.Filter.Severity))
+		for _, level := range m.Filter.Severity {
+			if !logLevels[level] {
+				return nil, policyError(fmt.Sprintf("unknown severity %q", level))
+			}
+			s.severity[level] = true
+		}
+	}
+	s.active.Store(true)
+	return s, nil
+}
+
+// subscribe adds s to the index, unless the broker is closing.
+func (b *Broker) subscribe(c *client, s *subscription) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return errors.New("stream: closed")
+	}
+	byDrone := b.index[s.stream]
+	if byDrone == nil {
+		byDrone = make(map[string]map[*subscription]struct{})
+		b.index[s.stream] = byDrone
+	}
+	subs := byDrone[s.filter.DroneID]
+	if subs == nil {
+		subs = make(map[*subscription]struct{})
+		byDrone[s.filter.DroneID] = subs
+	}
+	subs[s] = struct{}{}
+	c.subs[s.id] = s
+	return nil
+}
+
+// unsubscribe ends the client's subscription id, if it has one: it leaves
+// the index, and its queued events and pending markers are never sent.
+func (b *Broker) unsubscribe(c *client, id string) {
+	s := c.subs[id]
+	if s == nil {
+		return
+	}
+	delete(c.subs, id)
+	s.active.Store(false)
+	b.mu.Lock()
+	b.unindex(s)
+	b.mu.Unlock()
+	c.mu.Lock()
+	delete(c.skipped, s)
+	delete(c.resync, s)
+	c.mu.Unlock()
+}
+
+// unindex removes s from the index. The caller holds b.mu.
+func (b *Broker) unindex(s *subscription) {
+	byDrone := b.index[s.stream]
+	delete(byDrone[s.filter.DroneID], s)
+	if len(byDrone[s.filter.DroneID]) == 0 {
+		delete(byDrone, s.filter.DroneID)
+	}
+	if len(byDrone) == 0 {
+		delete(b.index, s.stream)
+	}
+}
+
+// pingLoop pings the client every PingInterval, each ping waiting at most
+// that long for its pong, and disconnects it after two misses in a row.
+func (b *Broker) pingLoop(ctx context.Context, c *client) {
+	ticker := time.NewTicker(b.cfg.PingInterval)
+	defer ticker.Stop()
+	missed := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		pingCtx, cancel := context.WithTimeout(ctx, b.cfg.PingInterval)
+		err := c.conn.Ping(pingCtx)
+		cancel()
+		if err == nil {
+			missed = 0
+			continue
+		}
+		// A ping cut short because the connection is ending is no miss;
+		// the next turn of the loop sees ctx done.
+		if missed++; missed >= 2 && ctx.Err() == nil {
+			b.log.Info("stream: client missed two pongs, disconnecting")
+			_ = c.conn.CloseNow()
+			return
+		}
+	}
 }
 
 // writeLoop sends the client's messages until ctx is done or a write fails.
 // Before each event, and whenever it is woken, it first sends any pending
 // markers, so a marker always precedes the events published after its drop.
-// It numbers every message it sends.
+// Events of a subscription that has ended are not sent. It numbers every
+// message it sends.
 func (b *Broker) writeLoop(ctx context.Context, c *client, write func(Message) error) {
 	var seq int64
 	send := func(m Message) bool {
@@ -209,7 +523,7 @@ func (b *Broker) writeLoop(ctx context.Context, c *client, write func(Message) e
 		return write(m) == nil
 	}
 	sendMarkers := func() bool {
-		for _, m := range b.takeMarkers(c) {
+		for _, m := range c.takeMarkers() {
 			if !send(m) {
 				return false
 			}
@@ -225,16 +539,19 @@ func (b *Broker) writeLoop(ctx context.Context, c *client, write func(Message) e
 				return
 			}
 		case m := <-c.send:
-			if !sendMarkers() || !send(Message{Type: TypeEvent, Stream: m.stream, Data: m.data}) {
+			if !sendMarkers() {
+				return
+			}
+			if m.sub.active.Load() && !send(Message{Type: TypeEvent, Sub: m.sub.id, Stream: m.sub.stream, Data: m.data}) {
 				return
 			}
 		}
 	}
 }
 
-func writeMessage(ctx context.Context, conn *websocket.Conn, m Message) error {
+func writeMessage(ctx context.Context, conn *websocket.Conn, m Message, timeout time.Duration) error {
 	frame, _ := json.Marshal(m)
-	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	return conn.Write(ctx, websocket.MessageText, frame)
 }
@@ -249,15 +566,22 @@ func (b *Broker) add(c *client) bool {
 	return true
 }
 
+// remove forgets a client whose goroutines have stopped, with its
+// subscriptions.
 func (b *Broker) remove(c *client) {
 	b.mu.Lock()
 	delete(b.clients, c)
-	dropped := c.dropped
+	for _, s := range c.subs {
+		s.active.Store(false)
+		b.unindex(s)
+	}
 	b.mu.Unlock()
+	c.mu.Lock()
+	dropped := c.dropped
+	c.mu.Unlock()
 	if dropped > 0 {
 		b.log.Info("stream: client disconnected after missing messages", "dropped", dropped)
 	}
-	_ = c.conn.CloseNow()
 }
 
 // Close disconnects every client with status 1001 (going away) and refuses

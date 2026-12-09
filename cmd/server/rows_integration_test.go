@@ -386,6 +386,7 @@ func TestClockSkewLogsAnIntervalApartAreBothKept(t *testing.T) {
 	cfg.ClockSkewLog = 300 * time.Millisecond
 	addr := startRun(t, cfg)
 	ws := wstest.Dial(t, "ws://"+addr+"/ws")
+	ws.Subscribe("l", "logs", nil)
 	client := &http.Client{Timeout: 5 * time.Second}
 	const boot = "6f1c1f5e-0000-4000-8000-0000000000d1"
 	ahead := contract.NewTimestamp(time.Now().Add(time.Hour)) // past CLOCK_SKEW_MAX
@@ -397,7 +398,7 @@ func TestClockSkewLogsAnIntervalApartAreBothKept(t *testing.T) {
 			t.Fatalf("post: status %d", status)
 		}
 	}
-	// Dial returns before the broker registers the client: post another
+	// The broker applies the subscription after Dial returns: post another
 	// drone's batches until one reaches it, so neither clock skew log is missed.
 	stopPosting := make(chan struct{})
 	posted := make(chan struct{})

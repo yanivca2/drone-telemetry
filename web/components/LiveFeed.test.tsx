@@ -108,6 +108,19 @@ describe("LiveFeed", () => {
     expect(within(screen.getByRole("list", { name: "Log lines" })).getAllByRole("listitem")).toHaveLength(1);
   });
 
+  test("subscribes to every drone's logs and telemetry, again after reconnecting", async () => {
+    const server = await renderLive();
+    const subscriptions = [
+      { type: "subscribe", sub: "logs", stream: "logs" },
+      { type: "subscribe", sub: "telemetry", stream: "telemetry" },
+    ];
+    await waitFor(() => expect(server.received).toEqual(subscriptions));
+    server.disconnectAll();
+    await screen.findByText("Reconnecting…");
+    await screen.findByText("Live", {}, { timeout: 3000 });
+    await waitFor(() => expect(server.received).toEqual([...subscriptions, ...subscriptions]));
+  });
+
   test("reconnects after the server drops the connection", async () => {
     const server = await renderLive();
     server.disconnectAll();

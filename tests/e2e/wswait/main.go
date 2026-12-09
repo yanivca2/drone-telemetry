@@ -63,8 +63,11 @@ func readUntil(ctx context.Context, url, stream string) ([]byte, error) {
 	}
 	defer func() { _ = conn.CloseNow() }()
 	conn.SetReadLimit(1 << 20)
-	// The v0 server streams everything to everyone. Once clients must
-	// subscribe (E7), send the subscribe message here.
+	// The server sends only what a client subscribes to.
+	sub, _ := json.Marshal(map[string]string{"type": "subscribe", "sub": "wswait", "stream": stream}) //nolint:errchkjson // strings only
+	if err := conn.Write(ctx, websocket.MessageText, sub); err != nil {
+		return nil, err
+	}
 	for {
 		_, data, err := conn.Read(ctx)
 		if err != nil {

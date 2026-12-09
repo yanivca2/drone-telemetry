@@ -137,3 +137,17 @@ func TestCloseStopsTheReaderWhenItsQueueIsFull(t *testing.T) {
 		}
 	}
 }
+
+func TestSubscribeSendsTheProtocolMessage(t *testing.T) {
+	c := Dial(t, echoServer(t))
+	c.Subscribe("s1", "logs", map[string]string{"drone_id": "drn-0042"})
+	c.Subscribe("s2", "fleet", nil)
+	for _, want := range []string{
+		`{"filter":{"drone_id":"drn-0042"},"stream":"logs","sub":"s1","type":"subscribe"}`,
+		`{"stream":"fleet","sub":"s2","type":"subscribe"}`,
+	} {
+		if got := string(c.Read()); got != want {
+			t.Fatalf("sent %s, want %s", got, want)
+		}
+	}
+}

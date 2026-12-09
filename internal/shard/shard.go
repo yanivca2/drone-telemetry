@@ -70,6 +70,9 @@ type PresenceEvent struct {
 	LastSeenAt *time.Time     `json:"last_seen_at,omitempty"` // nil if never seen
 }
 
+// FilterFields gives the live stream's filters the event's drone.
+func (e PresenceEvent) FilterFields() (droneID, level, source string) { return e.DroneID, "", "" }
+
 // LogEvent is a log line as streamed live.
 type LogEvent struct {
 	DroneID string `json:"drone_id"`
@@ -80,12 +83,19 @@ type LogEvent struct {
 	Late bool `json:"late,omitempty"`
 }
 
+// FilterFields gives the live stream's filters the line's drone, level and
+// source.
+func (e LogEvent) FilterFields() (droneID, level, source string) { return e.DroneID, e.Level, e.Source }
+
 // FrameEvent is a telemetry frame that became a drone's latest state.
 type FrameEvent struct {
 	DroneID string `json:"drone_id"`
 	BootID  string `json:"boot_id"`
 	contract.TelemetryFrame
 }
+
+// FilterFields gives the live stream's filters the frame's drone.
+func (e FrameEvent) FilterFields() (droneID, level, source string) { return e.DroneID, "", "" }
 
 // Config sets up the shards.
 type Config struct {

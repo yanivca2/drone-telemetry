@@ -337,7 +337,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Each shard sweeps its drones every 1 s and marks a drone Offline after `OFFLINE_AFTER` (10 s) of silence, judged by server receive time. Any accepted batch makes it Online. Every flip is stored and published. At server start, drones load as `UNKNOWN` from the database.
 
   *Done when:* tests with a fake clock cover Offline, Online-from-backlog and restart-to-UNKNOWN. *Commit:* `feat(shard): presence sweeper and offline detection`
-- [ ] **E6.2 WebSocket broker v2**
+- [x] **E6.2 WebSocket broker v2**
 
   Replace the v0 broadcast with `github.com/coder/websocket`. Add the subscribe/unsubscribe protocol with filters, a per-connection `seq`, a 1,024-message buffer per client with non-blocking sends, a ping every 15 s with a close after two misses, and `resync` for state streams when a client falls behind.
 

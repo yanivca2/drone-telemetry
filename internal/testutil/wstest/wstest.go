@@ -85,6 +85,18 @@ func (c *Conn) WriteJSON(v any) {
 	}
 }
 
+// Subscribe asks the server for stream's events as subscription sub; filter
+// may be nil. The server applies it asynchronously: wait for it (for example
+// with the broker's Subscriptions) before relying on it.
+func (c *Conn) Subscribe(sub, stream string, filter any) {
+	c.t.Helper()
+	m := map[string]any{"type": "subscribe", "sub": sub, "stream": stream}
+	if filter != nil {
+		m["filter"] = filter
+	}
+	c.WriteJSON(m)
+}
+
 // Read returns the next message, failing the test if none arrives within Timeout
 // or the connection closes.
 func (c *Conn) Read() []byte {

@@ -12,7 +12,8 @@ import (
 	"github.com/coder/websocket"
 )
 
-// fakeServer refuses the first connection, then sends a telemetry event and a log event.
+// fakeServer refuses the first connection, then waits for a subscription
+// to logs and sends a telemetry event and a log event.
 func fakeServer(t *testing.T) string {
 	var attempts atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -25,6 +26,10 @@ func fakeServer(t *testing.T) string {
 			return
 		}
 		defer func() { _ = conn.CloseNow() }()
+		if _, data, err := conn.Read(r.Context()); err != nil || string(data) != `{"stream":"logs","sub":"wswait","type":"subscribe"}` {
+			t.Errorf("first message = %s, %v; want a subscription to logs", data, err)
+			return
+		}
 		for _, m := range []string{`not json`, `{"type":"event","stream":"telemetry","seq":1,"data":{}}`, `{"type":"event","stream":"logs","seq":2,"data":{"message":"hi"}}`} {
 			if conn.Write(r.Context(), websocket.MessageText, []byte(m)) != nil {
 				return

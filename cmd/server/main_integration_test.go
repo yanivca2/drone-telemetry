@@ -95,8 +95,9 @@ func TestRunServesAndShutsDownClosingWebSockets(t *testing.T) {
 	})
 
 	ws := wstest.Dial(t, "ws://"+addr+"/ws")
-	// Dial returns before the server registers the client, so keep posting
-	// until one batch reaches it.
+	ws.Subscribe("l", "logs", nil)
+	// The server applies the subscription after Dial returns, so keep
+	// posting until one batch reaches it.
 	stopPosting := make(chan struct{})
 	batch, _ := exampleBatch()
 	go func() {

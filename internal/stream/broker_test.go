@@ -20,33 +20,175 @@ import (
 	"drone-telemetry/internal/testutil/wstest"
 )
 
-func newTestBroker(t *testing.T, buffer int) (*Broker, string) {
-	b := New(Config{ClientBuffer: buffer, Logger: slog.New(slog.DiscardHandler)})
+func newTestBroker(t *testing.T, cfg Config) (*Broker, string) {
+	t.Helper()
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	b := New(cfg)
 	srv := httptest.NewServer(b)
 	t.Cleanup(srv.Close)
 	return b, "ws" + strings.TrimPrefix(srv.URL, "http")
 }
 
-func TestEveryClientGetsEveryMessageWithItsOwnSeq(t *testing.T) {
-	b, url := newTestBroker(t, 16)
-	first := wstest.Dial(t, url)
-	// Dial returns before the broker registers the client; publish only after.
-	testutil.Eventually(t, 2*time.Second, func() bool { return b.Clients() == 1 })
-	b.Publish("logs", map[string]int{"n": 1})
+// dial connects a test client and waits until the broker has registered it.
+func dial(t *testing.T, b *Broker, url string) *wstest.Conn {
+	t.Helper()
+	before := b.Clients()
+	ws := wstest.Dial(t, url)
+	testutil.Eventually(t, 2*time.Second, func() bool { return b.Clients() > before })
+	return ws
+}
+
+// subscribe subscribes ws and waits until the broker has applied it.
+func subscribe(t *testing.T, b *Broker, ws *wstest.Conn, sub, stream string, filter any) {
+	t.Helper()
+	before := b.Subscriptions(stream)
+	ws.Subscribe(sub, stream, filter)
+	testutil.Eventually(t, 2*time.Second, func() bool { return b.Subscriptions(stream) > before })
+}
+
+// logLine is published data that says what it is for filtering.
+type logLine struct {
+	Drone, Level, Source, Text string
+}
+
+func (l logLine) FilterFields() (droneID, level, source string) { return l.Drone, l.Level, l.Source }
+
+func readMessage(t *testing.T, ws *wstest.Conn) Message {
+	t.Helper()
 	var m Message
-	first.ReadJSON(&m)
+	ws.ReadJSON(&m)
+	return m
+}
 
-	second := wstest.Dial(t, url)
-	testutil.Eventually(t, 2*time.Second, func() bool { return b.Clients() == 2 })
-	b.Publish("telemetry", map[string]int{"n": 2})
-
-	first.ReadJSON(&m)
-	if m.Seq != 2 || m.Stream != "telemetry" || string(m.Data) != `{"n":2}` {
-		t.Fatalf("first client's second message = %+v", m)
+func describeEvent(m Message) string {
+	if m.Type != TypeEvent {
+		return fmt.Sprintf("%d %s %s/%s %d", m.Seq, m.Type, m.Sub, m.Stream, m.Count)
 	}
-	second.ReadJSON(&m)
-	if m.Seq != 1 || m.Type != "event" {
-		t.Fatalf("second client's first message = %+v; seq counts per connection", m)
+	var l logLine
+	if json.Unmarshal(m.Data, &l) == nil && l.Text != "" {
+		return fmt.Sprintf("%d %s/%s %s", m.Seq, m.Sub, m.Stream, l.Text)
+	}
+	return fmt.Sprintf("%d %s/%s %s", m.Seq, m.Sub, m.Stream, m.Data)
+}
+
+// Each client gets only what its subscriptions' filters match, numbered by
+// one seq per connection across its subscriptions.
+func TestSubscriptionsFilterByDroneSeverityAndSource(t *testing.T) {
+	b, url := newTestBroker(t, Config{ClientBuffer: 16})
+	one := dial(t, b, url)
+	subscribe(t, b, one, "warn42", StreamLogs, Filter{DroneID: "drn-0042", Severity: []string{"WARN", "CRITICAL"}, Source: "kernel"})
+	subscribe(t, b, one, "fleet", StreamFleet, nil)
+	all := dial(t, b, url)
+	subscribe(t, b, all, "everything", StreamLogs, nil)
+
+	for _, l := range []logLine{
+		{"drn-0042", "WARN", "kernel", "a"},     // both
+		{"drn-0042", "INFO", "kernel", "b"},     // too low for one
+		{"drn-0042", "WARN", "agent", "c"},      // wrong source for one
+		{"drn-0001", "CRITICAL", "kernel", "d"}, // another drone
+		{"drn-0042", "CRITICAL", "kernel", "e"}, // both
+	} {
+		b.Publish(StreamLogs, l)
+	}
+	b.Publish(StreamFleet, map[string]string{"drone_id": "drn-0001"}) // not Filterable: subscriptions without a drone only
+	b.Publish(StreamTelemetry, 1)                                     // nobody subscribed
+
+	var got []string
+	for range 3 {
+		got = append(got, describeEvent(readMessage(t, one)))
+	}
+	if want := []string{"1 warn42/logs a", "2 warn42/logs e", `3 fleet/fleet {"drone_id":"drn-0001"}`}; !slices.Equal(got, want) {
+		t.Fatalf("filtered client got %q\nwant %q", got, want)
+	}
+	one.ExpectNoMessage(50 * time.Millisecond)
+	got = nil
+	for range 5 {
+		got = append(got, describeEvent(readMessage(t, all)))
+	}
+	if want := []string{"1 everything/logs a", "2 everything/logs b", "3 everything/logs c", "4 everything/logs d", "5 everything/logs e"}; !slices.Equal(got, want) {
+		t.Fatalf("unfiltered client got %q\nwant %q", got, want)
+	}
+	all.ExpectNoMessage(50 * time.Millisecond)
+}
+
+// After unsubscribe nothing more arrives for that subscription; subscribing
+// again with the same ID replaces the old filter.
+func TestUnsubscribeAndResubscribe(t *testing.T) {
+	b, url := newTestBroker(t, Config{ClientBuffer: 16})
+	ws := dial(t, b, url)
+	subscribe(t, b, ws, "s1", StreamLogs, Filter{DroneID: "drn-0001"})
+	b.Publish(StreamLogs, logLine{Drone: "drn-0001", Text: "first"})
+	if got := describeEvent(readMessage(t, ws)); got != "1 s1/logs first" {
+		t.Fatalf("got %s", got)
+	}
+
+	ws.Subscribe("s1", StreamLogs, Filter{DroneID: "drn-0002"}) // replaces s1
+	testutil.Eventually(t, 2*time.Second, func() bool {
+		b.mu.RLock()
+		defer b.mu.RUnlock()
+		return len(b.index[StreamLogs]["drn-0002"]) == 1 && len(b.index[StreamLogs]["drn-0001"]) == 0
+	})
+	b.Publish(StreamLogs, logLine{Drone: "drn-0001", Text: "old filter"})
+	b.Publish(StreamLogs, logLine{Drone: "drn-0002", Text: "new filter"})
+	if got := describeEvent(readMessage(t, ws)); got != "2 s1/logs new filter" {
+		t.Fatalf("got %s", got)
+	}
+
+	ws.WriteJSON(map[string]string{"type": "unsubscribe", "sub": "s1"})
+	ws.WriteJSON(map[string]string{"type": "unsubscribe", "sub": "never-made"}) // harmless
+	testutil.Eventually(t, 2*time.Second, func() bool { return b.Subscriptions(StreamLogs) == 0 })
+	b.Publish(StreamLogs, logLine{Drone: "drn-0002", Text: "after"})
+	ws.ExpectNoMessage(50 * time.Millisecond)
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if len(b.index) != 0 {
+		t.Fatalf("index not cleaned up: %v", b.index)
+	}
+}
+
+// Messages the broker cannot use close the connection with 1008 and say why.
+func TestProtocolViolationsCloseTheConnection(t *testing.T) {
+	for name, tc := range map[string]struct {
+		msg    string
+		reason string
+	}{
+		"not json":            {`{`, "not valid JSON"},
+		"unknown type":        {`{"type":"hello"}`, `unknown message type "hello"`},
+		"no sub":              {`{"type":"subscribe","stream":"logs"}`, "sub must be"},
+		"long sub":            {`{"type":"subscribe","sub":"` + strings.Repeat("x", 65) + `","stream":"logs"}`, "sub must be"},
+		"unknown stream":      {`{"type":"subscribe","sub":"s","stream":"weather"}`, `unknown stream "weather"`},
+		"unknown severity":    {`{"type":"subscribe","sub":"s","stream":"logs","filter":{"severity":["warn"]}}`, `unknown severity "warn"`},
+		"severity on fleet":   {`{"type":"subscribe","sub":"s","stream":"fleet","filter":{"severity":["WARN"]}}`, "no severity or source"},
+		"source on telemetry": {`{"type":"subscribe","sub":"s","stream":"telemetry","filter":{"source":"kernel"}}`, "no severity or source"},
+		"too many": {`{"type":"subscribe","sub":"a","stream":"logs"}
+{"type":"subscribe","sub":"b","stream":"logs"}
+{"type":"subscribe","sub":"a","stream":"fleet"}
+{"type":"subscribe","sub":"c","stream":"logs"}`, "more than 2 subscriptions"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, url := newTestBroker(t, Config{ClientBuffer: 4, MaxSubscriptions: 2})
+			conn, resp, err := websocket.Dial(t.Context(), url, nil)
+			if resp != nil && resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = conn.CloseNow() })
+			for line := range strings.SplitSeq(tc.msg, "\n") {
+				if werr := conn.Write(t.Context(), websocket.MessageText, []byte(line)); werr != nil {
+					t.Fatal(werr)
+				}
+			}
+			_, _, err = conn.Read(t.Context())
+			var ce websocket.CloseError
+			if !errors.As(err, &ce) || ce.Code != websocket.StatusPolicyViolation || !strings.Contains(ce.Reason, tc.reason) {
+				t.Fatalf("read = %v, want a 1008 close saying %q", err, tc.reason)
+			}
+			testutil.Eventually(t, 2*time.Second, func() bool { return b.Clients() == 0 && len(b.index) == 0 })
+		})
 	}
 }
 
@@ -82,6 +224,14 @@ func startWriter(t *testing.T, buffer int) *writerHarness {
 	return h
 }
 
+// sub subscribes the harness's client to stream as id, taking every drone.
+func (h *writerHarness) sub(t *testing.T, id, stream string) {
+	t.Helper()
+	if err := h.b.handle(h.c, fmt.Appendf(nil, `{"type":"subscribe","sub":%q,"stream":%q}`, id, stream)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // next returns the writer's next message.
 func (h *writerHarness) next(t *testing.T) Message {
 	t.Helper()
@@ -105,9 +255,9 @@ func (h *writerHarness) expectNothing(t *testing.T) {
 
 func describe(m Message) string {
 	if m.Type == TypeEvent {
-		return fmt.Sprintf("%d %s event %s", m.Seq, m.Stream, m.Data)
+		return fmt.Sprintf("%d %s event %s", m.Seq, m.Sub, m.Data)
 	}
-	return fmt.Sprintf("%d %s %s %d", m.Seq, m.Stream, m.Type, m.Count)
+	return fmt.Sprintf("%d %s %s %d", m.Seq, m.Sub, m.Type, m.Count)
 }
 
 // busy publishes an event and waits until the writer is inside the write of
@@ -135,62 +285,119 @@ func (h *writerHarness) read(t *testing.T, n int) []string {
 	return got
 }
 
-// A drop on a quiet state stream is followed by a resync in the next writer
-// cycle, before the events still queued, with nothing more published.
+// A drop on a quiet state stream is followed by a resync for that
+// subscription in the next writer cycle, before the events still queued,
+// with nothing more published.
 func TestResyncFollowsAStateStreamDropWithinOneWriterCycle(t *testing.T) {
 	h := startWriter(t, 1)
-	h.busy(t, "fleet", 0)
-	h.b.Publish("fleet", 1) // fills the buffer
-	h.b.Publish("fleet", 2) // dropped
-	h.b.Publish("fleet", 3) // dropped: coalesced into the same resync
+	h.sub(t, "f", StreamFleet)
+	h.busy(t, StreamFleet, 0)
+	h.b.Publish(StreamFleet, 1) // fills the buffer
+	h.b.Publish(StreamFleet, 2) // dropped
+	h.b.Publish(StreamFleet, 3) // dropped: coalesced into the same resync
 
 	got := h.read(t, 3)
-	want := []string{"1 fleet event 0", "2 fleet resync 0", "3 fleet event 1"}
+	want := []string{"1 f event 0", "2 f resync 0", "3 f event 1"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %q\nwant %q", got, want)
 	}
 	h.expectNothing(t)
 }
 
-// Drops on logs and telemetry are counted into skipped markers sent before
-// any later event, and each marker counts the drops since the previous one.
+// Drops on logs and telemetry are counted per subscription into skipped
+// markers sent before any later event, and each marker counts the drops
+// since that subscription's previous one.
 func TestSkippedCountsTheDropsSinceThePreviousMarker(t *testing.T) {
 	h := startWriter(t, 1)
-	h.busy(t, "logs", 0)
-	h.b.Publish("logs", 1) // fills the buffer
+	h.sub(t, "l", StreamLogs)
+	h.sub(t, "l2", StreamLogs) // a second subscription to the same stream
+	h.sub(t, "t", StreamTelemetry)
+	h.busy(t, StreamTelemetry, 0)
+	h.b.Publish(StreamLogs, 1) // l fills the buffer; l2 dropped
 	for i := 2; i <= 4; i++ {
-		h.b.Publish("logs", i) // dropped
+		h.b.Publish(StreamLogs, i) // dropped for both
 	}
-	h.b.Publish("telemetry", 0) // dropped
+	h.b.Publish(StreamTelemetry, 0) // dropped
 
-	got := h.read(t, 4)
-	want := []string{"1 logs event 0", "2 logs skipped 3", "3 telemetry skipped 1", "4 logs event 1"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("got %q\nwant %q", got, want)
+	// Which of l and l2 took the last buffer slot for event 1 is up to the
+	// publish order; the other one dropped it too.
+	got := h.read(t, 5)
+	want := [][]string{
+		{"1 t event 0", "2 l skipped 3", "3 l2 skipped 4", "4 t skipped 1", "5 l event 1"},
+		{"1 t event 0", "2 l skipped 4", "3 l2 skipped 3", "4 t skipped 1", "5 l2 event 1"},
 	}
-	h.expectNothing(t)
-
-	// A second burst is counted from zero again.
-	h.busy(t, "logs", 5)
-	h.b.Publish("logs", 6) // fills the buffer
-	h.b.Publish("logs", 7) // dropped
-	got = h.read(t, 3)
-	want = []string{"5 logs event 5", "6 logs skipped 1", "7 logs event 6"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("second burst: got %q\nwant %q", got, want)
+	if !slices.Equal(got, want[0]) && !slices.Equal(got, want[1]) {
+		t.Fatalf("got %q\nwant %q\n  or %q", got, want[0], want[1])
 	}
 	h.expectNothing(t)
 }
 
-// The writer stops when a write fails, whether it was writing a marker or an event.
+// An unsubscribed subscription's queued events and pending markers are
+// never sent, and use no seq.
+func TestEndedSubscriptionsSendNothingMore(t *testing.T) {
+	h := startWriter(t, 2)
+	h.sub(t, "gone", StreamLogs)
+	h.sub(t, "kept", StreamFleet)
+	h.busy(t, StreamFleet, 0)
+	h.b.Publish(StreamLogs, 1) // queued
+	h.b.Publish(StreamLogs, 2) // queued
+	h.b.Publish(StreamLogs, 3) // dropped: a pending skipped marker
+	if err := h.b.handle(h.c, []byte(`{"type":"unsubscribe","sub":"gone"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := describe(h.next(t)); got != "1 kept event 0" {
+		t.Fatalf("got %s", got)
+	}
+	// The writer passes over gone's queued events without sending them.
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.c.send) == 0 })
+	h.b.Publish(StreamFleet, 4)
+	if got := describe(h.next(t)); got != "2 kept event 4" {
+		t.Fatalf("got %s, want the next seq", got)
+	}
+	h.expectNothing(t)
+}
+
+// A marker left by a drop that raced an unsubscribe is not sent either.
+func TestMarkersOfEndedSubscriptionsAreDropped(t *testing.T) {
+	c := newClient(nil, 1)
+	s := &subscription{id: "s", stream: StreamFleet, client: c}
+	c.resync[s] = true
+	c.skipped[s] = 3
+	if m := c.takeMarkers(); len(m) != 0 {
+		t.Fatalf("markers of an inactive subscription: %+v", m)
+	}
+	if len(c.resync) != 0 || len(c.skipped) != 0 {
+		t.Fatal("markers not cleared")
+	}
+}
+
+// The writer stops when a write fails, whether it was writing a marker
+// before an event, the event, or a marker it was woken for.
 func TestWriterStopsWhenAWriteFails(t *testing.T) {
-	for _, failOn := range []string{TypeEvent, TypeSkipped} {
+	for _, failOn := range []string{TypeEvent, TypeSkipped, TypeResync} {
 		t.Run(failOn, func(t *testing.T) {
 			b := New(Config{ClientBuffer: 4})
 			c := newClient(nil, 4)
 			b.clients[c] = struct{}{}
-			c.enqueue("logs", json.RawMessage(`1`))
-			c.skipped["logs"] = 2 // as if two earlier events were dropped
+			if err := b.handle(c, []byte(`{"type":"subscribe","sub":"l","stream":"logs"}`)); err != nil {
+				t.Fatal(err)
+			}
+			s := c.subs["l"]
+			if failOn == TypeResync {
+				// Nothing queued: a dropped fleet event wakes the writer.
+				if err := b.handle(c, []byte(`{"type":"subscribe","sub":"f","stream":"fleet"}`)); err != nil {
+					t.Fatal(err)
+				}
+				for range 5 {
+					c.enqueue(c.subs["f"], json.RawMessage(`1`)) // the fifth is dropped
+				}
+				for len(c.send) > 0 {
+					<-c.send
+				}
+			} else {
+				c.enqueue(s, json.RawMessage(`1`))
+				c.skipped[s] = 2 // as if two earlier events were dropped
+			}
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
@@ -210,12 +417,11 @@ func TestWriterStopsWhenAWriteFails(t *testing.T) {
 	}
 }
 
-// Under a flood, on a real connection: seq never jumps, skipped counts add up
-// exactly to the drops of each stream, every drop is reported before any
-// later event of its stream, and a state stream's drops are always followed
-// by a resync, even when nothing more is published on it.
-func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
-	b, url := newTestBroker(t, 1)
+// rawClient dials without the wstest reader, so the test decides when (and
+// whether) it reads.
+func rawClient(t *testing.T, b *Broker, url string) *websocket.Conn {
+	t.Helper()
+	before := b.Clients()
 	conn, resp, err := websocket.Dial(t.Context(), url, nil)
 	if resp != nil && resp.Body != nil {
 		_ = resp.Body.Close()
@@ -224,15 +430,33 @@ func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn.SetReadLimit(1 << 20)
-	testutil.Eventually(t, 2*time.Second, func() bool { return b.Clients() == 1 })
+	t.Cleanup(func() { _ = conn.CloseNow() })
+	testutil.Eventually(t, 2*time.Second, func() bool { return b.Clients() > before })
+	return conn
+}
 
-	// Read from the start, so only the broker's buffer is ever full. The
-	// reader stops when the connection closes at the end of the test.
-	var mu sync.Mutex
-	var got []Message
-	readerDone := make(chan struct{})
+func rawSubscribe(t *testing.T, b *Broker, conn *websocket.Conn, sub, stream string) {
+	t.Helper()
+	before := b.Subscriptions(stream)
+	msg := fmt.Appendf(nil, `{"type":"subscribe","sub":%q,"stream":%q}`, sub, stream)
+	if err := conn.Write(t.Context(), websocket.MessageText, msg); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Eventually(t, 2*time.Second, func() bool { return b.Subscriptions(stream) > before })
+}
+
+// readAll reads from conn in the background until it closes, collecting the
+// messages; quiet waits until nothing has arrived for a while.
+type collector struct {
+	mu   sync.Mutex
+	got  []Message
+	done chan struct{}
+}
+
+func collect(conn *websocket.Conn) *collector {
+	c := &collector{done: make(chan struct{})}
 	go func() {
-		defer close(readerDone)
+		defer close(c.done)
 		for {
 			_, data, err := conn.Read(context.Background())
 			if err != nil {
@@ -242,40 +466,112 @@ func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
 			if json.Unmarshal(data, &m) != nil {
 				return
 			}
-			mu.Lock()
-			got = append(got, m)
-			mu.Unlock()
+			c.mu.Lock()
+			c.got = append(c.got, m)
+			c.mu.Unlock()
 		}
 	}()
-	t.Cleanup(func() {
-		_ = conn.CloseNow()
-		<-readerDone
-	})
+	return c
+}
+
+func (c *collector) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.got)
+}
+
+func (c *collector) quiet() []Message {
+	n := -1
+	for {
+		time.Sleep(200 * time.Millisecond)
+		c.mu.Lock()
+		if len(c.got) == n {
+			defer c.mu.Unlock()
+			return slices.Clone(c.got)
+		}
+		n = len(c.got)
+		c.mu.Unlock()
+	}
+}
+
+// The "Done when" check: on the same stream, a client that does not read
+// falls behind and is sent a resync, while a fast client receives every
+// event, in order, with nothing skipped.
+func TestASlowClientGetsResyncWhileAFastOneGetsEverything(t *testing.T) {
+	// A write blocked on the slow client may wait for as long as the test
+	// takes, however slow the machine: the client reads only at the end.
+	b, url := newTestBroker(t, Config{ClientBuffer: 16, WriteTimeout: time.Minute})
+	fast := rawClient(t, b, url)
+	rawSubscribe(t, b, fast, "f", StreamFleet)
+	slow := rawClient(t, b, url)
+	rawSubscribe(t, b, slow, "f", StreamFleet)
+	fastGot := collect(fast)
+
+	// Big events, so the slow client's socket buffers fill and then its
+	// 16-message queue; the fast client is kept in step, 10 events at a time.
+	const events = 400
+	payload := strings.Repeat("x", 64<<10)
+	for i := range events {
+		b.Publish(StreamFleet, map[string]any{"i": i, "pad": payload})
+		if i%10 == 9 {
+			testutil.Eventually(t, 5*time.Second, func() bool { return fastGot.count() == i+1 })
+		}
+	}
+
+	for i, m := range fastGot.quiet() {
+		var e struct{ I int }
+		if m.Type != TypeEvent || m.Seq != int64(i+1) || json.Unmarshal(m.Data, &e) != nil || e.I != i {
+			t.Fatalf("fast client message %d = %s", i, describe(m))
+		}
+	}
+
+	// The slow client now reads what it was sent: fewer events, a resync
+	// after the drops, and seq without a gap.
+	slowGot := collect(slow).quiet()
+	resyncs, delivered := 0, 0
+	for i, m := range slowGot {
+		if m.Seq != int64(i+1) {
+			t.Fatalf("slow client message %d has seq %d", i, m.Seq)
+		}
+		switch m.Type {
+		case TypeResync:
+			resyncs++
+			if m.Sub != "f" || m.Stream != StreamFleet {
+				t.Fatalf("resync = %+v", m)
+			}
+		case TypeEvent:
+			delivered++
+		}
+	}
+	if resyncs == 0 || delivered >= events {
+		t.Fatalf("slow client: %d events and %d resyncs, want drops reported by a resync", delivered, resyncs)
+	}
+}
+
+// Under a flood, on a real connection: seq never jumps, skipped counts add up
+// exactly to the drops of each subscription, every drop is reported before
+// any later event of its subscription, and a state stream's drops are always
+// followed by a resync, even when nothing more is published on it.
+func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
+	b, url := newTestBroker(t, Config{ClientBuffer: 1})
+	conn := rawClient(t, b, url)
+	streams := []string{StreamLogs, StreamTelemetry, StreamFleet}
+	for _, s := range streams {
+		rawSubscribe(t, b, conn, s, s) // each subscription named after its stream
+	}
+	// Read from the start, so only the broker's buffer is ever full.
+	reader := collect(conn)
 
 	const perStream = 3_000
-	streams := []string{"logs", "telemetry", "fleet"}
 	for i := range perStream {
 		for _, s := range streams {
 			b.Publish(s, i)
 		}
 	}
-	// Wait until the connection goes quiet; nothing more is published.
-	var n int
-	for {
-		time.Sleep(200 * time.Millisecond)
-		mu.Lock()
-		quiet := len(got) == n
-		n = len(got)
-		mu.Unlock()
-		if quiet {
-			break
-		}
-	}
+	got := reader.quiet()
 
-	mu.Lock()
-	defer mu.Unlock()
-	delivered := map[string]int{} // events delivered so far, per stream
-	nextIndex := map[string]int{} // the lowest event index not yet seen, per stream
+	delivered := map[string]int{} // events delivered so far, per subscription
+	nextIndex := map[string]int{} // the lowest event index not yet seen
 	reported := map[string]int{}  // drops reported by skipped markers so far
 	type fleetEvent struct{ pos, index int }
 	var fleetEvents []fleetEvent
@@ -286,7 +582,7 @@ func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
 		}
 		switch m.Type {
 		case TypeSkipped:
-			reported[m.Stream] += int(m.Count)
+			reported[m.Sub] += int(m.Count)
 		case TypeResync:
 			resyncs = append(resyncs, k)
 		case TypeEvent:
@@ -294,20 +590,20 @@ func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
 			if err := json.Unmarshal(m.Data, &i); err != nil {
 				t.Fatal(err)
 			}
-			if i < nextIndex[m.Stream] {
-				t.Fatalf("seq %d: %s event %d out of order", m.Seq, m.Stream, i)
+			if i < nextIndex[m.Sub] {
+				t.Fatalf("seq %d: %s event %d out of order", m.Seq, m.Sub, i)
 			}
-			if m.Stream == "fleet" {
+			if m.Sub == StreamFleet {
 				fleetEvents = append(fleetEvents, fleetEvent{k, i})
-			} else if dropsBefore := i - delivered[m.Stream]; reported[m.Stream] < dropsBefore {
+			} else if dropsBefore := i - delivered[m.Sub]; reported[m.Sub] < dropsBefore {
 				t.Fatalf("seq %d: %s event %d arrived before the marker for %d earlier drops (reported %d)",
-					m.Seq, m.Stream, i, dropsBefore, reported[m.Stream])
+					m.Seq, m.Sub, i, dropsBefore, reported[m.Sub])
 			}
-			delivered[m.Stream]++
-			nextIndex[m.Stream] = i + 1
+			delivered[m.Sub]++
+			nextIndex[m.Sub] = i + 1
 		}
 	}
-	for _, s := range []string{"logs", "telemetry"} {
+	for _, s := range []string{StreamLogs, StreamTelemetry} {
 		if drops := perStream - delivered[s]; reported[s] != drops {
 			t.Errorf("%s: %d dropped but skipped markers report %d", s, drops, reported[s])
 		}
@@ -341,17 +637,38 @@ func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
 	if prevIndex < perStream-1 && !resyncBetween(lowerBound(len(fleetEvents)), len(got)) {
 		t.Fatalf("fleet events %d..%d were dropped at the end, but no resync followed", prevIndex+1, perStream-1)
 	}
-	if delivered["logs"] == perStream && delivered["telemetry"] == perStream && delivered["fleet"] == perStream {
+	if delivered[StreamLogs] == perStream && delivered[StreamTelemetry] == perStream && delivered[StreamFleet] == perStream {
 		t.Fatal("nothing was dropped, so the test did not exercise a full buffer")
 	}
 }
 
+// A client that stops answering pings is disconnected after two missed
+// pongs; one that reads (and so answers) stays.
+func TestPingsDisconnectAClientThatStopsAnswering(t *testing.T) {
+	b, url := newTestBroker(t, Config{ClientBuffer: 4, PingInterval: 50 * time.Millisecond})
+	rawClient(t, b, url) // never reads, so never answers a ping
+	answering := dial(t, b, url)
+	testutil.Eventually(t, 5*time.Second, func() bool { return b.Clients() == 1 })
+	answering.ExpectNoMessage(300 * time.Millisecond) // still connected after several pings
+	if b.Clients() != 1 {
+		t.Fatal("the answering client was disconnected")
+	}
+}
+
 func TestPublishSkipsDataThatCannotBeEncoded(t *testing.T) {
-	b, url := newTestBroker(t, 4)
-	ws := wstest.Dial(t, url)
-	testutil.Eventually(t, 2*time.Second, func() bool { return b.Clients() == 1 })
-	b.Publish("logs", make(chan int))
+	var logs testutil.SyncBuffer
+	b, url := newTestBroker(t, Config{ClientBuffer: 4, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	b.Publish(StreamLogs, make(chan int)) // nobody subscribed: not even encoded
+	if logs.String() != "" {
+		t.Fatalf("encoded with no subscriber: %s", logs.String())
+	}
+	ws := dial(t, b, url)
+	subscribe(t, b, ws, "l", StreamLogs, nil)
+	b.Publish(StreamLogs, make(chan int))
 	ws.ExpectNoMessage(100 * time.Millisecond)
+	if !strings.Contains(logs.String(), "cannot encode") {
+		t.Fatalf("logs: %s", logs.String())
+	}
 }
 
 func TestOriginsOutsideTheAllowListAreRefused(t *testing.T) {
@@ -375,9 +692,9 @@ func TestOriginsOutsideTheAllowListAreRefused(t *testing.T) {
 }
 
 func TestCloseDisconnectsClientsAndRefusesNewOnes(t *testing.T) {
-	b, url := newTestBroker(t, 4)
-	ws := wstest.Dial(t, url)
-	testutil.Eventually(t, 2*time.Second, func() bool { return b.Clients() == 1 })
+	b, url := newTestBroker(t, Config{ClientBuffer: 4})
+	ws := dial(t, b, url)
+	subscribe(t, b, ws, "l", StreamLogs, nil)
 
 	b.Close(t.Context())
 	if code := ws.ExpectClose(); code != websocket.StatusGoingAway {
@@ -387,21 +704,19 @@ func TestCloseDisconnectsClientsAndRefusesNewOnes(t *testing.T) {
 	if code := late.ExpectClose(); code != websocket.StatusGoingAway {
 		t.Fatalf("late client close code = %v, want 1001", code)
 	}
-	testutil.Eventually(t, 2*time.Second, func() bool { return b.Clients() == 0 })
+	testutil.Eventually(t, 2*time.Second, func() bool { return b.Clients() == 0 && b.Subscriptions(StreamLogs) == 0 })
+
+	// A subscribe that races the close is refused.
+	c := newClient(nil, 1)
+	if err := b.handle(c, []byte(`{"type":"subscribe","sub":"l","stream":"logs"}`)); err == nil {
+		t.Fatal("subscribed after Close")
+	}
 }
 
 // A client that never answers the close handshake cannot hold up Close past its deadline.
 func TestCloseReturnsByTheDeadline(t *testing.T) {
-	b, url := newTestBroker(t, 4)
-	conn, resp, err := websocket.Dial(t.Context(), url, nil) // never reads, so never answers the close
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = conn.CloseNow() })
-	testutil.Eventually(t, 2*time.Second, func() bool { return b.Clients() == 1 })
+	b, url := newTestBroker(t, Config{ClientBuffer: 4})
+	rawClient(t, b, url) // never reads, so never answers the close
 
 	ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
 	defer cancel()
@@ -412,9 +727,36 @@ func TestCloseReturnsByTheDeadline(t *testing.T) {
 	}
 }
 
+// A client that leaves is forgotten with its subscriptions.
+func TestAClientThatLeavesIsForgotten(t *testing.T) {
+	b, url := newTestBroker(t, Config{ClientBuffer: 1})
+	conn := rawClient(t, b, url)
+	rawSubscribe(t, b, conn, "l", StreamLogs)
+	_ = conn.CloseNow()
+	testutil.Eventually(t, 5*time.Second, func() bool { return b.Clients() == 0 && b.Subscriptions(StreamLogs) == 0 })
+}
+
+// A client that missed messages says so in the log when it is removed.
+func TestRemovingAClientThatMissedMessagesLogsIt(t *testing.T) {
+	var logs testutil.SyncBuffer
+	b := New(Config{ClientBuffer: 1, Logger: slog.New(slog.NewTextHandler(&logs, nil))})
+	c := newClient(nil, 1)
+	b.add(c)
+	if err := b.handle(c, []byte(`{"type":"subscribe","sub":"l","stream":"logs"}`)); err != nil {
+		t.Fatal(err)
+	}
+	b.Publish(StreamLogs, 1)
+	b.Publish(StreamLogs, 2) // dropped
+	b.remove(c)
+	if b.Clients() != 0 || b.Subscriptions(StreamLogs) != 0 || !strings.Contains(logs.String(), "dropped=1") {
+		t.Fatalf("clients %d, subscriptions %d, logs: %s", b.Clients(), b.Subscriptions(StreamLogs), logs.String())
+	}
+}
+
 func TestNewAppliesDefaults(t *testing.T) {
 	b := New(Config{})
-	if b.cfg.ClientBuffer != 1 || b.log == nil {
+	if b.cfg.ClientBuffer != 1 || b.cfg.PingInterval != DefaultPingInterval || b.cfg.MaxSubscriptions != DefaultMaxSubscriptions ||
+		b.cfg.WriteTimeout != DefaultWriteTimeout || b.log == nil {
 		t.Fatalf("defaults not applied: %+v", b.cfg)
 	}
 }

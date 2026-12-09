@@ -26,7 +26,16 @@ export type TelemetryFrame = {
   status: string;
 };
 
-/** A server message: {"type":"event","stream":"logs","seq":1,"data":{...}}. */
+/**
+ * The subscriptions version 0 asks for on connecting: every drone's logs and
+ * telemetry. The server sends only what a client subscribes to.
+ */
+export const V0_SUBSCRIPTIONS = [
+  { type: "subscribe", sub: "logs", stream: "logs" },
+  { type: "subscribe", sub: "telemetry", stream: "telemetry" },
+] as const;
+
+/** A server message: {"type":"event","sub":"logs","stream":"logs","seq":1,"data":{...}}. */
 export type LiveEvent =
   | { type: "event"; stream: "logs"; seq: number; data: LogLine }
   | { type: "event"; stream: "telemetry"; seq: number; data: TelemetryFrame };

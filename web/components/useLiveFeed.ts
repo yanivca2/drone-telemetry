@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 
 import type { SocketState } from "@/lib/connection";
-import { type LogLine, type TelemetryFrame, parseLiveEvent } from "@/lib/live";
+import { type LogLine, type TelemetryFrame, V0_SUBSCRIPTIONS, parseLiveEvent } from "@/lib/live";
 
 /** A received log line with an ID unique within this page, for React keys. */
 export type ReceivedLine = LogLine & { id: number };
@@ -36,9 +36,13 @@ export function useLiveFeed(url: string): LiveFeed {
     let nextId = 0;
 
     const connect = () => {
-      socket = new WebSocket(url);
-      socket.addEventListener("open", () => setConnection("live"));
-      socket.addEventListener("message", (e: MessageEvent) => {
+      const ws = new WebSocket(url);
+      socket = ws;
+      ws.addEventListener("open", () => {
+        for (const sub of V0_SUBSCRIPTIONS) ws.send(JSON.stringify(sub));
+        setConnection("live");
+      });
+      ws.addEventListener("message", (e: MessageEvent) => {
         const event = parseLiveEvent(e.data);
         if (event?.stream === "logs") {
           // A retried batch can deliver the same line again, so key on a local ID.
@@ -48,7 +52,7 @@ export function useLiveFeed(url: string): LiveFeed {
           setLatest(event.data);
         }
       });
-      socket.addEventListener("close", () => {
+      ws.addEventListener("close", () => {
         if (stopped) return;
         setConnection("reconnecting");
         retry = setTimeout(connect, RECONNECT_DELAY_MS);
