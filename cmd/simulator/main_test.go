@@ -37,7 +37,8 @@ func TestLoadConfig(t *testing.T) {
 	if cfg.ServerURL != "http://server:8080" || cfg.TelemetryInterval != time.Second || cfg.IngestTimeout != 10*time.Second ||
 		cfg.SocketDir != "/tmp/kernel" || cfg.RestartDelay != time.Second ||
 		cfg.StopTimeout != 5*time.Second || cfg.ReconnectMin != 100*time.Millisecond || cfg.ReconnectMax != 5*time.Second ||
-		cfg.LogLevel != "info" || cfg.SimSeed != 42 || cfg.DroneCount != 1000 || cfg.DroneIDOffset != 0 {
+		cfg.LogLevel != "info" || cfg.SimSeed != 42 || cfg.DroneCount != 1000 || cfg.DroneIDOffset != 0 ||
+		cfg.CKernelDrones != nil || cfg.KernelLogRate != 5 {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if cfg, err := loadConfig(config.FromMap(map[string]string{"SIM_SEED": "7"})); err != nil || cfg.SimSeed != 7 {
@@ -47,7 +48,11 @@ func TestLoadConfig(t *testing.T) {
 		cfg.DroneCount != 5 || cfg.DroneIDOffset != 100 {
 		t.Fatalf("DRONE_COUNT=5, DRONE_ID_OFFSET=100: %+v, %v", cfg, err)
 	}
-	for name, value := range map[string]string{"DRONE_COUNT": "0", "DRONE_ID_OFFSET": "-1"} {
+	if cfg, err := loadConfig(config.FromMap(map[string]string{"C_KERNEL_DRONES": "5", "KERNEL_LOG_RATE": "20/s"})); err != nil ||
+		cfg.CKernelDrones == nil || *cfg.CKernelDrones != 5 || cfg.KernelLogRate != 20 {
+		t.Fatalf("C_KERNEL_DRONES=5, KERNEL_LOG_RATE=20/s: %+v, %v", cfg, err)
+	}
+	for name, value := range map[string]string{"DRONE_COUNT": "0", "DRONE_ID_OFFSET": "-1", "C_KERNEL_DRONES": "some", "KERNEL_LOG_RATE": "5/min"} {
 		if _, err := loadConfig(config.FromMap(map[string]string{name: value})); err == nil || !strings.Contains(err.Error(), name) {
 			t.Fatalf("%s=%s: %v", name, value, err)
 		}
@@ -69,8 +74,8 @@ func TestLoadConfig(t *testing.T) {
 func TestGeneratorCommandDefaultsToTodaysMockgenCommand(t *testing.T) {
 	const sock = "/tmp/kernel/drn-0001.sock"
 	for env, want := range map[string][]string{
-		"":                            {"mockgen", sock},
-		"MOCKGEN_PATH=/opt/my gen/mg": {"/opt/my gen/mg", sock}, // a path with a space stays one argument
+		"":                            {"mockgen", "--rate", "5", sock},
+		"MOCKGEN_PATH=/opt/my gen/mg": {"/opt/my gen/mg", "--rate", "5", sock}, // a path with a space stays one argument
 	} {
 		vars := map[string]string{}
 		if k, v, ok := strings.Cut(env, "="); ok {
@@ -80,7 +85,7 @@ func TestGeneratorCommandDefaultsToTodaysMockgenCommand(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := cfg.GeneratorCmd.For(sock); !slices.Equal(got, want) {
+		if got := cfg.GeneratorCmd.For(sock, cfg.KernelLogRate); !slices.Equal(got, want) {
 			t.Errorf("%q: command %q, want %q", env, got, want)
 		}
 	}
@@ -95,7 +100,7 @@ func TestGeneratorCommandFromKernelGenCmd(t *testing.T) {
 	}
 	for _, sock := range []string{"/tmp/kernel/drn-0001.sock", "/tmp/kernel/drn-0042.sock"} {
 		want := []string{"/usr/bin/othergen", "--socket", sock, "--quiet"}
-		if got := cfg.GeneratorCmd.For(sock); !slices.Equal(got, want) {
+		if got := cfg.GeneratorCmd.For(sock, 5); !slices.Equal(got, want) {
 			t.Errorf("command %q, want %q", got, want)
 		}
 	}
@@ -216,5 +221,27 @@ func TestReadyFileThatCannotBeWrittenIsLogged(t *testing.T) {
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunWithoutCDronesNeedsNoGenerator(t *testing.T) {
+	var buf testutil.SyncBuffer
+	cfg, err := loadConfig(config.FromMap(map[string]string{
+		"SERVER_URL": "http://127.0.0.1:1", "DRONE_COUNT": "2", "C_KERNEL_DRONES": "0",
+		"MOCKGEN_PATH": filepath.Join(t.TempDir(), "missing"),
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&buf, nil)), cfg) }()
+	testutil.Eventually(t, 5*time.Second, func() bool { return strings.Contains(buf.String(), `"msg":"ready"`) })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), `"c_kernel_drones":0`) {
+		t.Fatalf("ready log lacks the C drone count:\n%s", buf.String())
 	}
 }

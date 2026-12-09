@@ -30,6 +30,7 @@ import (
 type Config struct {
 	DroneID string
 	// SocketPath is the kernel's Unix socket, which the agent connects to.
+	// It is required unless KernelSource is set.
 	SocketPath string
 	// ServerURL is the central server's base URL, for example http://server:8080.
 	ServerURL string
@@ -49,6 +50,10 @@ type Config struct {
 	Sensors Sensors
 
 	// Optional.
+	// KernelSource, if set, opens the stream of kernel records in place of
+	// dialing SocketPath; the agent reads it like the socket, and opens it
+	// again, with the same backoff, when it ends.
+	KernelSource    func(ctx context.Context) (io.ReadCloser, error)
 	OnKernelConnect func()       // called each time a kernel connection delivers its first record
 	HTTPClient      *http.Client // default: a new client
 	Clock           clock.Clock  // default: clock.Real()
@@ -116,8 +121,8 @@ func New(cfg Config) (*Agent, error) {
 	switch {
 	case cfg.DroneID == "":
 		return nil, errors.New("agent: DroneID is required")
-	case cfg.SocketPath == "":
-		return nil, errors.New("agent: SocketPath is required")
+	case cfg.SocketPath == "" && cfg.KernelSource == nil:
+		return nil, errors.New("agent: SocketPath or KernelSource is required")
 	case len(cfg.SocketPath) >= maxSocketPath:
 		return nil, fmt.Errorf("agent: SocketPath is %d bytes; Unix sockets allow fewer than %d", len(cfg.SocketPath), maxSocketPath)
 	case cfg.ServerURL == "":
@@ -144,6 +149,9 @@ func New(cfg Config) (*Agent, error) {
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = clock.Real()
+	}
+	if cfg.KernelSource == nil {
+		cfg.KernelSource = dialUnix(cfg.SocketPath)
 	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
@@ -202,13 +210,12 @@ func (a *Agent) Run(ctx context.Context) error {
 // Once records flow after a reported outage, an INFO event says how long the
 // kernel was gone.
 func (a *Agent) kernelLoop(ctx context.Context) {
-	var dialer net.Dialer
 	backoff := a.cfg.ReconnectMin
 	since := a.cfg.Clock.Now() // start of the current time without kernel records
 	lost := false              // a connection that delivered records has ended
 	warned := false            // the current outage has been reported
 	for ctx.Err() == nil {
-		conn, err := dialer.DialContext(ctx, "unix", a.cfg.SocketPath)
+		conn, err := a.cfg.KernelSource(ctx)
 		if err != nil {
 			a.log.Debug("kernel socket not reachable; retrying", "err", err, "backoff", backoff)
 		} else {
@@ -253,9 +260,17 @@ func (a *Agent) kernelLoop(ctx context.Context) {
 	}
 }
 
+// dialUnix returns a KernelSource that connects to the Unix socket at path.
+func dialUnix(path string) func(ctx context.Context) (io.ReadCloser, error) {
+	var dialer net.Dialer
+	return func(ctx context.Context) (io.ReadCloser, error) {
+		return dialer.DialContext(ctx, "unix", path)
+	}
+}
+
 // readRecords ships every record from conn until it ends, and says why it
 // ended. first is called before the first record is shipped.
-func (a *Agent) readRecords(ctx context.Context, conn net.Conn, first func()) string {
+func (a *Agent) readRecords(ctx context.Context, conn io.ReadCloser, first func()) string {
 	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stop()
 	d := NewDecoder(conn, &a.unknownLevels)

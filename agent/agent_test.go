@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -703,5 +705,41 @@ func TestAgentShipsUnknownLevelsAndCountsThemAcrossConnections(t *testing.T) {
 		if l.Level != contract.LevelUnknown || l.Message != "odd" {
 			t.Fatalf("shipped %+v, want an UNKNOWN log", l)
 		}
+	}
+}
+
+func TestAgentReadsAKernelSourceInPlaceOfTheSocket(t *testing.T) {
+	server := newIngestServer(t)
+	var opens atomic.Int32
+	source := func(context.Context) (io.ReadCloser, error) {
+		if opens.Add(1) == 1 {
+			return nil, errors.New("not yet") // retried with backoff, like an unreachable socket
+		}
+		recs := append(encodeRecord(time.Unix(1, 0), 1, 0, 7, "first"), encodeRecord(time.Unix(2, 0), 3, 5, 7, "second")...)
+		return io.NopCloser(bytes.NewReader(recs)), nil
+	}
+	a, err := New(Config{DroneID: "d", KernelSource: source, ServerURL: server.url, TelemetryInterval: time.Hour,
+		RequestTimeout: time.Second, Logger: slog.New(slog.DiscardHandler), Sensors: idleSensors,
+		ReconnectMin: time.Millisecond, ReconnectMax: 10 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	testutil.Eventually(t, 2*time.Second, func() bool {
+		for _, b := range server.received() {
+			if len(b.Logs) == 1 && b.Logs[0].Message == "second" {
+				return true
+			}
+		}
+		return false
+	})
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if opens.Load() < 2 {
+		t.Fatalf("source opened %d times", opens.Load())
 	}
 }

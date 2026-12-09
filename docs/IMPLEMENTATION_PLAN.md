@@ -226,7 +226,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `DRONE_COUNT` and `DRONE_ID_OFFSET` start that many drones, each its own goroutine group. Starts are staggered over the first interval so the fleet doesn't send in lockstep. All drones share one `http.Client` whose transport allows two idle connections per drone. Keep `DRONE_COUNT=10` in `deploy/.env` until E5.8.
 
   *Done when:* a test starts 100 drones in-process and sees 100 distinct `drone_id`s. *Commit:* `feat(simulator): run a fleet of N drones`
-- [ ] **E3.4 Go kernel source and C\_KERNEL\_DRONES**
+- [x] **E3.4 Go kernel source and C\_KERNEL\_DRONES**
 
   Using the generated layout from E2.4, a Go emitter writes byte-identical `kernel_log` records into an in-memory pipe that feeds the same decoder. `C_KERNEL_DRONES` sets how many drones run the real C generator. The default is `all`, so every drone's logs travel C generator → socket → Go agent, the path the team named. A number such as `5` in the untracked `deploy/.env.local` gives the remaining drones the Go emitter, for lighter runs on a laptop; tests that start many drones in-process use the emitter too. The simulator's Compose service gets `init: true` (so exited generators are cleaned up), a raised open-file limit (`ulimits: nofile`) and staggered generator start-up.
 

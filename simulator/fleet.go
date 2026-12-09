@@ -6,23 +6,49 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
 
 // FleetConfig configures a fleet of simulated drones.
 type FleetConfig struct {
-	// Drone is the template for every drone. Its Agent.DroneID, OnReady and
-	// Agent.HTTPClient are set per drone by RunFleet.
+	// Drone is the template for every drone. Its Agent.DroneID, OnReady,
+	// GoKernel and Agent.HTTPClient are set per drone by RunFleet.
 	Drone DroneConfig
 	// Count is DRONE_COUNT, the number of drones.
 	Count int
 	// IDOffset is DRONE_ID_OFFSET: the drones are numbered IDOffset+1 to
 	// IDOffset+Count, so several simulators can run side by side.
 	IDOffset int
+	// CKernelDrones is C_KERNEL_DRONES: how many drones, the first ones, run
+	// the C generator; the rest run the Go emitter. Nil (the default, "all"),
+	// or any number above Count, means every drone.
+	CKernelDrones *int
 
 	// OnReady, if set, is called once, when every drone's kernel logs flow.
 	OnReady func()
+}
+
+// ParseCKernelDrones parses C_KERNEL_DRONES: "all" (nil) or a number of
+// drones, 0 or more.
+func ParseCKernelDrones(s string) (*int, error) {
+	if s == "all" {
+		return nil, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 0 {
+		return nil, fmt.Errorf(`%q is neither "all" nor a number of drones`, s)
+	}
+	return &n, nil
+}
+
+// CDrones returns how many of the fleet's drones run the C generator.
+func (cfg FleetConfig) CDrones() int {
+	if cfg.CKernelDrones == nil || *cfg.CKernelDrones > cfg.Count {
+		return cfg.Count
+	}
+	return *cfg.CKernelDrones
 }
 
 // DroneID returns the ID of drone number n, such as drn-0042.
@@ -40,7 +66,11 @@ func RunFleet(ctx context.Context, cfg FleetConfig, logger *slog.Logger) error {
 	if cfg.IDOffset < 0 {
 		return fmt.Errorf("simulator: drone ID offset %d must not be negative", cfg.IDOffset)
 	}
+	if cfg.CKernelDrones != nil && *cfg.CKernelDrones < 0 {
+		return fmt.Errorf("simulator: C kernel drones %d must not be negative", *cfg.CKernelDrones)
+	}
 	client := newFleetClient(cfg.Count)
+	cDrones := cfg.CDrones()
 	ready := newReadyCounter(cfg.Count, cfg.OnReady)
 	stagger := cfg.Drone.Agent.TelemetryInterval / time.Duration(cfg.Count)
 
@@ -53,6 +83,7 @@ func RunFleet(ctx context.Context, cfg FleetConfig, logger *slog.Logger) error {
 		drone.Agent.DroneID = DroneID(cfg.IDOffset + i + 1)
 		drone.Agent.HTTPClient = client
 		drone.OnReady = ready.done
+		drone.GoKernel = i >= cDrones
 		wg.Go(func() {
 			select {
 			case <-ctx.Done():

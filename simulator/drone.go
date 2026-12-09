@@ -1,7 +1,8 @@
 // Package simulator runs virtual drones. Each drone runs the edge agent, with
-// the drone model (package model) as its sensors and, as its kernel, the C
-// mock generator (kernel/mockgen) as a child process that serves a Unix
-// socket the agent connects to.
+// the drone model (package model) as its sensors. Its kernel is either the C
+// mock generator (kernel/mockgen), a child process that serves a Unix socket
+// the agent connects to, or the Go emitter (package kernelgen), which writes
+// byte-identical records into an in-memory pipe the agent reads.
 //
 // Scenarios and chaos come later.
 package simulator
@@ -10,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -22,6 +24,8 @@ import (
 	"time"
 
 	"drone-telemetry/agent"
+	"drone-telemetry/internal/clock"
+	"drone-telemetry/simulator/kernelgen"
 	"drone-telemetry/simulator/model"
 )
 
@@ -30,8 +34,17 @@ type DroneConfig struct {
 	// Agent configures the drone's agent. Its SocketPath is set from
 	// SocketDir, and its Sensors are the drone's model.
 	Agent agent.Config
-	// Seed is SIM_SEED, which with the drone ID seeds the drone's model.
+	// Seed is SIM_SEED, which with the drone ID seeds the drone's model and,
+	// for a Go kernel, its records.
 	Seed uint64
+	// GoKernel runs the Go emitter as the drone's kernel instead of the C
+	// generator; SocketDir, GeneratorCmd, RestartDelay and StopTimeout then
+	// do not apply.
+	GoKernel bool
+	// KernelRate is KERNEL_LOG_RATE, the drone's average kernel events per
+	// second: the Go emitter's rate, and {rate} in GeneratorCmd. Zero means
+	// the generators' default, 5.
+	KernelRate float64
 	// SocketDir holds the drones' kernel sockets, named <drone_id>.sock.
 	SocketDir string
 	// GeneratorCmd starts the drone's kernel generator, with {socket}
@@ -56,13 +69,21 @@ type DroneConfig struct {
 // creates the kernel socket, and the agent, which connects to it. The
 // generator is restarted whenever it exits; the agent reconnects by itself.
 func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
-	if err := cfg.GeneratorCmd.Check(); err != nil {
-		return fmt.Errorf("simulator: %w", err)
+	if cfg.KernelRate == 0 {
+		cfg.KernelRate = kernelgen.DefaultRate
 	}
-	if err := os.MkdirAll(cfg.SocketDir, 0o750); err != nil {
-		return fmt.Errorf("simulator: socket directory: %w", err)
+	if cfg.GoKernel {
+		src := kernelgen.NewSource(kernelSeed(cfg.Seed, cfg.Agent.DroneID), cfg.KernelRate, clock.Real())
+		cfg.Agent.SocketPath, cfg.Agent.KernelSource = "", src.Open
+	} else {
+		if err := cfg.GeneratorCmd.Check(); err != nil {
+			return fmt.Errorf("simulator: %w", err)
+		}
+		if err := os.MkdirAll(cfg.SocketDir, 0o750); err != nil {
+			return fmt.Errorf("simulator: socket directory: %w", err)
+		}
+		cfg.Agent.SocketPath = filepath.Join(cfg.SocketDir, cfg.Agent.DroneID+".sock")
 	}
-	cfg.Agent.SocketPath = filepath.Join(cfg.SocketDir, cfg.Agent.DroneID+".sock")
 	cfg.Agent.Logger = logger
 	cfg.Agent.Sensors = newModelSensors(model.New(cfg.Agent.DroneID, cfg.Seed))
 	if cfg.OnReady != nil {
@@ -88,16 +109,25 @@ func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 		runErr = a.Run(ctx)
 		cancel() // if the agent stops, stop the generator too
 	})
-	superviseGenerator(ctx, cfg, logger.With("drone_id", cfg.Agent.DroneID))
+	if !cfg.GoKernel {
+		superviseGenerator(ctx, cfg, logger.With("drone_id", cfg.Agent.DroneID))
+	}
 	wg.Wait()
 	return runErr
+}
+
+// kernelSeed seeds a drone's Go kernel from SIM_SEED and the drone ID.
+func kernelSeed(seed uint64, droneID string) uint64 {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(droneID)) // hash writes never fail
+	return seed ^ h.Sum64()
 }
 
 // superviseGenerator runs the generator and restarts it after RestartDelay
 // whenever it exits, until ctx is done.
 func superviseGenerator(ctx context.Context, cfg DroneConfig, logger *slog.Logger) {
 	for ctx.Err() == nil {
-		args := cfg.GeneratorCmd.For(cfg.Agent.SocketPath)
+		args := cfg.GeneratorCmd.For(cfg.Agent.SocketPath, cfg.KernelRate)
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...) //nolint:gosec // G204: the command comes from our own configuration.
 		cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 		// Its own process group, so a Ctrl-C in the terminal reaches only the

@@ -53,15 +53,24 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/simulator.Dockerfile
-    # Reaps exited mock generators (each drone's kernel is a child process).
+    # Reaps exited mock generators (each C drone's kernel is a child process).
     init: true
+    # Each C drone holds a socket, a generator's pipes and HTTP connections;
+    # 1,000 of them need more than the usual 1,024 descriptors. The fleet
+    # staggers drone (and generator) starts over the first telemetry interval.
+    ulimits:
+      nofile:
+        soft: 65536
+        hard: 65536
     environment:
       SERVER_URL: http://server:8080
       TELEMETRY_INTERVAL: ${TELEMETRY_INTERVAL:-1s}
       SIM_SEED: ${SIM_SEED:-42}
       DRONE_COUNT: ${DRONE_COUNT:-10}
       DRONE_ID_OFFSET: ${DRONE_ID_OFFSET:-0}
-      KERNEL_GEN_CMD: ${KERNEL_GEN_CMD:-mockgen {socket}}
+      C_KERNEL_DRONES: ${C_KERNEL_DRONES:-all}
+      KERNEL_GEN_CMD: ${KERNEL_GEN_CMD:-mockgen --rate {rate} {socket}}
+      KERNEL_LOG_RATE: ${KERNEL_LOG_RATE:-5/s}
       KERNEL_RECONNECT_MIN: ${KERNEL_RECONNECT_MIN:-100ms}
       KERNEL_RECONNECT_MAX: ${KERNEL_RECONNECT_MAX:-5s}
       LOG_LEVEL: ${LOG_LEVEL:-info}

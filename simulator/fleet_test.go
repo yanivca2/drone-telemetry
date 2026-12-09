@@ -47,7 +47,9 @@ func runFleet(t *testing.T, cfg FleetConfig) (stop func() error) {
 
 func TestFleetOf100DronesSendsFromDistinctIDs(t *testing.T) {
 	collector := newLogCollector(t)
+	// Many drones in-process run the Go emitter.
 	cfg := fleetConfig(t, collector.url, 100, 0, 200*time.Millisecond)
+	cfg.CKernelDrones = new(0)
 	var readies atomic.Int32
 	cfg.OnReady = func() { readies.Add(1) }
 	stop := runFleet(t, cfg)
@@ -112,7 +114,7 @@ func TestFleetStaggersDroneStartsOverTheFirstInterval(t *testing.T) {
 
 func TestFleetStopsWhenADroneFails(t *testing.T) {
 	cfg := fleetConfig(t, "http://127.0.0.1:1", 3, 0, time.Hour)
-	cfg.Drone.GeneratorCmd = GeneratorCommand{"mockgen"} // no {socket}: every drone fails
+	cfg.Drone.GeneratorCmd = GeneratorCommand{"mockgen"} // no {socket}: every C drone fails
 	done := make(chan error, 1)
 	go func() { done <- RunFleet(t.Context(), cfg, slog.New(slog.DiscardHandler)) }()
 	select {
@@ -127,7 +129,7 @@ func TestFleetStopsWhenADroneFails(t *testing.T) {
 }
 
 func TestFleetConfigErrors(t *testing.T) {
-	for _, cfg := range []FleetConfig{{Count: 0}, {Count: 1, IDOffset: -1}} {
+	for _, cfg := range []FleetConfig{{Count: 0}, {Count: 1, IDOffset: -1}, {Count: 1, CKernelDrones: new(-1)}} {
 		if err := RunFleet(t.Context(), cfg, slog.New(slog.DiscardHandler)); err == nil {
 			t.Errorf("%+v: want an error", cfg)
 		}
@@ -160,4 +162,61 @@ func TestReadyCounterFiresOnceAllAreReady(t *testing.T) {
 		}
 	}
 	newReadyCounter(1, nil).done() // no callback: nothing to call
+}
+
+func TestFleetRunsTheFirstCKernelDronesOnTheCGenerator(t *testing.T) {
+	collector := newLogCollector(t)
+	cfg := fleetConfig(t, collector.url, 4, 0, 50*time.Millisecond)
+	cfg.CKernelDrones = new(2)
+	var generators atomic.Int32
+	cfg.Drone.OnGeneratorStart = func(int) { generators.Add(1) }
+	var ready atomic.Bool
+	cfg.OnReady = func() { ready.Store(true) }
+	stop := runFleet(t, cfg)
+	// Ready means every drone's kernel logs flow, C and Go alike.
+	testutil.Eventually(t, 10*time.Second, ready.Load)
+	if err := stop(); err != nil {
+		t.Fatal(err)
+	}
+	if n := generators.Load(); n != 2 {
+		t.Fatalf("%d C generators started, want 2", n)
+	}
+	kernelLogs := map[string]bool{}
+	for _, id := range collector.logDrones() {
+		kernelLogs[id] = true
+	}
+	for _, id := range []string{"drn-0001", "drn-0002", "drn-0003", "drn-0004"} {
+		if !kernelLogs[id] {
+			t.Errorf("no kernel logs from %s", id)
+		}
+	}
+}
+
+func TestParseCKernelDrones(t *testing.T) {
+	if got, err := ParseCKernelDrones("all"); err != nil || got != nil {
+		t.Errorf(`ParseCKernelDrones("all") = %v, %v; want nil`, got, err)
+	}
+	for in, want := range map[string]int{"0": 0, "5": 5, "1000": 1000} {
+		if got, err := ParseCKernelDrones(in); err != nil || got == nil || *got != want {
+			t.Errorf("ParseCKernelDrones(%q) = %v, %v; want %d", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"", "ALL", "-1", "1.5", "five", " 5"} {
+		if _, err := ParseCKernelDrones(in); err == nil {
+			t.Errorf("ParseCKernelDrones(%q) succeeded", in)
+		}
+	}
+}
+
+func TestCDrones(t *testing.T) {
+	for _, c := range []struct {
+		setting     *int
+		count, want int
+	}{
+		{nil, 10, 10}, {new(0), 10, 0}, {new(5), 10, 5}, {new(10), 10, 10}, {new(50), 10, 10},
+	} {
+		if got := (FleetConfig{Count: c.count, CKernelDrones: c.setting}).CDrones(); got != c.want {
+			t.Errorf("CKernelDrones %v of %d drones: %d on C, want %d", c.setting, c.count, got, c.want)
+		}
+	}
 }

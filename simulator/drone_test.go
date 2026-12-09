@@ -11,8 +11,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -30,7 +32,15 @@ type logCollector struct {
 	frames []contract.TelemetryFrame
 	// firstFrame is when each drone's first telemetry frame was taken.
 	firstFrame map[string]time.Time
+	kernelFrom []string // the drone of each kernel log
 	url        string
+}
+
+// logDrones returns the drone of each kernel log received.
+func (c *logCollector) logDrones() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.kernelFrom)
 }
 
 func newLogCollector(t *testing.T) *logCollector {
@@ -44,6 +54,11 @@ func newLogCollector(t *testing.T) *logCollector {
 		}
 		c.mu.Lock()
 		c.logs = append(c.logs, b.Logs...)
+		for _, l := range b.Logs {
+			if l.Source == contract.SourceKernel {
+				c.kernelFrom = append(c.kernelFrom, b.DroneID)
+			}
+		}
 		c.frames = append(c.frames, b.Telemetry...)
 		if _, seen := c.firstFrame[b.DroneID]; !seen && len(b.Telemetry) > 0 {
 			c.firstFrame[b.DroneID] = b.Telemetry[0].Timestamp.Time
@@ -376,5 +391,33 @@ func TestGeneratorGetsEveryArgumentWithItsSocket(t *testing.T) {
 	want := script + "\n--rate\n5\n--out=" + filepath.Join(dir, "drn-0001.sock") + "\nlast\n"
 	if string(got) != want {
 		t.Fatalf("generator argv:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestGoKernelDroneShipsRecordsWithoutAGenerator(t *testing.T) {
+	collector := newLogCollector(t)
+	cfg := droneConfig(collector.url, "no-such-generator", "/nonexistent/dir")
+	cfg.GoKernel = true
+	var ready atomic.Bool
+	cfg.OnReady = func() { ready.Store(true) }
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- RunDrone(ctx, cfg, slog.New(slog.DiscardHandler)) }()
+	testutil.Eventually(t, 5*time.Second, func() bool { return ready.Load() && len(collector.logDrones()) >= 2 })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestKernelSeedsDifferPerDroneAndSeed(t *testing.T) {
+	seeds := map[uint64]bool{}
+	for _, s := range []uint64{42, 43} {
+		for _, id := range []string{"drn-0001", "drn-0002"} {
+			seeds[kernelSeed(s, id)] = true
+		}
+	}
+	if len(seeds) != 4 {
+		t.Fatalf("got %d distinct kernel seeds for 2 drones x 2 seeds", len(seeds))
 	}
 }

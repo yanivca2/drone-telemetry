@@ -20,17 +20,22 @@ import (
 
 // Config holds the simulator's settings.
 type Config struct {
-	ServerURL         string        // SERVER_URL: central server address
-	SimSeed           uint64        // SIM_SEED: seed for all randomness
-	DroneCount        int           // DRONE_COUNT: virtual drones to run
-	DroneIDOffset     int           // DRONE_ID_OFFSET: drones are numbered from DRONE_ID_OFFSET+1
+	ServerURL     string // SERVER_URL: central server address
+	SimSeed       uint64 // SIM_SEED: seed for all randomness
+	DroneCount    int    // DRONE_COUNT: virtual drones to run
+	DroneIDOffset int    // DRONE_ID_OFFSET: drones are numbered from DRONE_ID_OFFSET+1
+	// CKernelDrones is C_KERNEL_DRONES: "all" (nil) or how many drones run
+	// the C generator; the rest run the Go emitter.
+	CKernelDrones     *int
+	KernelLogRate     float64       // KERNEL_LOG_RATE: average kernel events per second per drone
 	TelemetryInterval time.Duration // TELEMETRY_INTERVAL: default reporting interval
 	IngestTimeout     time.Duration // INGEST_TIMEOUT: timeout of one POST to the server
 	SocketDir         string        // KERNEL_SOCKET_DIR: directory for the drones' kernel sockets
 	// GeneratorCmd is KERNEL_GEN_CMD: the command that starts each drone's
-	// kernel generator, with {socket} for the drone's socket path, run
-	// without a shell. Default: "$MOCKGEN_PATH {socket}" (MOCKGEN_PATH:
-	// our C mock generator, default mockgen).
+	// kernel generator, with {socket} for the drone's socket path and,
+	// optionally, {rate} for KERNEL_LOG_RATE, run without a shell. Default:
+	// "$MOCKGEN_PATH --rate {rate} {socket}" (MOCKGEN_PATH: our C mock
+	// generator, default mockgen).
 	GeneratorCmd    simulator.GeneratorCommand
 	GeneratorSource string        // the setting GeneratorCmd came from, for error messages
 	RestartDelay    time.Duration // GENERATOR_RESTART_DELAY: pause before restarting an exited generator
@@ -58,7 +63,9 @@ func loadConfig(env *config.Env) (Config, error) {
 		ReadyFile:         env.String("READY_FILE", ""),
 	}
 	// Built from MOCKGEN_PATH as a list, so a path with spaces still works.
-	cfg.GeneratorCmd = simulator.GeneratorCommand{env.String("MOCKGEN_PATH", "mockgen"), simulator.SocketPlaceholder}
+	cfg.GeneratorCmd = simulator.GeneratorCommand{
+		env.String("MOCKGEN_PATH", "mockgen"), "--rate", simulator.RatePlaceholder, simulator.SocketPlaceholder,
+	}
 	cfg.GeneratorSource = "MOCKGEN_PATH"
 	var cmdErr error
 	if template := env.String("KERNEL_GEN_CMD", ""); template != "" { // unset or empty: the default
@@ -67,7 +74,15 @@ func loadConfig(env *config.Env) (Config, error) {
 			cmdErr = fmt.Errorf("KERNEL_GEN_CMD: %w", cmdErr)
 		}
 	}
-	err := errors.Join(env.Err(), cmdErr)
+	var cErr error
+	if cfg.CKernelDrones, cErr = simulator.ParseCKernelDrones(env.String("C_KERNEL_DRONES", "all")); cErr != nil {
+		cErr = fmt.Errorf("C_KERNEL_DRONES: %w", cErr)
+	}
+	var rateErr error
+	if cfg.KernelLogRate, rateErr = simulator.ParseKernelLogRate(env.String("KERNEL_LOG_RATE", "5/s")); rateErr != nil {
+		rateErr = fmt.Errorf("KERNEL_LOG_RATE: %w", rateErr)
+	}
+	err := errors.Join(env.Err(), cmdErr, cErr, rateErr)
 	if cfg.ReconnectMin > cfg.ReconnectMax {
 		err = errors.Join(err, fmt.Errorf("KERNEL_RECONNECT_MIN (%s) is above KERNEL_RECONNECT_MAX (%s)", cfg.ReconnectMin, cfg.ReconnectMax))
 	}
@@ -101,13 +116,18 @@ func runUntilSignal(logger *slog.Logger, cfg Config) error {
 
 // run simulates the fleet until ctx is canceled.
 func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
-	// Fail at startup if the generator is missing, rather than retrying forever.
-	generator, err := exec.LookPath(cfg.GeneratorCmd[0])
-	if err != nil {
-		return fmt.Errorf("%s: generator %q: %w", cfg.GeneratorSource, cfg.GeneratorCmd[0], err)
+	fleet := simulator.FleetConfig{Count: cfg.DroneCount, IDOffset: cfg.DroneIDOffset, CKernelDrones: cfg.CKernelDrones}
+	cDrones := fleet.CDrones()
+	command, generator := cfg.GeneratorCmd, "none (every drone runs the Go emitter)"
+	if cDrones > 0 {
+		// Fail at startup if the generator is missing, rather than retrying forever.
+		path, err := exec.LookPath(cfg.GeneratorCmd[0])
+		if err != nil {
+			return fmt.Errorf("%s: generator %q: %w", cfg.GeneratorSource, cfg.GeneratorCmd[0], err)
+		}
+		command, generator = append(simulator.GeneratorCommand{path}, cfg.GeneratorCmd[1:]...), path
 	}
-	command := append(simulator.GeneratorCommand{generator}, cfg.GeneratorCmd[1:]...)
-	drone := simulator.DroneConfig{
+	fleet.Drone = simulator.DroneConfig{
 		Agent: agent.Config{
 			ServerURL:         cfg.ServerURL,
 			TelemetryInterval: cfg.TelemetryInterval,
@@ -116,29 +136,27 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			ReconnectMax:      cfg.ReconnectMax,
 		},
 		Seed:         cfg.SimSeed,
+		KernelRate:   cfg.KernelLogRate,
 		SocketDir:    cfg.SocketDir,
 		GeneratorCmd: command,
 		RestartDelay: cfg.RestartDelay,
 		StopTimeout:  cfg.StopTimeout,
 	}
-	fleet := simulator.FleetConfig{
-		Drone: drone, Count: cfg.DroneCount, IDOffset: cfg.DroneIDOffset,
-		OnReady: func() {
-			if cfg.ReadyFile != "" {
-				if werr := os.WriteFile(cfg.ReadyFile, nil, 0o600); werr != nil {
-					logger.Error("cannot write the ready file", "path", cfg.ReadyFile, "err", werr)
-				}
+	fleet.OnReady = func() {
+		if cfg.ReadyFile != "" {
+			if werr := os.WriteFile(cfg.ReadyFile, nil, 0o600); werr != nil {
+				logger.Error("cannot write the ready file", "path", cfg.ReadyFile, "err", werr)
 			}
-			logger.Info("ready", "drones", cfg.DroneCount,
-				"first", simulator.DroneID(cfg.DroneIDOffset+1), "last", simulator.DroneID(cfg.DroneIDOffset+cfg.DroneCount),
-				"server_url", cfg.ServerURL, "generator", generator)
-		},
+		}
+		logger.Info("ready", "drones", cfg.DroneCount, "c_kernel_drones", cDrones,
+			"first", simulator.DroneID(cfg.DroneIDOffset+1), "last", simulator.DroneID(cfg.DroneIDOffset+cfg.DroneCount),
+			"server_url", cfg.ServerURL, "generator", generator)
 	}
 	if cfg.ReadyFile != "" {
 		_ = os.Remove(cfg.ReadyFile) // not ready until this run says so
 		defer func() { _ = os.Remove(cfg.ReadyFile) }()
 	}
-	err = simulator.RunFleet(ctx, fleet, logger)
+	err := simulator.RunFleet(ctx, fleet, logger)
 	if ctx.Err() != nil {
 		logger.Info("shutting down", "reason", context.Cause(ctx).Error())
 	}
