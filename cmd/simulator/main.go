@@ -44,9 +44,13 @@ type Config struct {
 	StopTimeout     time.Duration // GENERATOR_STOP_TIMEOUT: time a generator gets to exit after SIGTERM
 	ReconnectMin    time.Duration // KERNEL_RECONNECT_MIN: first wait before reconnecting to a closed kernel socket
 	ReconnectMax    time.Duration // KERNEL_RECONNECT_MAX: the wait doubles up to this
-	ControlAddr     string        // CONTROL_ADDR: control API address
-	LogLevel        string        // LOG_LEVEL: debug, info, warn or error
-	ReadyFile       string        // READY_FILE: if set, created once the simulator is ready (for health checks)
+	// RingHigh, RingLow and RingTelemetry are RING_HIGH, RING_LOW and
+	// RING_TELEMETRY: each drone's ring sizes. RingLowDebugPct is
+	// RING_LOW_DEBUG_PCT: the low ring refuses DEBUG logs above this percentage full.
+	RingHigh, RingLow, RingTelemetry, RingLowDebugPct int
+	ControlAddr                                       string // CONTROL_ADDR: control API address
+	LogLevel                                          string // LOG_LEVEL: debug, info, warn or error
+	ReadyFile                                         string // READY_FILE: if set, created once the simulator is ready (for health checks)
 }
 
 func loadConfig(env *config.Env) (Config, error) {
@@ -62,6 +66,10 @@ func loadConfig(env *config.Env) (Config, error) {
 		StopTimeout:       env.Duration("GENERATOR_STOP_TIMEOUT", 5*time.Second),
 		ReconnectMin:      env.Duration("KERNEL_RECONNECT_MIN", 100*time.Millisecond),
 		ReconnectMax:      env.Duration("KERNEL_RECONNECT_MAX", 5*time.Second),
+		RingHigh:          env.Int("RING_HIGH", agent.DefaultRingHigh, 1),
+		RingLow:           env.Int("RING_LOW", agent.DefaultRingLow, 1),
+		RingTelemetry:     env.Int("RING_TELEMETRY", agent.DefaultRingTelemetry, 1),
+		RingLowDebugPct:   env.Int("RING_LOW_DEBUG_PCT", agent.DefaultRingLowDebugPct, 1),
 		ControlAddr:       env.String("CONTROL_ADDR", ":9090"),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 		ReadyFile:         env.String("READY_FILE", ""),
@@ -87,6 +95,9 @@ func loadConfig(env *config.Env) (Config, error) {
 		rateErr = fmt.Errorf("KERNEL_LOG_RATE: %w", rateErr)
 	}
 	err := errors.Join(env.Err(), cmdErr, cErr, rateErr)
+	if cfg.RingLowDebugPct > 100 {
+		err = errors.Join(err, fmt.Errorf("RING_LOW_DEBUG_PCT (%d) is above 100", cfg.RingLowDebugPct))
+	}
 	if cfg.ReconnectMin > cfg.ReconnectMax {
 		err = errors.Join(err, fmt.Errorf("KERNEL_RECONNECT_MIN (%s) is above KERNEL_RECONNECT_MAX (%s)", cfg.ReconnectMin, cfg.ReconnectMax))
 	}
@@ -138,6 +149,10 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			RequestTimeout:    cfg.IngestTimeout,
 			ReconnectMin:      cfg.ReconnectMin,
 			ReconnectMax:      cfg.ReconnectMax,
+			RingHigh:          cfg.RingHigh,
+			RingLow:           cfg.RingLow,
+			RingTelemetry:     cfg.RingTelemetry,
+			RingLowDebugPct:   cfg.RingLowDebugPct,
 		},
 		Seed:         cfg.SimSeed,
 		KernelRate:   cfg.KernelLogRate,

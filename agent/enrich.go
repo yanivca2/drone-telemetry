@@ -17,6 +17,7 @@ import (
 // An item is numbered and handed on under one lock, so within a stream the
 // order of seq is also the order in which items reach the buffers, even when
 // two goroutines (the kernel reader and the model ticker) write logs at once.
+// A log the buffers refuse does not use up a seq.
 type enricher struct {
 	mu       sync.Mutex
 	logSeq   int64
@@ -31,15 +32,17 @@ func (e *enricher) setLocation(loc contract.Location) {
 	e.location = loc
 }
 
-// log numbers l, adds the location and firmware version, and passes it to put.
-func (e *enricher) log(l contract.LogEntry, put func(contract.LogEntry)) {
+// log numbers l, adds the location and firmware version, and passes it to
+// put, which reports whether it stored the log.
+func (e *enricher) log(l contract.LogEntry, put func(contract.LogEntry) bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	l.Seq = e.logSeq
-	e.logSeq++
 	loc := e.location
 	l.Location, l.FirmwareVer = &loc, firmwareVer
-	put(l)
+	if put(l) {
+		e.logSeq++
+	}
 }
 
 // frame numbers f and passes it to put.

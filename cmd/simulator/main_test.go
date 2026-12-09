@@ -41,7 +41,8 @@ func TestLoadConfig(t *testing.T) {
 		cfg.SocketDir != "/tmp/kernel" || cfg.RestartDelay != time.Second ||
 		cfg.StopTimeout != 5*time.Second || cfg.ReconnectMin != 100*time.Millisecond || cfg.ReconnectMax != 5*time.Second ||
 		cfg.LogLevel != "info" || cfg.SimSeed != 42 || cfg.DroneCount != 1000 || cfg.DroneIDOffset != 0 ||
-		cfg.CKernelDrones != nil || cfg.KernelLogRate != 5 || cfg.ControlAddr != ":9090" {
+		cfg.CKernelDrones != nil || cfg.KernelLogRate != 5 || cfg.ControlAddr != ":9090" ||
+		cfg.RingHigh != 50000 || cfg.RingLow != 10000 || cfg.RingTelemetry != 600 || cfg.RingLowDebugPct != 80 {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if cfg, err := loadConfig(config.FromMap(map[string]string{"SIM_SEED": "7"})); err != nil || cfg.SimSeed != 7 {
@@ -55,7 +56,14 @@ func TestLoadConfig(t *testing.T) {
 		cfg.CKernelDrones == nil || *cfg.CKernelDrones != 5 || cfg.KernelLogRate != 20 {
 		t.Fatalf("C_KERNEL_DRONES=5, KERNEL_LOG_RATE=20/s: %+v, %v", cfg, err)
 	}
-	for name, value := range map[string]string{"DRONE_COUNT": "0", "DRONE_ID_OFFSET": "-1", "C_KERNEL_DRONES": "some", "KERNEL_LOG_RATE": "5/min"} {
+	if cfg, err := loadConfig(config.FromMap(map[string]string{"RING_HIGH": "5", "RING_LOW": "6", "RING_TELEMETRY": "7", "RING_LOW_DEBUG_PCT": "100"})); err != nil ||
+		cfg.RingHigh != 5 || cfg.RingLow != 6 || cfg.RingTelemetry != 7 || cfg.RingLowDebugPct != 100 {
+		t.Fatalf("ring settings: %+v, %v", cfg, err)
+	}
+	for name, value := range map[string]string{
+		"DRONE_COUNT": "0", "DRONE_ID_OFFSET": "-1", "C_KERNEL_DRONES": "some", "KERNEL_LOG_RATE": "5/min",
+		"RING_HIGH": "0", "RING_LOW": "0", "RING_TELEMETRY": "0", "RING_LOW_DEBUG_PCT": "101",
+	} {
 		if _, err := loadConfig(config.FromMap(map[string]string{name: value})); err == nil || !strings.Contains(err.Error(), name) {
 			t.Fatalf("%s=%s: %v", name, value, err)
 		}

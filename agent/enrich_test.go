@@ -11,6 +11,7 @@ import (
 
 // Any mix of logs, frames and moves numbers each stream from 0 without gaps,
 // in the order items are handed on, and every log carries the latest location.
+// A log the buffers refuse leaves no gap.
 func TestEnricherNumbersEachStreamSeparately(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
 		var (
@@ -19,14 +20,26 @@ func TestEnricherNumbersEachStreamSeparately(t *testing.T) {
 			frames []contract.TelemetryFrame
 			loc    contract.Location
 		)
-		putLog := func(l contract.LogEntry) { logs = append(logs, l) }
+		refused := 0
+		putLog := func(l contract.LogEntry) bool {
+			if rapid.Bool().Draw(t, "refuse") {
+				refused++
+				return false
+			}
+			logs = append(logs, l)
+			return true
+		}
 		putFrame := func(f contract.TelemetryFrame) { frames = append(frames, f) }
 		ops := rapid.SliceOf(rapid.IntRange(0, 2)).Draw(t, "ops")
 		for i, op := range ops {
 			switch op {
 			case 0:
 				source := rapid.SampledFrom([]string{contract.SourceKernel, contract.SourceAgent}).Draw(t, "source")
+				before := refused
 				e.log(contract.LogEntry{Source: source, Level: contract.LevelInfo, Message: "m"}, putLog)
+				if refused > before {
+					continue // a refused log uses no seq; checked below
+				}
 				l := logs[len(logs)-1]
 				if l.Source != source || l.Location == nil || *l.Location != loc || l.FirmwareVer != firmwareVer {
 					t.Fatalf("op %d: log %+v not enriched with source %s, location %+v", i, l, source, loc)
@@ -71,7 +84,7 @@ func TestEnricherHandsItemsOnInSeqOrderUnderConcurrency(t *testing.T) {
 	for _, source := range []string{contract.SourceKernel, contract.SourceAgent} {
 		wg.Go(func() {
 			for range perProducer {
-				e.log(contract.LogEntry{Source: source}, func(l contract.LogEntry) { logs = append(logs, l.Seq) })
+				e.log(contract.LogEntry{Source: source}, func(l contract.LogEntry) bool { logs = append(logs, l.Seq); return true })
 			}
 		})
 	}

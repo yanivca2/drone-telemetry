@@ -395,7 +395,8 @@ func TestAgentSendsTelemetryFromTheSensors(t *testing.T) {
 	h.clock.WaitForWaiters(t, 1, 2*time.Second) // the ticker exists, so the start-up read is done
 	h.sensors.set(flying, farther)
 
-	// Tick 1 changes the status: an agent log, then the frame.
+	// Tick 1 changes the status: an agent log and the frame, which goes first
+	// if both are waiting (telemetry before low-priority logs).
 	h.clock.Advance(time.Second)
 	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == 2 })
 	// A kernel log now carries the latest location.
@@ -409,6 +410,9 @@ func TestAgentSendsTelemetryFromTheSensors(t *testing.T) {
 	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == 4 })
 
 	got := h.server.received()
+	if len(got[0].Logs) == 0 { // the frame went first
+		got[0], got[1] = got[1], got[0]
+	}
 	change := got[0].Logs[0]
 	if change.Source != contract.SourceAgent || change.Level != contract.LevelInfo ||
 		change.Message != "status changed from IDLE to FLYING (battery 88%)" ||
@@ -448,7 +452,10 @@ func TestAgentLogsEveryStatusChangeInAReading(t *testing.T) {
 	h.sensors.set(charging)
 	h.clock.Advance(time.Second)
 	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == 3 })
+	// The changes go out in order; the frame may overtake them, as telemetry
+	// is sent before low-priority logs.
 	got := h.server.received()
+	logs := logsOf(got)
 	for i, want := range []struct {
 		msg string
 		at  time.Duration
@@ -456,12 +463,16 @@ func TestAgentLogsEveryStatusChangeInAReading(t *testing.T) {
 		{"status changed from FLYING to RETURNING (battery 30%)", 200 * time.Millisecond},
 		{"status changed from RETURNING to CHARGING (battery 30%)", 700 * time.Millisecond},
 	} {
-		if l := got[i].Logs; len(l) != 1 || l[0].Message != want.msg || !l[0].Timestamp.Equal(start.Add(want.at)) {
-			t.Fatalf("batch %d = %+v, want %q at +%v", i, got[i], want.msg, want.at)
+		if len(logs) != 2 || logs[i].Message != want.msg || !logs[i].Timestamp.Equal(start.Add(want.at)) {
+			t.Fatalf("logs = %+v, want %q at +%v as log %d", logs, want.msg, want.at, i)
 		}
 	}
-	if f := got[2].Telemetry; len(f) != 1 || f[0].Status != contract.StatusCharging {
-		t.Fatalf("frame batch = %+v", got[2])
+	var frames []contract.TelemetryFrame
+	for _, b := range got {
+		frames = append(frames, b.Telemetry...)
+	}
+	if len(frames) != 1 || frames[0].Status != contract.StatusCharging {
+		t.Fatalf("frames = %+v", frames)
 	}
 }
 
@@ -519,16 +530,81 @@ func TestAgentKeepsGoingWhenTheServerFails(t *testing.T) {
 	}
 }
 
-func TestAgentDropsItemsWhenTheOutboxIsFull(t *testing.T) {
-	a, err := New(Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second, RequestTimeout: time.Second, Sensors: idleSensors})
+// A refused DEBUG log is counted per level and does not use up a seq.
+func TestAgentCountsRefusedDebugWithoutUsingASeq(t *testing.T) {
+	a, err := New(Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second,
+		RequestTimeout: time.Second, Sensors: idleSensors, RingLow: 4, RingLowDebugPct: 50})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range outboxSize + 3 {
+	for range 3 {
 		a.enqueueLog(&Event{Level: contract.LevelInfo})
 	}
-	if got := a.Dropped(); got != 3 {
-		t.Fatalf("dropped = %d, want 3", got)
+	a.enqueueLog(&Event{Level: contract.LevelDebug}) // the ring is 75% full: refused
+	a.enqueueLog(&Event{Level: contract.LevelWarn})
+	if got := a.DroppedLogs(); a.Dropped() != 1 || got[contract.LevelDebug] != 1 {
+		t.Fatalf("dropped %d, per level %v; want one DEBUG", a.Dropped(), got)
+	}
+	logs := a.bufs.low.items()
+	if len(logs) != 4 || logs[3].Seq != 3 || logs[3].Level != contract.LevelWarn {
+		t.Fatalf("low ring = %+v; want the WARN with seq 3", logs)
+	}
+}
+
+// Overwritten high-priority logs are summed into one CRITICAL agent event.
+func TestAgentReportsHighPriorityOverwritesOnce(t *testing.T) {
+	a, err := New(Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second,
+		RequestTimeout: time.Second, Sensors: idleSensors, RingHigh: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.reportHighOverwrites() // nothing overwritten: no event
+	for range 5 {
+		a.enqueueLog(&Event{Level: contract.LevelError})
+	}
+	for range 3 { // later ticks with no new overwrites report nothing, even though
+		// the report itself overwrote an entry of the full ring
+		a.reportHighOverwrites()
+	}
+	logs := a.bufs.high.items()
+	if len(logs) != 2 || logs[0].Level != contract.LevelError {
+		t.Fatalf("high ring = %+v; want one ERROR and one report", logs)
+	}
+	if r := logs[1]; r.Level != contract.LevelCritical || r.Source != contract.SourceAgent ||
+		r.Message != "high-priority buffer full: 3 oldest entries overwritten" {
+		t.Fatalf("report = %+v", r)
+	}
+	if got := a.DroppedLogs()[contract.LevelError]; got != 4 { // the report overwrote one more
+		t.Fatalf("ERROR dropped = %d, want 4", got)
+	}
+}
+
+// The shipper takes high-priority logs first, then telemetry, then
+// low-priority logs.
+func TestShipperTakesHighThenTelemetryThenLow(t *testing.T) {
+	a, err := New(Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second,
+		RequestTimeout: time.Second, Sensors: idleSensors})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.enqueueLog(&Event{Level: contract.LevelInfo})
+	a.bufs.pushFrame(contract.TelemetryFrame{})
+	a.enqueueLog(&Event{Level: contract.LevelCritical})
+	var order []string
+	for {
+		b, commit, ok := a.nextBatch()
+		if !ok {
+			break
+		}
+		if len(b.Telemetry) == 1 {
+			order = append(order, "telemetry")
+		} else {
+			order = append(order, b.Logs[0].Level)
+		}
+		commit()
+	}
+	if strings.Join(order, ",") != "CRITICAL,telemetry,INFO" {
+		t.Fatalf("order = %v", order)
 	}
 }
 
@@ -536,6 +612,9 @@ func TestNewChecksTheConfig(t *testing.T) {
 	ok := Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second, RequestTimeout: time.Second, Sensors: idleSensors}
 	for name, mutate := range map[string]func(*Config){
 		"drone":    func(c *Config) { c.DroneID = "" },
+		"ring":     func(c *Config) { c.RingLow = -1 },
+		"pct low":  func(c *Config) { c.RingLowDebugPct = -1 },
+		"pct high": func(c *Config) { c.RingLowDebugPct = 101 },
 		"socket":   func(c *Config) { c.SocketPath = "" },
 		"long":     func(c *Config) { c.SocketPath = "/tmp/" + strings.Repeat("x", 99) },
 		"server":   func(c *Config) { c.ServerURL = "" },

@@ -74,6 +74,10 @@ services:
       KERNEL_LOG_RATE: ${KERNEL_LOG_RATE:-5/s}
       KERNEL_RECONNECT_MIN: ${KERNEL_RECONNECT_MIN:-100ms}
       KERNEL_RECONNECT_MAX: ${KERNEL_RECONNECT_MAX:-5s}
+      RING_HIGH: ${RING_HIGH:-50000}
+      RING_LOW: ${RING_LOW:-10000}
+      RING_TELEMETRY: ${RING_TELEMETRY:-600}
+      RING_LOW_DEBUG_PCT: ${RING_LOW_DEBUG_PCT:-80}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       READY_FILE: /tmp/simulator.ready
     # The control API (kill, revive; later scenarios) for drills on this

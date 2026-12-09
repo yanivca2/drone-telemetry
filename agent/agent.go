@@ -2,12 +2,13 @@
 // log records from the kernel's Unix socket, enriches them and ships them to
 // the central server, together with telemetry frames.
 //
-// This is version 0: every log goes out as its own one-item batch, and there
-// is no batching, gzip or retrying yet.
+// Logs and frames wait in bounded priority rings (buffers). For now every
+// item still goes out as its own one-item batch, with no gzip or retrying.
 package agent
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -48,6 +49,12 @@ type Config struct {
 	// Sensors reports the drone's state for telemetry; in the simulator it is
 	// the drone model.
 	Sensors Sensors
+	// RingHigh, RingLow and RingTelemetry are the sizes of the high-priority
+	// log ring (ERROR, CRITICAL, UNKNOWN), the low-priority log ring (DEBUG,
+	// INFO, WARN) and the telemetry ring. The low ring refuses DEBUG logs while
+	// it is more than RingLowDebugPct percent full. Zero means the default: 50000, 10000,
+	// 600 and 80 (RING_HIGH, RING_LOW, RING_TELEMETRY, RING_LOW_DEBUG_PCT).
+	RingHigh, RingLow, RingTelemetry, RingLowDebugPct int
 
 	// Optional.
 	// KernelSource, if set, opens the stream of kernel records in place of
@@ -93,16 +100,12 @@ const firmwareVer = "0.1.0"
 // systems we run on (macOS: 104 bytes including the NUL; Linux: 108).
 const maxSocketPath = 104
 
-// outboxSize bounds the batches waiting for the sender. When it is full new
-// items are dropped, so a slow server never blocks the socket reader.
-const outboxSize = 256
-
 // Agent ships one drone's kernel logs and telemetry to the server.
 type Agent struct {
 	cfg       Config
 	ingestURL string
 	bootID    string
-	outbox    chan contract.Batch
+	bufs      *buffers
 	log       *slog.Logger
 
 	// unknownLevels counts kernel records with a level the header doesn't
@@ -113,9 +116,6 @@ type Agent struct {
 
 	// enrich numbers every log and frame and adds location and firmware to logs.
 	enrich enricher
-
-	mu      sync.Mutex
-	dropped int64
 }
 
 // New checks cfg and returns an agent with a fresh boot ID.
@@ -135,6 +135,10 @@ func New(cfg Config) (*Agent, error) {
 		return nil, errors.New("agent: RequestTimeout must be positive")
 	case cfg.Sensors == nil:
 		return nil, errors.New("agent: Sensors is required")
+	case cfg.RingHigh < 0 || cfg.RingLow < 0 || cfg.RingTelemetry < 0:
+		return nil, errors.New("agent: ring sizes must not be negative")
+	case cfg.RingLowDebugPct < 0 || cfg.RingLowDebugPct > 100:
+		return nil, fmt.Errorf("agent: RingLowDebugPct %d is outside 0–100", cfg.RingLowDebugPct)
 	}
 	base, err := url.Parse(cfg.ServerURL)
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Host == "" {
@@ -158,11 +162,15 @@ func New(cfg Config) (*Agent, error) {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
+	cfg.RingHigh = cmp.Or(cfg.RingHigh, DefaultRingHigh)
+	cfg.RingLow = cmp.Or(cfg.RingLow, DefaultRingLow)
+	cfg.RingTelemetry = cmp.Or(cfg.RingTelemetry, DefaultRingTelemetry)
+	cfg.RingLowDebugPct = cmp.Or(cfg.RingLowDebugPct, DefaultRingLowDebugPct)
 	return &Agent{
 		cfg:       cfg,
 		ingestURL: base.JoinPath("v1", "ingest").String(),
 		bootID:    newUUID(),
-		outbox:    make(chan contract.Batch, outboxSize),
+		bufs:      newBuffers(cfg.RingHigh, cfg.RingLow, cfg.RingTelemetry, cfg.RingLowDebugPct),
 		log:       cfg.Logger.With("drone_id", cfg.DroneID),
 	}, nil
 }
@@ -170,12 +178,11 @@ func New(cfg Config) (*Agent, error) {
 // BootID is the UUID this agent picked at start.
 func (a *Agent) BootID() string { return a.bootID }
 
-// Dropped is the number of items dropped because the outbox was full.
-func (a *Agent) Dropped() int64 {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.dropped
-}
+// Dropped is the number of logs and frames the rings have dropped.
+func (a *Agent) Dropped() int64 { return a.bufs.droppedTotal() }
+
+// DroppedLogs is the number of logs the rings have dropped, per level.
+func (a *Agent) DroppedLogs() map[string]int64 { return a.bufs.droppedLogs() }
 
 // LogsSent is the number of logs the server has accepted.
 func (a *Agent) LogsSent() int64 { return a.logsSent.Load() }
@@ -320,7 +327,7 @@ func (a *Agent) enqueueLog(e *Event) {
 // enqueueEntry numbers a log entry, adds where and on what firmware it was
 // logged, and ships it.
 func (a *Agent) enqueueEntry(l contract.LogEntry) {
-	a.enrich.log(l, func(l contract.LogEntry) { a.enqueue(contract.Batch{Logs: []contract.LogEntry{l}}) })
+	a.enrich.log(l, a.bufs.pushLog)
 }
 
 // telemetryLoop reads the sensors every TelemetryInterval and ships a
@@ -339,7 +346,8 @@ func (a *Agent) telemetryLoop(ctx context.Context) {
 			a.enrich.frame(contract.TelemetryFrame{
 				Timestamp: contract.NewTimestamp(now), Location: r.Location,
 				BatteryPct: r.BatteryPct, SignalDBm: r.SignalDBm, MotorTempC: r.MotorTempC, Status: r.Status,
-			}, func(f contract.TelemetryFrame) { a.enqueue(contract.Batch{Telemetry: []contract.TelemetryFrame{f}}) })
+			}, a.bufs.pushFrame)
+			a.reportHighOverwrites()
 		}
 	}
 }
@@ -351,37 +359,63 @@ func (a *Agent) logChanges(changes []StatusChange) {
 	}
 }
 
-// enqueue hands items to the sender without waiting; if the outbox is full they are dropped.
-func (a *Agent) enqueue(b contract.Batch) {
-	select {
-	case a.outbox <- b:
-	default:
-		a.mu.Lock()
-		a.dropped += int64(len(b.Logs) + len(b.Telemetry))
-		a.mu.Unlock()
+// reportHighOverwrites logs a CRITICAL agent event when high-priority logs
+// were overwritten since the last report, which only happens after a long
+// outage. It runs once per telemetry tick, so a full ring yields one summary
+// a tick, not one per entry.
+func (a *Agent) reportHighOverwrites() {
+	if n := a.bufs.takeHighOverwritten(); n > 0 {
+		a.enrich.log(contract.LogEntry{
+			Source: contract.SourceAgent, Level: contract.LevelCritical, Timestamp: contract.NewTimestamp(a.cfg.Clock.Now()),
+			Message: fmt.Sprintf("high-priority buffer full: %d oldest entries overwritten", n),
+		}, a.bufs.pushReport)
 	}
 }
 
-// sendLoop posts batches one at a time, numbering them in order.
+// sendLoop posts the buffered items one at a time, numbering the batches in
+// order: high-priority logs first, then telemetry, then low-priority logs.
+// An item leaves its ring once its post is done.
 func (a *Agent) sendLoop(ctx context.Context) {
 	var batchSeq int64
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case b := <-a.outbox:
-			b.V, b.DroneID, b.BootID, b.BatchSeq = contract.Version, a.cfg.DroneID, a.bootID, batchSeq
-			batchSeq++
-			err := a.post(ctx, b)
-			switch {
-			case err == nil:
-				a.logsSent.Add(int64(len(b.Logs)))
-				a.framesSent.Add(int64(len(b.Telemetry)))
-			case ctx.Err() == nil:
-				a.log.Warn("ingest failed; batch dropped", "batch_seq", b.BatchSeq, "err", err)
+		b, commit, ok := a.nextBatch()
+		if !ok {
+			select {
+			case <-ctx.Done():
+				return
+			case <-a.bufs.ready:
+				continue
 			}
 		}
+		b.V, b.DroneID, b.BootID, b.BatchSeq = contract.Version, a.cfg.DroneID, a.bootID, batchSeq
+		batchSeq++
+		err := a.post(ctx, b)
+		switch {
+		case err == nil:
+			a.logsSent.Add(int64(len(b.Logs)))
+			a.framesSent.Add(int64(len(b.Telemetry)))
+		case ctx.Err() != nil:
+			return
+		default:
+			a.log.Warn("ingest failed; batch dropped", "batch_seq", b.BatchSeq, "err", err)
+		}
+		commit()
 	}
+}
+
+// nextBatch peeks the next item, in priority order, as a one-item batch;
+// commit removes it from its ring.
+func (a *Agent) nextBatch() (b contract.Batch, commit func(), ok bool) {
+	if logs, at := a.bufs.high.peek(nil, 1); len(logs) > 0 {
+		return contract.Batch{Logs: logs}, func() { a.bufs.high.commit(at + 1) }, true
+	}
+	if frames, at := a.bufs.frames.peek(nil, 1); len(frames) > 0 {
+		return contract.Batch{Telemetry: frames}, func() { a.bufs.frames.commit(at + 1) }, true
+	}
+	if logs, at := a.bufs.low.peek(nil, 1); len(logs) > 0 {
+		return contract.Batch{Logs: logs}, func() { a.bufs.low.commit(at + 1) }, true
+	}
+	return b, nil, false
 }
 
 func (a *Agent) post(ctx context.Context, b contract.Batch) error {

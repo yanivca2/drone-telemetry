@@ -248,7 +248,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   The agent picks a `boot_id` at start and numbers logs and telemetry with separate `seq` counters. It enriches each log with `drone_id`, `location` (from the model), `firmware_ver` and `source`.
 
   *Done when:* a test shows `seq` strictly increasing per stream and a new `boot_id` after a restart. *Commit:* `feat(agent): enrichment, boot_id and sequence numbers`
-- [ ] **E4.2 Priority rings**
+- [x] **E4.2 Priority rings**
 
   Three fixed rings per drone, each behind a mutex: high (ERROR/CRITICAL/UNKNOWN, 50,000), low (DEBUG/INFO/WARN, 10,000) and telemetry (600). The low ring refuses DEBUG above 80% full; full rings overwrite their oldest entry; every drop is counted per level. Reading is peek-then-commit.
 
