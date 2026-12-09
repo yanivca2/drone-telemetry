@@ -221,7 +221,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Each tick at `TELEMETRY_INTERVAL` emits a full `TelemetryFrame` (with `location`, `battery_pct`, `signal_dbm`, `motor_temp_c`, `status`), replacing the fixed values from E1.3. State changes are also written as agent-source logs.
 
   *Done when:* the browser's telemetry card shows values changing every second. *Commit:* `feat(simulator): telemetry and state-change logs from the model`
-- [ ] **E3.3 Fleet of N drones**
+- [x] **E3.3 Fleet of N drones**
 
   `DRONE_COUNT` and `DRONE_ID_OFFSET` start that many drones, each its own goroutine group. Starts are staggered over the first interval so the fleet doesn't send in lockstep. All drones share one `http.Client` whose transport allows two idle connections per drone. Keep `DRONE_COUNT=10` in `deploy/.env` until E5.8.
 

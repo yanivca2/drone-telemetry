@@ -17,8 +17,8 @@ test("dashboard shows kernel log lines arriving from the simulated drone", async
   await expect(card.getByText(/^drn-\d{4}$/)).toBeVisible({ timeout: 15_000 });
 });
 
-// E3.2: the telemetry card follows the drone model, so its values change
-// every second (only drn-0001 sends telemetry until the fleet arrives in E3.3).
+// E3.2: the telemetry card follows the drone models, so its values change
+// every second. It shows whichever drone of the fleet reported last.
 test("telemetry card shows the drone model's values changing every second", async ({ page }) => {
   await page.goto("/");
   const card = page.getByRole("region", { name: "Latest telemetry" });

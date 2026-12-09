@@ -3,7 +3,7 @@
 // mock generator (kernel/mockgen) as a child process that serves a Unix
 // socket the agent connects to.
 //
-// This is version 0: one drone. The fleet, scenarios and chaos come later.
+// Scenarios and chaos come later.
 package simulator
 
 import (
@@ -42,8 +42,8 @@ type DroneConfig struct {
 	// StopTimeout is how long a generator may take to exit after SIGTERM before it is killed.
 	StopTimeout time.Duration
 
-	// OnReady, if set, is called once, when the agent first connects to the
-	// generator's socket: from then on the drone's kernel logs flow.
+	// OnReady, if set, is called once, when the drone's first kernel record
+	// arrives: from then on its kernel logs flow.
 	OnReady func()
 	// OnGeneratorStart, if set, is called with each generator process's ID (for tests).
 	OnGeneratorStart func(pid int)

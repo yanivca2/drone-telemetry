@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net"
 	"net/http"
@@ -27,11 +28,13 @@ type logCollector struct {
 	mu     sync.Mutex
 	logs   []contract.LogEntry
 	frames []contract.TelemetryFrame
-	url    string
+	// firstFrame is when each drone's first telemetry frame was taken.
+	firstFrame map[string]time.Time
+	url        string
 }
 
 func newLogCollector(t *testing.T) *logCollector {
-	c := &logCollector{}
+	c := &logCollector{firstFrame: map[string]time.Time{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		b, err := contract.DecodeBatch(body)
@@ -42,6 +45,9 @@ func newLogCollector(t *testing.T) *logCollector {
 		c.mu.Lock()
 		c.logs = append(c.logs, b.Logs...)
 		c.frames = append(c.frames, b.Telemetry...)
+		if _, seen := c.firstFrame[b.DroneID]; !seen && len(b.Telemetry) > 0 {
+			c.firstFrame[b.DroneID] = b.Telemetry[0].Timestamp.Time
+		}
 		c.mu.Unlock()
 		w.WriteHeader(http.StatusAccepted)
 	}))
@@ -64,6 +70,13 @@ func droneConfig(serverURL, generator, socketDir string) DroneConfig {
 		RestartDelay: 20 * time.Millisecond,
 		StopTimeout:  2 * time.Second,
 	}
+}
+
+// firstFrames returns when each drone's first telemetry frame was taken.
+func (c *logCollector) firstFrames() map[string]time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return maps.Clone(c.firstFrame)
 }
 
 func (c *logCollector) telemetry() []contract.TelemetryFrame {

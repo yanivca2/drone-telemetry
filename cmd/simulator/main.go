@@ -1,6 +1,4 @@
 // Command simulator runs a fleet of simulated drones, each with a mock kernel and an edge agent.
-//
-// Version 0 runs a single drone, drn-0001.
 package main
 
 import (
@@ -20,13 +18,12 @@ import (
 	"drone-telemetry/simulator"
 )
 
-// droneID is the one drone version 0 runs.
-const droneID = "drn-0001"
-
 // Config holds the simulator's settings.
 type Config struct {
 	ServerURL         string        // SERVER_URL: central server address
 	SimSeed           uint64        // SIM_SEED: seed for all randomness
+	DroneCount        int           // DRONE_COUNT: virtual drones to run
+	DroneIDOffset     int           // DRONE_ID_OFFSET: drones are numbered from DRONE_ID_OFFSET+1
 	TelemetryInterval time.Duration // TELEMETRY_INTERVAL: default reporting interval
 	IngestTimeout     time.Duration // INGEST_TIMEOUT: timeout of one POST to the server
 	SocketDir         string        // KERNEL_SOCKET_DIR: directory for the drones' kernel sockets
@@ -48,6 +45,8 @@ func loadConfig(env *config.Env) (Config, error) {
 	cfg := Config{
 		ServerURL:         env.String("SERVER_URL", "http://server:8080"),
 		SimSeed:           uint64(env.Int("SIM_SEED", 42, 0)), //nolint:gosec // G115: Int checks the minimum of 0.
+		DroneCount:        env.Int("DRONE_COUNT", 1000, 1),
+		DroneIDOffset:     env.Int("DRONE_ID_OFFSET", 0, 0),
 		TelemetryInterval: env.Duration("TELEMETRY_INTERVAL", time.Second),
 		IngestTimeout:     env.Duration("INGEST_TIMEOUT", 10*time.Second),
 		SocketDir:         env.String("KERNEL_SOCKET_DIR", "/tmp/kernel"),
@@ -100,7 +99,7 @@ func runUntilSignal(logger *slog.Logger, cfg Config) error {
 	return run(ctx, logger, cfg)
 }
 
-// run simulates the drone until ctx is canceled.
+// run simulates the fleet until ctx is canceled.
 func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	// Fail at startup if the generator is missing, rather than retrying forever.
 	generator, err := exec.LookPath(cfg.GeneratorCmd[0])
@@ -110,7 +109,6 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	command := append(simulator.GeneratorCommand{generator}, cfg.GeneratorCmd[1:]...)
 	drone := simulator.DroneConfig{
 		Agent: agent.Config{
-			DroneID:           droneID,
 			ServerURL:         cfg.ServerURL,
 			TelemetryInterval: cfg.TelemetryInterval,
 			RequestTimeout:    cfg.IngestTimeout,
@@ -122,20 +120,25 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		GeneratorCmd: command,
 		RestartDelay: cfg.RestartDelay,
 		StopTimeout:  cfg.StopTimeout,
+	}
+	fleet := simulator.FleetConfig{
+		Drone: drone, Count: cfg.DroneCount, IDOffset: cfg.DroneIDOffset,
 		OnReady: func() {
 			if cfg.ReadyFile != "" {
 				if werr := os.WriteFile(cfg.ReadyFile, nil, 0o600); werr != nil {
 					logger.Error("cannot write the ready file", "path", cfg.ReadyFile, "err", werr)
 				}
 			}
-			logger.Info("ready", "drone_id", droneID, "server_url", cfg.ServerURL, "generator", generator)
+			logger.Info("ready", "drones", cfg.DroneCount,
+				"first", simulator.DroneID(cfg.DroneIDOffset+1), "last", simulator.DroneID(cfg.DroneIDOffset+cfg.DroneCount),
+				"server_url", cfg.ServerURL, "generator", generator)
 		},
 	}
 	if cfg.ReadyFile != "" {
 		_ = os.Remove(cfg.ReadyFile) // not ready until this run says so
 		defer func() { _ = os.Remove(cfg.ReadyFile) }()
 	}
-	err = simulator.RunDrone(ctx, drone, logger)
+	err = simulator.RunFleet(ctx, fleet, logger)
 	if ctx.Err() != nil {
 		logger.Info("shutting down", "reason", context.Cause(ctx).Error())
 	}

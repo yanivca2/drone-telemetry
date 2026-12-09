@@ -203,7 +203,7 @@ Every setting is an environment variable with a CLI flag of the same name, and t
 | --- | --- | --- |
 | `SERVER_URL` | `http://server:8080` | Central server address |
 | `DRONE_COUNT` | `1000` | Virtual drones to run |
-| `DRONE_ID_OFFSET` | `0` | First drone number, so several simulators can run side by side |
+| `DRONE_ID_OFFSET` | `0` | Drones are numbered from `DRONE_ID_OFFSET`+1 (`drn-0001` by default), so several simulators can run side by side |
 | `FLEET_MIX` | `nominal=85,anomalous=10,flaky=5` | Scenario shares in % |
 | `C_KERNEL_DRONES` | `all` | Drones fed by the real C generator: `all` or a number; with a number, the rest use the Go emitter |
 | `KERNEL_LOG_RATE` | `5/s` | Average kernel events per drone |

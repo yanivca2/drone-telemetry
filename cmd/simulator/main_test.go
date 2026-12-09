@@ -37,11 +37,20 @@ func TestLoadConfig(t *testing.T) {
 	if cfg.ServerURL != "http://server:8080" || cfg.TelemetryInterval != time.Second || cfg.IngestTimeout != 10*time.Second ||
 		cfg.SocketDir != "/tmp/kernel" || cfg.RestartDelay != time.Second ||
 		cfg.StopTimeout != 5*time.Second || cfg.ReconnectMin != 100*time.Millisecond || cfg.ReconnectMax != 5*time.Second ||
-		cfg.LogLevel != "info" || cfg.SimSeed != 42 {
+		cfg.LogLevel != "info" || cfg.SimSeed != 42 || cfg.DroneCount != 1000 || cfg.DroneIDOffset != 0 {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if cfg, err := loadConfig(config.FromMap(map[string]string{"SIM_SEED": "7"})); err != nil || cfg.SimSeed != 7 {
 		t.Fatalf("SIM_SEED=7: %+v, %v", cfg, err)
+	}
+	if cfg, err := loadConfig(config.FromMap(map[string]string{"DRONE_COUNT": "5", "DRONE_ID_OFFSET": "100"})); err != nil ||
+		cfg.DroneCount != 5 || cfg.DroneIDOffset != 100 {
+		t.Fatalf("DRONE_COUNT=5, DRONE_ID_OFFSET=100: %+v, %v", cfg, err)
+	}
+	for name, value := range map[string]string{"DRONE_COUNT": "0", "DRONE_ID_OFFSET": "-1"} {
+		if _, err := loadConfig(config.FromMap(map[string]string{name: value})); err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("%s=%s: %v", name, value, err)
+		}
 	}
 	for _, bad := range []string{"-1", "x"} {
 		if _, err := loadConfig(config.FromMap(map[string]string{"SIM_SEED": bad})); err == nil || !strings.Contains(err.Error(), "SIM_SEED") {
@@ -106,7 +115,7 @@ func TestMainRejectsAGeneratorCommandWithoutTheSocket(t *testing.T) {
 func TestRunLogsReadyAndReturnsWhenCanceled(t *testing.T) {
 	var buf testutil.SyncBuffer
 	cfg, _ := loadConfig(config.FromMap(map[string]string{
-		"SERVER_URL": "http://127.0.0.1:1", "KERNEL_SOCKET_DIR": shortDir(t),
+		"SERVER_URL": "http://127.0.0.1:1", "DRONE_COUNT": "2", "KERNEL_SOCKET_DIR": shortDir(t),
 		"MOCKGEN_PATH": kerneltest.BuildMockgen(t), // ready means the agent reached the generator
 	}))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -123,15 +132,17 @@ func TestRunLogsReadyAndReturnsWhenCanceled(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("run did not return after cancel")
 	}
-	if !strings.Contains(buf.String(), `"msg":"shutting down"`) {
-		t.Errorf("log does not record the shutdown:\n%s", buf.String())
+	for _, want := range []string{`"msg":"shutting down"`, `"drones":2`, `"first":"drn-0001"`, `"last":"drn-0002"`} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("log lacks %s:\n%s", want, buf.String())
+		}
 	}
 }
 
 func TestRunReportsAFailedStart(t *testing.T) {
 	var buf testutil.SyncBuffer
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
-	cfg, _ := loadConfig(config.FromMap(map[string]string{"SERVER_URL": "not a url", "MOCKGEN_PATH": "true"}))
+	cfg, _ := loadConfig(config.FromMap(map[string]string{"SERVER_URL": "not a url", "DRONE_COUNT": "2", "MOCKGEN_PATH": "true"}))
 	if err := run(t.Context(), logger, cfg); err == nil {
 		t.Fatal("run succeeded with a bad server URL")
 	}
@@ -155,6 +166,7 @@ func TestRunFailsWhenTheGeneratorIsMissing(t *testing.T) {
 
 func TestMainExitsCleanlyOnSIGTERM(t *testing.T) {
 	t.Setenv("SERVER_URL", "http://127.0.0.1:1")
+	t.Setenv("DRONE_COUNT", "1")
 	t.Setenv("KERNEL_SOCKET_DIR", shortDir(t))
 	t.Setenv("MOCKGEN_PATH", kerneltest.BuildMockgen(t))
 	out := testutil.RunUntilSIGTERM(t, "TestMainExitsCleanlyOnSIGTERM", `"msg":"ready"`, 5*time.Second)
@@ -171,7 +183,7 @@ func TestReadyFileExistsOnlyWhileReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, _ := loadConfig(config.FromMap(map[string]string{
-		"SERVER_URL": "http://127.0.0.1:1", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": kerneltest.BuildMockgen(t), "READY_FILE": ready,
+		"SERVER_URL": "http://127.0.0.1:1", "DRONE_COUNT": "2", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": kerneltest.BuildMockgen(t), "READY_FILE": ready,
 	}))
 	var logs testutil.SyncBuffer
 	ctx, cancel := context.WithCancel(context.Background())
@@ -193,7 +205,7 @@ func TestReadyFileExistsOnlyWhileReady(t *testing.T) {
 
 func TestReadyFileThatCannotBeWrittenIsLogged(t *testing.T) {
 	cfg, _ := loadConfig(config.FromMap(map[string]string{
-		"SERVER_URL": "http://127.0.0.1:1", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": kerneltest.BuildMockgen(t),
+		"SERVER_URL": "http://127.0.0.1:1", "DRONE_COUNT": "2", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": kerneltest.BuildMockgen(t),
 		"READY_FILE": filepath.Join(t.TempDir(), "missing-dir", "ready"),
 	}))
 	var logs testutil.SyncBuffer
