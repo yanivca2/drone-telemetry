@@ -17,6 +17,53 @@ shedding is reported there but only required by the full run.
 
 `wswait/` is the small WebSocket client the smoke drill uses.
 
+## Which checks to run
+
+The full `make e2e` takes about 6 minutes: it rebuilds and restarts the stack
+(`make up`), runs every drill above, the 60 s backpressure outage and its
+backlog, then the whole Playwright suite. Run it only:
+
+- before committing a task tagged [E2E] (use `make e2e-quick` while iterating
+  on one);
+- for an epic's "Epic done when" check.
+
+For any other change that affects the running stack, rebuild with `make up`,
+then run just the drills and browser specs the change can affect:
+
+```sh
+make up
+make e2e-only DRILLS="presence control" SPECS="fleet home"
+```
+
+`DRILLS` names `tests/e2e/<name>.sh` scripts, run in the order given; `SPECS`
+names `web/e2e/<name>.spec.ts` or `web/e2e/<name>.drill.spec.ts` files.
+Without `DRILLS` no drill runs, and without `SPECS` no browser test runs. It
+does not rebuild or restart the stack (with it, `smoke.sh` checks the stack
+that is up instead of starting it). `QUICK=1` shortens the backpressure
+outage to 20 s and the browser log storm to 30 s, as `make e2e-quick` does,
+and `COMPOSE` reaches the drills as in `make e2e`. An unknown name fails
+before anything runs, listing the known ones.
+
+Pick by what the change touches:
+
+| Change | Run |
+| --- | --- |
+| Agent shipping, batching or retries; server ingest or the batch writer | `DRILLS="smoke ingest backpressure"` |
+| The simulator, its control API or the C generator | `DRILLS="control" SPECS="kernel-restart"` |
+| Presence, the offline sweep or fleet deltas | `DRILLS="presence" SPECS="presence fleet"` |
+| The WebSocket broker or the logs stream | `DRILLS="smoke" SPECS="live logstorm"` (`QUICK=1` for a 30 s storm) |
+| The REST API | `SPECS="fleet home"`, plus the drill for the feature behind the endpoint |
+| The Fleet Dashboard, the drone list or filters | `SPECS="fleet"` |
+| The app shell, top bar, themes or drone search | `SPECS="home"` |
+| The live log view | `SPECS="live logstorm kernel-restart"` |
+| Compose files, Dockerfiles or settings in `deploy/` | the full `make e2e`: every service may have changed |
+
+Browser specs: `fleet` (counts, list, filters, layouts), `home` (shell,
+themes, drone search, accessibility), `live` (log lines and telemetry
+arriving), and the drills `kernel-restart` (kill drn-0001's generator),
+`presence` (drn-0011 Offline and back) and `logstorm` (memory and frames
+under a storm). Regular specs run first, then the drill specs one at a time.
+
 ## Backpressure drill
 
 The drill stops the server for 60 s and, during that outage, storms one

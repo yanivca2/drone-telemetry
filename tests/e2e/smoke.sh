@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Smoke drill: start the stack, check the server is healthy, and wait for a
 # kernel log line from the simulated drone to reach a WebSocket client.
-# Everything after `make up` must happen within 30 seconds.
+# Everything after `make up` must happen within 30 seconds. With E2E_NO_UP=1
+# (make e2e-only) it checks the stack that is already up instead.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -13,7 +14,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 go build -o "$tmp/wswait" ./tests/e2e/wswait
 
-make up
+[ -n "${E2E_NO_UP:-}" ] || make up
 
 echo "smoke: waiting for http://$server/healthz"
 deadline=$((SECONDS + limit))

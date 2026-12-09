@@ -10,12 +10,17 @@ RUN make BUILD=/out
 
 FROM golang:1.27-alpine AS build
 WORKDIR /src
+# Modules first, in their own layer: a source change does not download them
+# again. The cache mounts keep downloaded modules and compiled packages
+# between builds (and between the server and simulator images), so a change
+# to one Go file recompiles only what depends on it. Nothing in the mounts
+# ends up in the image.
 COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 COPY agent ./agent
 COPY cmd ./cmd
 COPY internal ./internal
 COPY simulator ./simulator
-# Cache mounts keep downloaded modules and compiled packages between builds.
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/simulator ./cmd/simulator
 

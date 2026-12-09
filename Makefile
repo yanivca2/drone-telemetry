@@ -26,7 +26,7 @@ ENV_FILES   := --env-file $(COMPOSE_DIR)/.env $(if $(wildcard $(COMPOSE_DIR)/.en
 COMPOSE     := docker compose --file $(COMPOSE_DIR)/docker-compose.yml $(ENV_FILES)
 
 .PHONY: help doctor check lint lint-go lint-web test test-unit test-go test-go-unit test-go-alloc fuzz test-c test-c-unit test-web \
-        docker-check ctest-image web-deps up down logs reset images coverage e2e e2e-quick load
+        docker-check ctest-image web-deps up down logs reset images coverage e2e e2e-quick e2e-only load
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9][a-z0-9-]*:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -160,6 +160,17 @@ e2e-quick: web-deps ## The e2e drills with a short (20 s) server outage and a 30
 	COMPOSE="$(COMPOSE)" QUICK=1 tests/e2e/backpressure.sh
 	pnpm --dir $(WEB) exec playwright install chromium
 	STORM_SECONDS=30 pnpm --dir $(WEB) e2e
+
+# Only the named drills and browser specs, against the stack that is already
+# up (it does not run make up): for changes that touch part of the running
+# stack. See tests/e2e/README.md for which to pick. Names are tests/e2e/<name>.sh
+# and web/e2e/<name>[.drill].spec.ts; QUICK=1 shortens the backpressure outage
+# and the browser log storm as in e2e-quick.
+DRILLS ?=
+SPECS  ?=
+QUICK  ?=
+e2e-only: web-deps ## Run named drills and browser specs on the running stack: DRILLS="presence control" SPECS="fleet home" [QUICK=1]
+	@COMPOSE="$(COMPOSE)" QUICK="$(QUICK)" DRILLS="$(DRILLS)" SPECS="$(SPECS)" WEB="$(WEB)" scripts/e2e-only.sh
 
 load: ## Load test with 1,000 drones (E13.4)
 	@echo "load: no load test yet; E13.4 adds it."
