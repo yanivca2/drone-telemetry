@@ -13,6 +13,7 @@ shedding is reported there but only required by the full run.
 | `ingest.sh` | Every drone the simulator runs (1,000 by default) has telemetry in PostgreSQL within 120 s, and no telemetry frame or log line is stored twice (one row per `drone_id`, `boot_id`, `seq`). Settings: `DRONES` (default: the control API's drone count), `LIMIT` (120), `CONTROL_URL`, `COMPOSE` |
 | `control.sh` | Through the simulator's control API, a killed drone stops sending and a revived one sends again under a new `boot_id` |
 | `presence.sh` | A drone killed through the control API is reported Offline by `GET /api/drones/{id}` within 11 s (`OFFLINE_AFTER` plus one sweep), and Online again once revived. Settings: `DRONE` (`drn-0007`), `OFFLINE_LIMIT` (11), `SERVER_URL`, `CONTROL_URL`. The browser drill `web/e2e/presence.drill.spec.ts` shows the same in the Fleet Dashboard with `drn-0011` |
+| `alerts.sh` | A nominal drone switched to anomalous opens exactly one Active alert within 60 s, whose breach count grows; acknowledging it twice answers 200 and Acknowledged; a reboot mid-breach (kill, revive) keeps that same alert, still Acknowledged and updating; switched back to nominal, the alert resolves by itself and the database holds one alert of that drone and rule. Takes about 1.5 min. Settings: `DRONE` (default: the first running nominal drone), `SERVER_URL`, `CONTROL_URL`, `COMPOSE` |
 | `backpressure.sh` | Under a log storm and a 60 s server outage, a drone sheds DEBUG logs and counts each drop, every ERROR and CRITICAL log of every drone arrives once the server is back, and the simulator's memory stays flat |
 
 `wswait/` is the small WebSocket client the smoke drill uses.
@@ -51,6 +52,7 @@ Pick by what the change touches:
 | Agent shipping, batching or retries; server ingest or the batch writer | `DRILLS="smoke ingest backpressure"` |
 | The simulator, its control API or the C generator | `DRILLS="control" SPECS="kernel-restart"` |
 | Presence, the offline sweep or fleet deltas | `DRILLS="presence" SPECS="presence fleet"` |
+| Alert rules, the alert engine or writer, the alert API, the simulator's scenarios | `DRILLS="alerts" SPECS="fleet"` |
 | The WebSocket broker or the logs stream | `DRILLS="smoke" SPECS="live logstorm"` (`QUICK=1` for a 30 s storm) |
 | The REST API | `SPECS="fleet home"`, plus the drill for the feature behind the endpoint |
 | The Fleet Dashboard, the drone list or filters | `SPECS="fleet"` |

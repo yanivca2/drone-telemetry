@@ -440,7 +440,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   The `alerts` stream feeds an alert feed sorted by severity, then newest. Each card shows drone, rule, current and peak value and time open. Acknowledge is one click and optimistic, rolled back with a toast on failure. Resolved cards fade out after 5 s. Tiles and drone rows show alert counts.
 
   *Done when:* component tests cover acknowledge, rollback and fade-out. *Commit:* `feat(web): alert feed with one-click acknowledge`
-- [ ] **E8.7 Alert drill \[E2E\]**
+- [x] **E8.7 Alert drill \[E2E\]**
 
   `tests/e2e/alerts.sh`: switch a drone to anomalous; check one Active alert whose breach count grows; acknowledge it; check it resolves after recovery. Reboot the drone during a breach and check there is still only one alert.
 
