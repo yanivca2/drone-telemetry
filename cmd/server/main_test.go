@@ -83,11 +83,17 @@ func TestLoadConfig(t *testing.T) {
 	if cfg.DatabaseURL != "postgres://fleet:fleet@postgres:5432/fleet?sslmode=disable" || cfg.HTTPAddr != ":8080" || cfg.IngestMaxBody != 1<<20 || cfg.IngestMaxInflated != 16<<20 || cfg.WSClientBuffer != 1024 ||
 		cfg.ShutdownTimeout != 10*time.Second || len(cfg.WSAllowedOrigins) != 2 ||
 		cfg.IngestReadTimeout != 10*time.Second || cfg.IdleTimeout != time.Minute || cfg.DBMaxConns != 20 ||
-		cfg.Writer.FlushInterval != 200*time.Millisecond || cfg.Writer.FlushRows != 5000 || cfg.Writer.QueueRows != 50000 {
+		cfg.Writer.FlushInterval != 200*time.Millisecond || cfg.Writer.FlushRows != 5000 || cfg.Writer.QueueRows != 50000 ||
+		cfg.Retention.Telemetry != 6*time.Hour || cfg.Retention.Logs != 2*time.Hour || cfg.Retention.Ahead != 3 ||
+		cfg.PartitionUpkeep != 5*time.Minute || cfg.PartitionLock != 2*time.Second {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {
 		t.Fatal("bad values accepted")
+	}
+	if _, err = loadConfig(config.FromMap(map[string]string{"PARTITION_UPKEEP_INTERVAL": "1h"})); err == nil ||
+		!strings.Contains(err.Error(), "less than 1h") {
+		t.Fatalf("an hourly upkeep interval: err = %v, want it refused", err)
 	}
 	cfg, err = loadConfig(config.FromMap(map[string]string{"INGEST_MAX_BODY_BYTES": "2MB", "INGEST_MAX_DECOMPRESSED_BYTES": "32MB"}))
 	if err != nil || cfg.IngestMaxBody != 2<<20 || cfg.IngestMaxInflated != 32<<20 {

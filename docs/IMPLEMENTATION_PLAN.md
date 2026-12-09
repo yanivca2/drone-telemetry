@@ -290,7 +290,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `pgx` pool (20 connections). Telemetry and log rows are written every 200 ms or 5,000 rows: `COPY` into an unlogged staging table, then `INSERT … SELECT … ON CONFLICT DO NOTHING` in one transaction. The queue is bounded; under pressure INFO rows are shed first and counted. DEBUG is never stored.
 
   *Done when:* an integration test writes the same batch twice and finds one copy of each row. *Commit:* `feat(store): batched idempotent writer`
-- [ ] **E5.3 Partition upkeep**
+- [x] **E5.3 Partition upkeep**
 
   A goroutine every 5 minutes creates the next 3 hourly partitions and drops those older than `TELEMETRY_RETENTION` (6 h) and `LOG_RETENTION` (2 h).
 

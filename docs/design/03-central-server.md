@@ -266,6 +266,9 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `DB_MAX_CONNS` | `20` | Connections in the pool |
 | `DB_FLUSH_INTERVAL` / `DB_FLUSH_ROWS` | `200ms` / `5000` | The database writer flushes at whichever comes first |
 | `DB_QUEUE_ROWS` | `50000` | Rows queued per table before INFO log rows, then new rows, are shed |
+| `TELEMETRY_RETENTION` / `LOG_RETENTION` | `6h` / `2h` | How long raw telemetry and logs are kept; older partitions are dropped |
+| `PARTITIONS_AHEAD` / `PARTITION_UPKEEP_INTERVAL` | `3` / `5m` | Hourly partitions made ahead of time, and how often upkeep runs (under 1h) |
+| `PARTITION_LOCK_TIMEOUT` | `2s` | How long upkeep waits for a table lock before leaving the work to the next pass |
 | `HTTP_ADDR` | `:8080` | One port for agent, REST and WebSocket traffic |
 | `INGEST_MAX_BODY_BYTES` / `INGEST_MAX_DECOMPRESSED_BYTES` | `1MB` / `16MB` | Largest ingest body as sent (gzipped), and once decompressed |
 | `SHARD_COUNT` / `SHARD_INBOX` | `32` / `256` | Shard workers and inbox capacity |

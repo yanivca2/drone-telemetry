@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"drone-telemetry/internal/clock"
 	"drone-telemetry/internal/contract"
 )
 
@@ -26,6 +27,11 @@ type WriterConfig struct {
 	// QueueRows bounds each table's queue (DB_QUEUE_ROWS). When it is full,
 	// INFO log rows are shed first; see Writer.
 	QueueRows int
+	// Retention drops rows outside the window the partitions cover (older
+	// than retention, or too far ahead) before they are queued. A zero
+	// retention keeps every row.
+	Retention Retention
+	Clock     clock.Clock // defaults to the real clock
 	Logger    *slog.Logger
 }
 
@@ -36,6 +42,7 @@ type TableStats struct {
 	Duplicates int64 // skipped by the table's unique key: already stored
 	Shed       int64 // dropped because the queue was full
 	Rejected   int64 // not storable: a boot_id that is not a UUID, or a DEBUG or unknown level
+	OutOfRange int64 // timestamp older than retention or too far ahead, when added or when flushed: no partition to hold it
 	Failed     int64 // refused by the database for their data (each found by halving the flush), and dropped
 	Retries    int64 // flushes that failed for a connection or server-side reason, to be tried again
 }
@@ -70,9 +77,12 @@ func NewWriter(pool *pgxpool.Pool, cfg WriterConfig) *Writer {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
+	if cfg.Clock == nil {
+		cfg.Clock = clock.Real()
+	}
 	return &Writer{
-		telemetry: newTableWriter(pool, cfg, "telemetry", telemetryColumns),
-		logs:      newTableWriter(pool, cfg, "logs", logColumns),
+		telemetry: newTableWriter(pool, cfg, "telemetry", telemetryColumns, cfg.Retention.Telemetry),
+		logs:      newTableWriter(pool, cfg, "logs", logColumns, cfg.Retention.Logs),
 	}
 }
 
@@ -92,7 +102,7 @@ func (w *Writer) Start(ctx context.Context) {
 // AddTelemetry queues a frame.
 func (w *Writer) AddTelemetry(r TelemetryRow) {
 	values, err := r.values()
-	w.telemetry.add(values, err, false)
+	w.telemetry.add(values, err, false, r.Timestamp.Time)
 }
 
 // AddLog queues a log line; DEBUG lines are skipped.
@@ -101,7 +111,7 @@ func (w *Writer) AddLog(r LogRow) {
 		return
 	}
 	values, err := r.values()
-	w.logs.add(values, err, r.Level == contract.LevelInfo)
+	w.logs.add(values, err, r.Level == contract.LevelInfo, r.Timestamp.Time)
 }
 
 // Stats returns the writer's counts so far.
@@ -126,6 +136,7 @@ func (w *Writer) Close(ctx context.Context) error {
 type tableWriter struct {
 	table, insert string
 	columns       []string
+	retention     time.Duration
 	pool          *pgxpool.Pool
 	cfg           WriterConfig
 
@@ -144,7 +155,7 @@ type tableWriter struct {
 	st          TableStats
 }
 
-func newTableWriter(pool *pgxpool.Pool, cfg WriterConfig, table string, columns []string) *tableWriter {
+func newTableWriter(pool *pgxpool.Pool, cfg WriterConfig, table string, columns []string, retention time.Duration) *tableWriter {
 	cols := pgx.Identifier{columns[0]}.Sanitize()
 	for _, c := range columns[1:] {
 		cols += ", " + pgx.Identifier{c}.Sanitize()
@@ -155,7 +166,7 @@ func newTableWriter(pool *pgxpool.Pool, cfg WriterConfig, table string, columns 
 	insert := fmt.Sprintf(`WITH staged AS (DELETE FROM %s RETURNING %s) INSERT INTO %s (%s) SELECT %s FROM staged ON CONFLICT DO NOTHING`,
 		staging, cols, table, cols, cols)
 	return &tableWriter{
-		table: table, insert: insert, columns: columns, pool: pool, cfg: cfg,
+		table: table, insert: insert, columns: columns, retention: retention, pool: pool, cfg: cfg,
 		kick: make(chan struct{}, 1), closing: make(chan struct{}), done: make(chan struct{}),
 	}
 }
@@ -168,12 +179,25 @@ func (t *tableWriter) stats() TableStats {
 	return st
 }
 
-func (t *tableWriter) add(values []any, err error, low bool) {
+// inWindow reports whether a row at ts has a partition to go to.
+func (t *tableWriter) inWindow(ts time.Time) bool {
+	if t.retention <= 0 {
+		return true
+	}
+	from, to := t.cfg.Retention.window(t.retention, t.cfg.Clock.Now())
+	return !ts.Before(from) && ts.Before(to)
+}
+
+func (t *tableWriter) add(values []any, err error, low bool, ts time.Time) {
+	inWindow := err == nil && t.inWindow(ts)
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	switch {
 	case err != nil:
 		t.st.Rejected++
+		return
+	case !inWindow:
+		t.st.OutOfRange++
 		return
 	case t.closed:
 		t.st.Shed++
@@ -208,8 +232,28 @@ func (t *tableWriter) take() (high, low [][]any) {
 	high, t.high = t.high[:n:n], t.high[n:]
 	m := min(len(t.low), t.cfg.FlushRows-n)
 	low, t.low = t.low[:m:m], t.low[m:]
-	t.inFlight = n + m
+	// A row can expire while it waits, for example through retries; its
+	// partition may be gone by now.
+	high, low = t.dropExpiredLocked(high), t.dropExpiredLocked(low)
+	t.inFlight = len(high) + len(low)
 	return high, low
+}
+
+// timestampColumn is the index of timestamp in telemetryColumns and logColumns.
+const timestampColumn = 3
+
+// dropExpiredLocked removes, in place, the rows now outside the window and
+// counts them. t.mu must be held.
+func (t *tableWriter) dropExpiredLocked(rows [][]any) [][]any {
+	kept := rows[:0]
+	for _, row := range rows {
+		if t.inWindow(row[timestampColumn].(time.Time)) { //nolint:forcetypeassert // set by values()
+			kept = append(kept, row)
+		} else {
+			t.st.OutOfRange++
+		}
+	}
+	return kept
 }
 
 // putBackLocked returns rows a failed flush took to the front of the queue.

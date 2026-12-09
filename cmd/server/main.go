@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"drone-telemetry/internal/clock"
 	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/ingest"
 	"drone-telemetry/internal/obs"
@@ -27,15 +28,18 @@ type Config struct {
 	DatabaseURL       string // DATABASE_URL: PostgreSQL connection string
 	DBMaxConns        int    // DB_MAX_CONNS: connection pool size
 	Writer            store.WriterConfig
-	HTTPAddr          string        // HTTP_ADDR: agent, REST and WebSocket traffic
-	IngestMaxBody     int64         // INGEST_MAX_BODY_BYTES: largest ingest body as sent (compressed)
-	IngestMaxInflated int64         // INGEST_MAX_DECOMPRESSED_BYTES: largest a gzipped body may decompress to
-	IngestReadTimeout time.Duration // INGEST_READ_TIMEOUT: time allowed to read one ingest body
-	IdleTimeout       time.Duration // HTTP_IDLE_TIMEOUT: how long an idle keep-alive connection stays open
-	WSClientBuffer    int           // WS_CLIENT_BUFFER: messages queued per dashboard client
-	WSAllowedOrigins  []string      // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
-	ShutdownTimeout   time.Duration // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
-	LogLevel          string        // LOG_LEVEL: debug, info, warn or error; debug logs every batch
+	Retention         store.Retention // TELEMETRY_RETENTION, LOG_RETENTION, PARTITIONS_AHEAD
+	PartitionUpkeep   time.Duration   // PARTITION_UPKEEP_INTERVAL: how often partitions are made and dropped; under 1h
+	PartitionLock     time.Duration   // PARTITION_LOCK_TIMEOUT: how long upkeep waits for a table lock
+	HTTPAddr          string          // HTTP_ADDR: agent, REST and WebSocket traffic
+	IngestMaxBody     int64           // INGEST_MAX_BODY_BYTES: largest ingest body as sent (compressed)
+	IngestMaxInflated int64           // INGEST_MAX_DECOMPRESSED_BYTES: largest a gzipped body may decompress to
+	IngestReadTimeout time.Duration   // INGEST_READ_TIMEOUT: time allowed to read one ingest body
+	IdleTimeout       time.Duration   // HTTP_IDLE_TIMEOUT: how long an idle keep-alive connection stays open
+	WSClientBuffer    int             // WS_CLIENT_BUFFER: messages queued per dashboard client
+	WSAllowedOrigins  []string        // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
+	ShutdownTimeout   time.Duration   // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
+	LogLevel          string          // LOG_LEVEL: debug, info, warn or error; debug logs every batch
 }
 
 func loadConfig(env *config.Env) (Config, error) {
@@ -47,6 +51,13 @@ func loadConfig(env *config.Env) (Config, error) {
 			FlushRows:     env.Int("DB_FLUSH_ROWS", 5000, 1),
 			QueueRows:     env.Int("DB_QUEUE_ROWS", 50000, 1),
 		},
+		Retention: store.Retention{
+			Telemetry: env.Duration("TELEMETRY_RETENTION", 6*time.Hour),
+			Logs:      env.Duration("LOG_RETENTION", 2*time.Hour),
+			Ahead:     env.Int("PARTITIONS_AHEAD", 3, 1),
+		},
+		PartitionUpkeep:   env.Duration("PARTITION_UPKEEP_INTERVAL", 5*time.Minute),
+		PartitionLock:     env.Duration("PARTITION_LOCK_TIMEOUT", 2*time.Second),
 		HTTPAddr:          env.String("HTTP_ADDR", ":8080"),
 		IngestMaxBody:     int64(env.Bytes("INGEST_MAX_BODY_BYTES", 1<<20)),
 		IngestMaxInflated: int64(env.Bytes("INGEST_MAX_DECOMPRESSED_BYTES", 16<<20)),
@@ -57,7 +68,12 @@ func loadConfig(env *config.Env) (Config, error) {
 		ShutdownTimeout:   env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 	}
-	return cfg, env.Err()
+	err := env.Err()
+	if cfg.PartitionUpkeep >= time.Hour {
+		// The writer's window counts on partitions made within the last hour.
+		err = errors.Join(err, fmt.Errorf("PARTITION_UPKEEP_INTERVAL=%v: want less than 1h", cfg.PartitionUpkeep))
+	}
+	return cfg, err
 }
 
 func main() {
@@ -113,8 +129,21 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		return err
 	}
 	logger.Info("database schema up to date")
+	// Partitions for the current hours exist before the first row arrives.
+	keeper := &store.PartitionKeeper{
+		Pool: pool, Retention: cfg.Retention, Interval: cfg.PartitionUpkeep, LockTimeout: cfg.PartitionLock,
+		Clock: clock.Real(), Logger: logger,
+	}
+	if err = keeper.Upkeep(ctx, time.Now()); err != nil {
+		return err
+	}
+	keeperCtx, stopKeeper := context.WithCancel(ctx)
+	keeperDone := make(chan struct{})
+	go func() { keeper.Run(keeperCtx); close(keeperDone) }()
+	defer func() { stopKeeper(); <-keeperDone }()
 
 	writerCfg := cfg.Writer
+	writerCfg.Retention = cfg.Retention
 	writerCfg.Logger = logger
 	writer := store.NewWriter(pool, writerCfg)
 	writer.Start(ctx)

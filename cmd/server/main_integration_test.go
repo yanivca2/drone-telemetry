@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/jackc/pgx/v5"
 
+	"drone-telemetry/internal/store"
 	"drone-telemetry/internal/testutil"
 	"drone-telemetry/internal/testutil/pgtest"
 	"drone-telemetry/internal/testutil/wstest"
@@ -60,6 +62,16 @@ func TestRunMigratesTheDatabase(t *testing.T) {
 	}
 	if tables != 6 {
 		t.Fatalf("tables after startup = %d, want 6", tables)
+	}
+	// Partitions for the current hour are made at startup.
+	hour := time.Now().UTC().Format("2006010215")
+	var current bool
+	if err := conn.QueryRow(t.Context(), `SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL`,
+		"telemetry_p"+hour, "logs_p"+hour).Scan(&current); err != nil {
+		t.Fatal(err)
+	}
+	if !current {
+		t.Fatal("no partitions for the current hour after startup")
 	}
 }
 
@@ -139,5 +151,26 @@ func TestMainExitsCleanlyOnSIGTERM(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %s:\n%s", want, out)
 		}
+	}
+}
+
+func TestRunFailsWhenPartitionsCannotBeMade(t *testing.T) {
+	cfg := dbConfig(t)
+	if err := store.MigrateUp(t.Context(), cfg.DatabaseURL); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(t.Context(), cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	// A partition under another name already holds the current hour.
+	hour := time.Now().UTC().Truncate(time.Hour)
+	if _, err := conn.Exec(t.Context(), fmt.Sprintf(`CREATE TABLE logs_other PARTITION OF logs FOR VALUES FROM ('%s') TO ('%s')`,
+		hour.Format(time.RFC3339), hour.Add(time.Hour).Format(time.RFC3339))); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil || !strings.Contains(err.Error(), "partitions of logs") {
+		t.Fatalf("run = %v, want a partition error", err)
 	}
 }
