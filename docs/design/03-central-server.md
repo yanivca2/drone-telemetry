@@ -202,7 +202,7 @@ One connection per browser tab carries every live stream that tab subscribes to.
 | `fleet` | Drone status, battery and alert-count deltas, plus a fleet summary (counts) every `FLEET_SUMMARY_INTERVAL` (1 s) | Coalesced: every `FLEET_DELTA_INTERVAL` (250 ms), only the newest change per drone | Send `resync`; the client reloads `/api/drones` |
 | `alerts` | Alert opened, updated, acknowledged, resolved | None needed (low volume) | Send `resync`; the client reloads `/api/alerts` |
 | `commands` | Command state transitions | None needed (low volume) | Send `resync` |
-| `logs` | Log lines matching the filter | Max 200 per second per subscription | Skip lines; send `skipped` with a count |
+| `logs` | Log lines matching the filter | Max 200 per second per subscription (`WS_LOG_RATE`): the first 200 of each one-second window, so a storm shows one "lines skipped" divider a second, not one between every two lines | Skip lines; send `skipped` with a count |
 | `telemetry` | Every accepted frame of one drone (Drone Inspector), late ones included, each with `class`: `current`, `stale` or `history` (the shard's classification). Duplicates are never streamed | One drone only | Skip frames |
 
 A drone's state on the `fleet` stream is `{"kind": "drone", "drone_id", "status", "flight_status", "battery_pct", "motor_temp_c", "open_alerts", "last_seen_at", "version"}`, where `version` is its view's `updated_at` (UTC wall time), strictly increasing per drone, for the dashboard's version checks. Each interval's changes go to a fleet subscription without a filter as one event, `{"kind": "drones", "drones": [ … ]}`, in drone order, so a tick in which the whole fleet changed still costs a client one buffer slot; a subscription with a `drone_id` filter gets that drone's state alone. `{"kind": "summary", "total", "online", "offline", "unknown", "active_alerts", "at"}` is the fleet's counts, sent to subscriptions without a filter.
@@ -296,7 +296,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `DRONE_ROW_INTERVAL` | `5s` | Least time between writes of a drone's latest frame and location to its row |
 | `COMMAND_TIMEOUT` | `30s` | Deadline to reach a final state |
 | `ALERT_RULES_FILE` | `/config/alerts.yaml` | Alert rules |
-| `WS_CLIENT_BUFFER` / `WS_LOG_RATE` | `1024` / `200/s` | Per-client buffer and log rate |
+| `WS_CLIENT_BUFFER` / `WS_LOG_RATE` | `1024` / `200/s` | Per-client buffer, and the log lines one `logs` subscription is sent per second (the first that many of each one-second window; the rest are reported as `skipped`) |
 | `WS_PING_INTERVAL` / `WS_WRITE_TIMEOUT` | `15s` / `10s` | How often each dashboard client is pinged (two missed pongs close it), and how long one write to it may take |
 | `WS_MAX_SUBSCRIPTIONS` | `64` | Subscriptions one connection may hold |
 | `API_PAGE_SIZE` / `API_DB_TIMEOUT` | `100` / `5s` | Drones per page of `GET /api/drones`, and the time a dashboard request's database query (an area search) may take before it answers `503` |

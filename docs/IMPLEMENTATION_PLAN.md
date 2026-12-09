@@ -376,7 +376,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As an operator, I tail logs from the whole fleet or one drone, filter by severity, source and device, and pause or scroll back. The page stays fast during a log storm.
 
-- [ ] **E7.1 Logs stream on the server**
+- [x] **E7.1 Logs stream on the server**
 
   The `logs` stream filters on `drone_id`, minimum level and `source` before sending. Each subscription is capped at 200 lines per second; anything over is counted and reported as `skipped`. Lines older than `STALE_AFTER` carry `late: true`.
 

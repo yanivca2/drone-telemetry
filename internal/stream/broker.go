@@ -62,6 +62,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"drone-telemetry/internal/clock"
 	"drone-telemetry/internal/contract"
 )
 
@@ -112,6 +113,9 @@ const (
 	// DefaultWriteTimeout bounds one write to a client; a client that takes
 	// longer is disconnected.
 	DefaultWriteTimeout = 10 * time.Second
+	// DefaultLogRate is the most log lines per second one logs subscription
+	// is sent (WS_LOG_RATE); the rest are reported as skipped.
+	DefaultLogRate = 200
 )
 
 // logLevels are the levels a logs subscription may filter on.
@@ -168,7 +172,13 @@ type Config struct {
 	MaxSubscriptions int
 	// WriteTimeout bounds one write to a client. Default 10 s.
 	WriteTimeout time.Duration
-	Logger       *slog.Logger
+	// LogRate caps each logs subscription at this many lines in each
+	// one-second window (WS_LOG_RATE). Lines over it are counted into its
+	// skipped markers. Default 200.
+	LogRate int
+	// Clock times the log rate cap. Default the real clock.
+	Clock  clock.Clock
+	Logger *slog.Logger
 }
 
 // Broker fans published events out to the subscriptions that match them.
@@ -191,6 +201,36 @@ type subscription struct {
 	severity map[string]bool // nil: every level
 	client   *client
 	active   atomic.Bool // false once unsubscribed: its queued events are not sent
+	limit    *rateLimit  // the log rate cap; nil on other streams
+}
+
+// rateLimit lets through the first rate lines of each one-second window and
+// drops the rest of that window. A fixed window, rather than a steady
+// trickle, keeps a storm's drops together: the log view shows one "lines
+// skipped" divider per second, not one between every two lines.
+type rateLimit struct {
+	mu    sync.Mutex
+	rate  int
+	start time.Time // the current window's start
+	sent  int       // lines let through in it
+}
+
+func newRateLimit(perSecond int, now time.Time) *rateLimit {
+	return &rateLimit{rate: perSecond, start: now}
+}
+
+// allow reports whether a line at now fits its window's cap.
+func (l *rateLimit) allow(now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if now.Sub(l.start) >= time.Second {
+		l.start, l.sent = now, 0
+	}
+	if l.sent >= l.rate {
+		return false
+	}
+	l.sent++
+	return true
 }
 
 // matches reports whether an item with this level and source passes the
@@ -245,6 +285,12 @@ func New(cfg Config) *Broker {
 	if cfg.WriteTimeout <= 0 {
 		cfg.WriteTimeout = DefaultWriteTimeout
 	}
+	if cfg.LogRate <= 0 {
+		cfg.LogRate = DefaultLogRate
+	}
+	if cfg.Clock == nil {
+		cfg.Clock = clock.Real()
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.Default()
 	}
@@ -281,6 +327,10 @@ func (b *Broker) publishTo(stream string, keys []string, level, source string, d
 	for _, key := range keys {
 		for s := range byDrone[key] {
 			if !s.matches(level, source) {
+				continue
+			}
+			if s.limit != nil && !s.limit.allow(b.cfg.Clock.Now()) {
+				s.client.overRate(s) // reported as skipped, like any drop
 				continue
 			}
 			if raw == nil {
@@ -322,6 +372,13 @@ func (c *client) enqueue(s *subscription, data json.RawMessage) {
 	default:
 		c.drop(s)
 	}
+}
+
+// overRate records a line of s dropped by the log rate cap.
+func (c *client) overRate(s *subscription) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.drop(s)
 }
 
 // drop records a dropped event of s: a skipped count to queue when there is
@@ -572,6 +629,9 @@ func (b *Broker) subscribe(c *client, s *subscription) error {
 		byDrone = make(map[string]map[*subscription]struct{})
 		b.index[s.stream] = byDrone
 	}
+	if s.stream == StreamLogs {
+		s.limit = newRateLimit(b.cfg.LogRate, b.cfg.Clock.Now())
+	}
 	subs := byDrone[s.filter.DroneID]
 	if subs == nil {
 		subs = make(map[*subscription]struct{})
@@ -665,6 +725,10 @@ func (b *Broker) writeLoop(ctx context.Context, c *client, write func(Message) e
 	// protocol's pings, tell a quiet connection from a dead one.
 	heartbeat := time.NewTicker(b.cfg.PingInterval)
 	defer heartbeat.Stop()
+	// Lines the log rate cap dropped while the queue was empty have no take
+	// to bring their marker out; once a second, whatever is owed goes in.
+	markers := b.cfg.Clock.NewTicker(time.Second)
+	defer markers.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -675,6 +739,10 @@ func (b *Broker) writeLoop(ctx context.Context, c *client, write func(Message) e
 			}
 		case <-c.notify:
 			if !sendAll(c.resyncsNow()) {
+				return
+			}
+		case <-markers.C():
+			if !sendAll(c.afterTake()) {
 				return
 			}
 		case m := <-c.send:

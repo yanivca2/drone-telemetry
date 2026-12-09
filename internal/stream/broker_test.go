@@ -473,7 +473,7 @@ func TestAnEventGoesInBehindItsSubscriptionsOwedMarker(t *testing.T) {
 // marker is followed by up to half a buffer of them, not by more markers.
 // The counts still add up to the drops.
 func TestAnOverloadedClientStillGetsEvents(t *testing.T) {
-	b := New(Config{ClientBuffer: 64})
+	b := New(Config{ClientBuffer: 64, LogRate: 1 << 30}) // the client, not the rate cap, is the limit here
 	c := newClient(nil, 64)
 	b.clients[c] = struct{}{}
 	if err := b.handle(c, []byte(`{"type":"subscribe","sub":"l","stream":"logs"}`)); err != nil {
@@ -1066,5 +1066,116 @@ func TestUnreadRefusalsAreBounded(t *testing.T) {
 	c.resyncsNow() // read: room again
 	if err := b.handle(c, bad); err != nil {
 		t.Fatalf("after reading: %v", err)
+	}
+}
+
+// The "Done when" check for the rate cap: each logs subscription gets at most
+// LogRate lines a second; the rest are reported as skipped, the divider
+// right where they were dropped, and the count starts over each second.
+// Other streams are not capped.
+func TestLogsAreCappedPerSubscriptionAndSecond(t *testing.T) {
+	clk := testutil.NewFakeClock(time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC))
+	b, url := newTestBroker(t, Config{ClientBuffer: 64, LogRate: 3, Clock: clk})
+	ws := dial(t, b, url)
+	subscribe(t, b, ws, "l", StreamLogs, nil)
+	subscribe(t, b, ws, "w", StreamLogs, Filter{Severity: []string{"WARN"}}) // its own cap
+	subscribe(t, b, ws, "f", StreamFleet, nil)
+	line := func(n int, level string) logLine {
+		return logLine{Drone: "drn-0001", Level: level, Text: fmt.Sprint(n)}
+	}
+
+	for n := 1; n <= 5; n++ {
+		b.Publish(StreamLogs, line(n, "INFO"))
+	}
+	b.Publish(StreamLogs, line(6, "WARN")) // over l's cap, within w's
+	for n := range 5 {
+		b.Publish(StreamFleet, n) // not capped
+	}
+	// Where l's divider falls among the other subscriptions' messages
+	// depends on when the writer first takes one; within l it is exact.
+	bySub := map[string][]string{}
+	for i := range 10 {
+		m := readMessage(t, ws)
+		if m.Seq != int64(i+1) {
+			t.Fatalf("message %d has seq %d", i, m.Seq)
+		}
+		d := m.Type
+		switch m.Type {
+		case TypeEvent:
+			var l logLine
+			if json.Unmarshal(m.Data, &l) == nil && l.Text != "" {
+				d = l.Text
+			} else {
+				d = string(m.Data)
+			}
+		case TypeSkipped:
+			d = fmt.Sprintf("skipped %d", m.Count)
+		}
+		bySub[m.Sub] = append(bySub[m.Sub], d)
+	}
+	if fmt.Sprint(bySub) != "map[f:[0 1 2 3 4] l:[1 2 3 skipped 3] w:[6]]" {
+		t.Fatalf("got %v", bySub)
+	}
+
+	// A new second: three more, after the divider for the line dropped
+	// just before.
+	b.Publish(StreamLogs, line(7, "INFO")) // still the first second: dropped
+	clk.Advance(time.Second)
+	for n := 8; n <= 9; n++ {
+		b.Publish(StreamLogs, line(n, "INFO"))
+	}
+	var got []string
+	for range 3 {
+		got = append(got, describeEvent(readMessage(t, ws)))
+	}
+	if want := []string{"11 skipped l/logs 1", "12 l/logs 8", "13 l/logs 9"}; !slices.Equal(got, want) {
+		t.Fatalf("second window: got %q\nwant %q", got, want)
+	}
+	ws.ExpectNoMessage(50 * time.Millisecond)
+}
+
+// Lines the cap dropped in a burst that is followed by silence are still
+// reported: within a second, with nothing else sent.
+func TestCappedLinesAreReportedEvenWhenNothingFollows(t *testing.T) {
+	clk := testutil.NewFakeClock(time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC))
+	b, url := newTestBroker(t, Config{ClientBuffer: 64, LogRate: 3, Clock: clk})
+	ws := dial(t, b, url)
+	subscribe(t, b, ws, "l", StreamLogs, nil)
+	for n := 1; n <= 5; n++ {
+		b.Publish(StreamLogs, logLine{Drone: "drn-0001", Text: fmt.Sprint(n)})
+	}
+	var got []string
+	for range 3 {
+		got = append(got, describeEvent(readMessage(t, ws)))
+	}
+	if want := []string{"1 l/logs 1", "2 l/logs 2", "3 l/logs 3"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q", got)
+	}
+	clk.WaitForWaiters(t, 1, 2*time.Second)
+	clk.Advance(time.Second)
+	if m := readMessage(t, ws); m.Type != TypeSkipped || m.Sub != "l" || m.Count != 2 || m.Seq != 4 {
+		t.Fatalf("got %+v, want the divider for 2 lines", m)
+	}
+}
+
+// A write that fails on the once-a-second marker tick stops the writer.
+func TestWriterStopsWhenAWriteFailsOnTheMarkerTick(t *testing.T) {
+	clk := testutil.NewFakeClock(time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC))
+	b := New(Config{ClientBuffer: 1, Clock: clk})
+	c := newClient(nil, 1)
+	s := &subscription{id: "f", stream: StreamFleet, client: c}
+	s.active.Store(true)
+	c.resync[s] = true // pending, without a wake-up
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.writeLoop(t.Context(), c, func(Message) error { return errors.New("connection reset") })
+	}()
+	clk.WaitForWaiters(t, 1, 2*time.Second)
+	clk.Advance(time.Second)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer kept going after a failed write")
 	}
 }

@@ -112,5 +112,20 @@ func (e *Env) Bytes(name string, def int) int {
 	return n * unit
 }
 
+// Rate returns the variable as a positive number per second, written "200/s"
+// or "200", or def.
+func (e *Env) Rate(name string, def int) int {
+	v, ok := e.raw(name)
+	if !ok {
+		return def
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(v), "/s")))
+	if err != nil || n <= 0 {
+		e.fail(name, v, "a positive rate such as 200/s")
+		return def
+	}
+	return n
+}
+
 // Err returns every parse error so far, joined, or nil.
 func (e *Env) Err() error { return errors.Join(e.errs...) }

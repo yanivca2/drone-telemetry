@@ -137,7 +137,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.DroneRowInterval != 5*time.Second || cfg.ClockSkewMax != 5*time.Minute ||
 		cfg.ClockSkewLog != time.Hour || cfg.OfflineAfter != 10*time.Second || cfg.PresenceSweep != time.Second ||
 		cfg.WSPingInterval != 15*time.Second || cfg.WSWriteTimeout != 10*time.Second || cfg.WSMaxSubs != 64 ||
-		cfg.FleetDeltas != 250*time.Millisecond || cfg.FleetSummary != time.Second || cfg.APIPageSize != 100 || cfg.APIDBTimeout != 5*time.Second {
+		cfg.FleetDeltas != 250*time.Millisecond || cfg.FleetSummary != time.Second || cfg.APIPageSize != 100 || cfg.APIDBTimeout != 5*time.Second || cfg.WSLogRate != 200 {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {

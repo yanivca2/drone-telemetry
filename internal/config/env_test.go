@@ -74,3 +74,21 @@ func TestReportsEveryBadValueAndKeepsDefaults(t *testing.T) {
 		}
 	}
 }
+
+func TestParsesRates(t *testing.T) {
+	for in, want := range map[string]int{"200/s": 200, "50": 50, "7 /s": 7, "9/s\t": 9} {
+		e := FromMap(map[string]string{"R": in})
+		if got := e.Rate("R", 0); got != want || e.Err() != nil {
+			t.Errorf("Rate(%q) = %d, %v; want %d", in, got, e.Err(), want)
+		}
+	}
+	if got := FromMap(nil).Rate("R", 200); got != 200 {
+		t.Errorf("unset: %d", got)
+	}
+	for _, bad := range []string{"0/s", "-5", "fast", "10/min"} {
+		e := FromMap(map[string]string{"R": bad})
+		if got := e.Rate("R", 9); got != 9 || e.Err() == nil || !strings.Contains(e.Err().Error(), "R=") {
+			t.Errorf("Rate(%q) = %d, %v; want the default and an error", bad, got, e.Err())
+		}
+	}
+}

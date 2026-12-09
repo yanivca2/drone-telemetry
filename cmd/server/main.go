@@ -52,6 +52,7 @@ type Config struct {
 	WSPingInterval    time.Duration   // WS_PING_INTERVAL: how often dashboard clients are pinged; two missed pongs close one
 	WSWriteTimeout    time.Duration   // WS_WRITE_TIMEOUT: time allowed for one write to a dashboard client
 	WSMaxSubs         int             // WS_MAX_SUBSCRIPTIONS: subscriptions one dashboard connection may hold
+	WSLogRate         int             // WS_LOG_RATE: log lines per second one logs subscription is sent
 	FleetDeltas       time.Duration   // FLEET_DELTA_INTERVAL: how often each changed drone's newest state goes to the fleet stream
 	FleetSummary      time.Duration   // FLEET_SUMMARY_INTERVAL: how often the fleet's counts go to the fleet stream
 	APIPageSize       int             // API_PAGE_SIZE: drones per page of GET /api/drones
@@ -95,6 +96,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		WSPingInterval:    env.Duration("WS_PING_INTERVAL", stream.DefaultPingInterval),
 		WSWriteTimeout:    env.Duration("WS_WRITE_TIMEOUT", stream.DefaultWriteTimeout),
 		WSMaxSubs:         env.Int("WS_MAX_SUBSCRIPTIONS", stream.DefaultMaxSubscriptions, 1),
+		WSLogRate:         env.Rate("WS_LOG_RATE", stream.DefaultLogRate),
 		FleetDeltas:       env.Duration("FLEET_DELTA_INTERVAL", stream.DefaultDeltaInterval),
 		FleetSummary:      env.Duration("FLEET_SUMMARY_INTERVAL", stream.DefaultSummaryInterval),
 		APIPageSize:       env.Int("API_PAGE_SIZE", api.DefaultPageSize, 1),
@@ -227,7 +229,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	logger.Info("drones loaded", "drones", len(stored))
 	broker := stream.New(stream.Config{
 		ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, PingInterval: cfg.WSPingInterval,
-		WriteTimeout: cfg.WSWriteTimeout, MaxSubscriptions: cfg.WSMaxSubs, Logger: logger,
+		WriteTimeout: cfg.WSWriteTimeout, MaxSubscriptions: cfg.WSMaxSubs, LogRate: cfg.WSLogRate, Logger: logger,
 	})
 	// The fleet feed coalesces the shards' drone deltas and adds the
 	// summary, which it reads from the shards it feeds.
