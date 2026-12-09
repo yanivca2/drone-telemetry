@@ -25,7 +25,7 @@ describe("FleetDashboard", () => {
   test("shows the counts and every drone from the snapshot", async () => {
     renderWithShell(<FleetDashboard />);
     expect(await screen.findByText("drn-0001")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Total3Online1Offline1Active alerts0");
+    expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Total3Online1Offline1Open alerts00 unacknowledged");
     expect(rowIds()).toEqual(["drn-0001", "drn-0002", "drn-0003"]);
     expect(screen.getByRole("heading", { name: /Drones/ })).toHaveTextContent("3 shown");
   });

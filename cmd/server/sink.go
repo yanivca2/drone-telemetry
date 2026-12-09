@@ -3,6 +3,7 @@ package main
 import (
 	"time"
 
+	"drone-telemetry/internal/alerts"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/fleet"
 	"drone-telemetry/internal/shard"
@@ -15,6 +16,7 @@ var (
 	_ stream.Filterable = shard.LogEvent{}
 	_ stream.Filterable = shard.FrameEvent{}
 	_ stream.Filterable = shard.DroneDelta{}
+	_ stream.Filterable = shard.AlertEvent{}
 )
 
 // storeSink passes the shards' rows to the database writers, keeping the
@@ -22,7 +24,10 @@ var (
 type storeSink struct {
 	rows   *store.Writer
 	drones *store.DroneWriter
+	alerts *store.AlertWriter
 }
+
+func (s storeSink) Alert(c alerts.Change) { s.alerts.Add(c) }
 
 func (s storeSink) Telemetry(droneID string, f *fleet.Frame, receivedAt time.Time) {
 	s.rows.AddTelemetry(store.TelemetryRow{DroneID: droneID, BootID: f.BootID, ReceivedAt: receivedAt, TelemetryFrame: f.TelemetryFrame})
@@ -43,11 +48,12 @@ func (s storeSink) Drone(r shard.DroneRow) {
 	s.drones.Add(u)
 }
 
-// knownDrones turns the drones' stored rows into the shards' starting state.
-func knownDrones(stored []store.StoredDrone) []shard.KnownDrone {
+// knownDrones turns the drones' stored rows and open alerts into the shards'
+// starting state.
+func knownDrones(stored []store.StoredDrone, open map[string][]alerts.Alert) []shard.KnownDrone {
 	known := make([]shard.KnownDrone, 0, len(stored))
 	for _, d := range stored {
-		k := shard.KnownDrone{DroneID: d.DroneID, FirmwareVer: d.FirmwareVer, LastSeenAt: d.LastSeenAt}
+		k := shard.KnownDrone{DroneID: d.DroneID, FirmwareVer: d.FirmwareVer, LastSeenAt: d.LastSeenAt, OpenAlerts: open[d.DroneID]}
 		if d.Latest != nil {
 			k.Latest = &fleet.Frame{BootID: d.Latest.BootID, TelemetryFrame: d.Latest.TelemetryFrame}
 		}

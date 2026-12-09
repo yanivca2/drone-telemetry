@@ -32,6 +32,18 @@ describe("ApiClient", () => {
     expect((await client.allDrones()).map((d) => d.drone_id)).toEqual(["a", "b", "c", "d"]);
   });
 
+  test("keeps a drone listed on two pages once, at its newer version", async () => {
+    const d = (id: string, version: string, battery: number) => ({ kind: "drone", drone_id: id, status: "ONLINE", open_alerts: 0, battery_pct: battery, version });
+    msw.use(
+      http.get(`${BASE}/api/drones`, ({ request }) =>
+        new URL(request.url).searchParams.get("cursor") === null
+          ? HttpResponse.json({ drones: [d("a", "2026-12-09T10:00:01Z", 10), d("b", "2026-12-09T10:00:05Z", 20)], next_cursor: "p2" })
+          : HttpResponse.json({ drones: [d("a", "2026-12-09T10:00:02Z", 11), d("b", "2026-12-09T10:00:04Z", 21)], next_cursor: null }),
+      ),
+    );
+    expect((await client.allDrones()).map((x) => `${x.drone_id}:${x.battery_pct}`)).toEqual(["a:11", "b:20"]);
+  });
+
   test("gets the summary and one drone, its ID escaped", async () => {
     msw.use(
       http.get(`${BASE}/api/fleet/summary`, () => HttpResponse.json({ total: 3 })),

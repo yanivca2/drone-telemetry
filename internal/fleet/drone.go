@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"drone-telemetry/internal/alerts"
 	"drone-telemetry/internal/contract"
 )
 
@@ -243,6 +244,36 @@ type DroneView struct {
 	// the latest frame, or before the first frame the newest boot seen. Nil
 	// before the first batch.
 	Dropped *BootDrops
+	// Alerts are the drone's open alerts (Active or Acknowledged), by rule;
+	// set by its shard worker.
+	Alerts []alerts.Alert
+}
+
+// OpenAlerts returns how many open alerts the drone has.
+func (v *DroneView) OpenAlerts() int { return len(v.Alerts) }
+
+// UnacknowledgedAlerts returns how many of the drone's open alerts are
+// still Active.
+func (v *DroneView) UnacknowledgedAlerts() int {
+	n := 0
+	for i := range v.Alerts {
+		if v.Alerts[i].Status == alerts.StatusActive {
+			n++
+		}
+	}
+	return n
+}
+
+// WorstSeverity returns the most severe of the drone's open alerts'
+// severities, or "" with none open.
+func (v *DroneView) WorstSeverity() string {
+	worst := ""
+	for i := range v.Alerts {
+		if alerts.SeverityRank(v.Alerts[i].Severity) > alerts.SeverityRank(worst) {
+			worst = v.Alerts[i].Severity
+		}
+	}
+	return worst
 }
 
 // View returns a copy of the state that shares nothing with it.

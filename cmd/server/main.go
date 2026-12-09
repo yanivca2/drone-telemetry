@@ -67,6 +67,7 @@ type Config struct {
 	APILogLimitMax    int             // API_LOG_LIMIT_MAX: the largest page GET /api/logs returns
 	WSAllowedOrigins  []string        // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
 	AlertRulesFile    string          // ALERT_RULES_FILE: the alert rules (alerts.yaml)
+	AlertPublish      time.Duration   // ALERT_PUBLISH_INTERVAL: least time between two published updates of one open alert
 	ShutdownTimeout   time.Duration   // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
 	LogLevel          string          // LOG_LEVEL: debug, info, warn or error; debug logs every batch
 }
@@ -113,6 +114,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		APILogLimitMax:    env.Int("API_LOG_LIMIT_MAX", api.DefaultLogLimitMax, 1),
 		WSAllowedOrigins:  env.List("WS_ALLOWED_ORIGINS", []string{"localhost:3000", "127.0.0.1:3000"}),
 		AlertRulesFile:    env.String("ALERT_RULES_FILE", "/config/alerts.yaml"),
+		AlertPublish:      env.Duration("ALERT_PUBLISH_INTERVAL", shard.DefaultAlertPublishInterval),
 		ShutdownTimeout:   env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 	}
@@ -127,6 +129,15 @@ func loadConfig(env *config.Env) (Config, error) {
 		err = errors.Join(err, fmt.Errorf("PARTITION_UPKEEP_INTERVAL=%v: want less than 1h", cfg.PartitionUpkeep))
 	}
 	return cfg, err
+}
+
+// countAlerts counts the alerts of every drone.
+func countAlerts(byDrone map[string][]alerts.Alert) int {
+	n := 0
+	for _, a := range byDrone {
+		n += len(a)
+	}
+	return n
 }
 
 func main() {
@@ -239,13 +250,19 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		_ = drones.Close(closeCtx)
 	}()
 
-	// Every drone the database knows starts UNKNOWN with its stored state,
-	// before any batch can arrive.
+	alertWriter := store.NewAlertWriter(pool, cfg.Writer.FlushInterval, logger)
+
+	// Every drone the database knows starts UNKNOWN with its stored state
+	// and open alerts, before any batch can arrive.
 	stored, err := store.LoadDrones(ctx, pool)
 	if err != nil {
 		return err
 	}
-	logger.Info("drones loaded", "drones", len(stored))
+	open, err := store.LoadOpenAlerts(ctx, pool)
+	if err != nil {
+		return err
+	}
+	logger.Info("drones loaded", "drones", len(stored), "open_alerts", countAlerts(open))
 	broker := stream.New(stream.Config{
 		ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, PingInterval: cfg.WSPingInterval,
 		WriteTimeout: cfg.WSWriteTimeout, MaxSubscriptions: cfg.WSMaxSubs, LogRate: cfg.WSLogRate, Logger: logger,
@@ -259,9 +276,20 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	shards = shard.New(shard.Config{
 		Count: cfg.ShardCount, Inbox: cfg.ShardInbox, StaleAfter: cfg.StaleAfter, DedupKeys: cfg.DedupKeys,
 		RowInterval: cfg.DroneRowInterval, ClockSkewLogInterval: cfg.ClockSkewLog, OfflineAfter: cfg.OfflineAfter, SweepInterval: cfg.PresenceSweep,
-		Known: knownDrones(stored), Sink: storeSink{rows: writer, drones: drones}, Publisher: feed,
+		Known: knownDrones(stored, open), Rules: rules, AlertPublishInterval: cfg.AlertPublish,
+		Sink: storeSink{rows: writer, drones: drones, alerts: alertWriter}, Publisher: feed,
 		Clock: clock.Real(), Logger: logger,
 	})
+	// An alert insert that meets another open alert hands that one to the
+	// shards to adopt. Started after the shards; stopped after them, so it
+	// writes what they changed last.
+	alertWriter.Conflict = shards.Adopt
+	alertWriter.Start(ctx)
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+		_ = alertWriter.Close(closeCtx)
+	}()
 	// The feed outlives ctx: it stops after the shards (deferred first, so
 	// it runs last). Its final flush may find the clients already closed;
 	// they reload /api/drones when they reconnect.
@@ -322,12 +350,13 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	// queued.
 	shutdownErr := srv.Shutdown(shutdownCtx)
 	shutdownErr = errors.Join(shutdownErr, shards.Close(shutdownCtx))
-	var droneErr error
+	var droneErr, alertErr error
 	var writers sync.WaitGroup
 	writers.Go(func() { droneErr = drones.Close(shutdownCtx) })
+	writers.Go(func() { alertErr = alertWriter.Close(shutdownCtx) })
 	shutdownErr = errors.Join(shutdownErr, writer.Close(shutdownCtx))
 	writers.Wait()
-	shutdownErr = errors.Join(shutdownErr, droneErr)
+	shutdownErr = errors.Join(shutdownErr, droneErr, alertErr)
 	<-closed
 	if err := shutdownErr; err != nil {
 		return fmt.Errorf("shutdown: %w", err)

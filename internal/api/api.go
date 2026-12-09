@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -178,7 +179,54 @@ type listQuery struct {
 	q        string                  // lower case; "": any
 	hasAlert *bool
 	area     map[string]bool // nil: anywhere
-	after    string          // the cursor: list drones after this ID
+	after    *listKey        // the cursor: list drones after this position
+}
+
+// listKey is a drone's place in the list: worst open-alert severity first,
+// then most open alerts, then drone ID.
+type listKey struct {
+	rank, open int
+	id         string
+}
+
+func keyOf(v *fleet.DroneView) listKey {
+	return listKey{rank: alerts.SeverityRank(v.WorstSeverity()), open: v.OpenAlerts(), id: v.DroneID}
+}
+
+// compare orders keys as the list does.
+func (k listKey) compare(o listKey) int {
+	switch {
+	case k.rank != o.rank:
+		return o.rank - k.rank
+	case k.open != o.open:
+		return o.open - k.open
+	default:
+		return strings.Compare(k.id, o.id)
+	}
+}
+
+// cursor encodes the key as a next_cursor: a position in the list, not a
+// drone, so the drone it was taken from changing does not move it.
+func (k listKey) cursor() string {
+	return base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, "%d.%d.%s", k.rank, k.open, k.id))
+}
+
+func parseCursor(raw string) (*listKey, error) {
+	bad := errors.New("cursor: not one this API gave out")
+	b, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, bad
+	}
+	parts := strings.SplitN(string(b), ".", 3)
+	if len(parts) != 3 {
+		return nil, bad
+	}
+	rank, err1 := strconv.Atoi(parts[0])
+	open, err2 := strconv.Atoi(parts[1])
+	if err1 != nil || err2 != nil || rank < 0 || rank > 2 || open < 0 || !contract.ValidDroneID(parts[2]) {
+		return nil, bad
+	}
+	return &listKey{rank: rank, open: open, id: parts[2]}, nil
 }
 
 func (a *api) drones(w http.ResponseWriter, r *http.Request) {
@@ -207,27 +255,38 @@ func (a *api) drones(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	page := dronePage{Drones: []shard.DroneDelta{}}
+	// Sorted as the Fleet Dashboard shows them: by worst open-alert severity,
+	// then most open alerts, then drone ID. Each view is read once, so its
+	// key and its listed state agree.
+	type keyed struct {
+		key listKey
+		v   *fleet.DroneView
+	}
+	var kept []keyed
 	for _, v := range a.cfg.Fleet.Views() {
-		if v.DroneID <= lq.after || !lq.keeps(v) {
-			continue
+		k := keyOf(v)
+		if (lq.after == nil || k.compare(*lq.after) > 0) && lq.keeps(v) {
+			kept = append(kept, keyed{k, v})
 		}
-		if len(page.Drones) == a.cfg.PageSize {
-			next := base64.RawURLEncoding.EncodeToString([]byte(page.Drones[len(page.Drones)-1].DroneID))
+	}
+	slices.SortFunc(kept, func(x, y keyed) int { return x.key.compare(y.key) })
+	page := dronePage{Drones: []shard.DroneDelta{}}
+	for i, kv := range kept {
+		if i == a.cfg.PageSize {
+			next := kept[i-1].key.cursor()
 			page.NextCursor = &next
 			break
 		}
-		page.Drones = append(page.Drones, shard.DeltaOf(v))
+		page.Drones = append(page.Drones, shard.DeltaOf(kv.v))
 	}
 	writeJSON(w, page)
 }
 
 // keeps reports whether v passes the filters other than the cursor.
 func (lq *listQuery) keeps(v *fleet.DroneView) bool {
-	open := 0 // open alerts: none until the alert engine
 	return (lq.status == nil || lq.status[v.Presence]) &&
 		(lq.q == "" || strings.Contains(strings.ToLower(v.DroneID), lq.q)) &&
-		(lq.hasAlert == nil || *lq.hasAlert == (open > 0)) &&
+		(lq.hasAlert == nil || *lq.hasAlert == (v.OpenAlerts() > 0)) &&
 		(lq.area == nil || lq.area[v.DroneID])
 }
 
@@ -256,11 +315,11 @@ func parseList(q url.Values) (listQuery, error) {
 		lq.hasAlert = &b
 	}
 	if raw := q.Get("cursor"); raw != "" {
-		after, err := base64.RawURLEncoding.DecodeString(raw)
-		if err != nil || !contract.ValidDroneID(string(after)) {
-			return lq, errors.New("cursor: not one this API gave out")
+		after, err := parseCursor(raw)
+		if err != nil {
+			return lq, err
 		}
-		lq.after = string(after)
+		lq.after = after
 	}
 	return lq, nil
 }
@@ -291,10 +350,10 @@ func parseBox(raw string) (store.Box, error) {
 
 // droneDetail is one drone's latest state and open alerts.
 type droneDetail struct {
-	Drone       shard.DroneDelta `json:"drone"`
-	FirmwareVer string           `json:"firmware_ver"`
-	Latest      *latestFrame     `json:"latest"`
-	Alerts      []any            `json:"alerts"`
+	Drone       shard.DroneDelta   `json:"drone"`
+	FirmwareVer string             `json:"firmware_ver"`
+	Latest      *latestFrame       `json:"latest"`
+	Alerts      []shard.AlertState `json:"alerts"`
 }
 
 type latestFrame struct {
@@ -309,7 +368,10 @@ func (a *api) drone(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusNotFound, "drone-not-found", "Drone not found", fmt.Sprintf("no drone %q has reported", id))
 		return
 	}
-	d := droneDetail{Drone: shard.DeltaOf(v), FirmwareVer: v.FirmwareVer, Alerts: []any{}}
+	d := droneDetail{Drone: shard.DeltaOf(v), FirmwareVer: v.FirmwareVer, Alerts: []shard.AlertState{}}
+	for i := range v.Alerts {
+		d.Alerts = append(d.Alerts, shard.AlertStateOf(&v.Alerts[i]))
+	}
 	if v.Latest != nil {
 		d.Latest = &latestFrame{BootID: v.Latest.BootID, TelemetryFrame: v.Latest.TelemetryFrame}
 	}

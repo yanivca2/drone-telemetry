@@ -28,6 +28,18 @@ const (
 	SeverityCritical = "CRITICAL"
 )
 
+// SeverityRank orders severities: CRITICAL above WARN above none ("").
+func SeverityRank(severity string) int {
+	switch severity {
+	case SeverityCritical:
+		return 2
+	case SeverityWarn:
+		return 1
+	default:
+		return 0
+	}
+}
+
 // Op compares a reading with a threshold.
 type Op string
 

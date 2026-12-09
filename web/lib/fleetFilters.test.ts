@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import type { DroneState } from "./api";
-import { parseFilters, visibleDrones, writeFilters } from "./fleetFilters";
+import { parseFilters, severityRank, visibleDrones, writeFilters } from "./fleetFilters";
 import { ago } from "./time";
 
 const d = (id: string, status: DroneState["status"], open_alerts = 0): DroneState => ({
@@ -20,6 +20,15 @@ describe("fleet filters", () => {
     const params = writeFilters(new URLSearchParams("other=1&q=old"), { status: new Set(["UNKNOWN", "ONLINE"]), q: "drn", hasAlert: true });
     expect(params.toString()).toBe("other=1&q=drn&status=online%2Cunknown&has_alert=true");
     expect(writeFilters(params, { status: new Set(), q: "", hasAlert: false }).toString()).toBe("other=1");
+  });
+
+  test("sort by worst severity, then most open alerts, then ID, as the server does", () => {
+    const s = (id: string, open: number, worst?: "WARN" | "CRITICAL") => ({ ...d(id, "ONLINE", open), worst_severity: worst });
+    const fleet = [s("drn-0001", 0), s("drn-0002", 3, "WARN"), s("drn-0003", 1, "CRITICAL"), s("drn-0004", 1, "WARN"), s("drn-0005", 2, "CRITICAL")];
+    expect(visibleDrones(fleet, { status: new Set(), q: "", hasAlert: false }).map((x) => x.drone_id)).toEqual([
+      "drn-0005", "drn-0003", "drn-0002", "drn-0004", "drn-0001",
+    ]);
+    expect([severityRank("CRITICAL"), severityRank("WARN"), severityRank(undefined)]).toEqual([2, 1, 0]);
   });
 
   test("keep the matching drones, most alerts first, then by ID", () => {

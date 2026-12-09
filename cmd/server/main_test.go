@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"drone-telemetry/internal/alerts"
 	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/fleet"
@@ -54,6 +55,7 @@ type discardSink struct{}
 func (discardSink) Telemetry(string, *fleet.Frame, time.Time)         {}
 func (discardSink) Log(string, string, *contract.LogEntry, time.Time) {}
 func (discardSink) Drone(shard.DroneRow)                              {}
+func (discardSink) Alert(alerts.Change)                               {}
 
 // testHandler wires the routes with shards that store nothing.
 func testHandler(t *testing.T) (http.Handler, *stream.Broker) {
@@ -142,7 +144,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.ClockSkewLog != time.Hour || cfg.OfflineAfter != 10*time.Second || cfg.PresenceSweep != time.Second ||
 		cfg.WSPingInterval != 15*time.Second || cfg.WSWriteTimeout != 10*time.Second || cfg.WSMaxSubs != 64 ||
 		cfg.FleetDeltas != 250*time.Millisecond || cfg.FleetSummary != time.Second || cfg.APIPageSize != 100 || cfg.APIDBTimeout != 5*time.Second || cfg.WSLogRate != 200 || cfg.APILogLimitMax != 1000 ||
-		cfg.AlertRulesFile != "/config/alerts.yaml" {
+		cfg.AlertRulesFile != "/config/alerts.yaml" || cfg.AlertPublish != 5*time.Second {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {

@@ -155,7 +155,7 @@ rules:
 
 - Runs inside the drone's shard worker, on `Current` frames only. Duplicates, history and stale frames never move an alert.
 - An open alert records `opened_at`, `last_value`, `peak_value`, `last_breach_at` and `breach_count`.
-- Updates to an open alert are written at once, but published at most every 5 s per alert. State changes (opened, acknowledged, resolved) are published immediately.
+- Updates to an open alert are written at once, but published at most every `ALERT_PUBLISH_INTERVAL` (5 s) per alert; the newest held back goes out once due. State changes (opened, acknowledged, resolved) are published immediately.
 - Acknowledging goes through the same shard worker as a message, so it can never race with telemetry for that drone.
 - In the database, a partial unique index on `(drone_id, rule)` for open alerts makes a duplicate impossible, even after a restart.
 
@@ -205,7 +205,9 @@ One connection per browser tab carries every live stream that tab subscribes to.
 | `logs` | Log lines matching the filter | Max 200 per second per subscription (`WS_LOG_RATE`): the first 200 of each one-second window, so a storm shows one "lines skipped" divider a second, not one between every two lines | Skip lines; send `skipped` with a count |
 | `telemetry` | Every accepted frame of one drone (Drone Inspector), late ones included, each with `class`: `current`, `stale` or `history` (the shard's classification). Duplicates are never streamed | One drone only | Skip frames |
 
-A drone's state on the `fleet` stream is `{"kind": "drone", "drone_id", "status", "flight_status", "battery_pct", "motor_temp_c", "open_alerts", "last_seen_at", "version"}`, where `version` is its view's `updated_at` (UTC wall time), strictly increasing per drone, for the dashboard's version checks. Each interval's changes go to a fleet subscription without a filter as one event, `{"kind": "drones", "drones": [ … ]}`, in drone order, so a tick in which the whole fleet changed still costs a client one buffer slot; a subscription with a `drone_id` filter gets that drone's state alone. `{"kind": "summary", "total", "online", "offline", "unknown", "active_alerts", "at"}` is the fleet's counts, sent to subscriptions without a filter.
+A drone's state on the `fleet` stream is `{"kind": "drone", "drone_id", "status", "flight_status", "battery_pct", "motor_temp_c", "open_alerts", "worst_severity", "last_seen_at", "version"}`, where `open_alerts` counts its Active and Acknowledged alerts, `worst_severity` is the most severe of them (`CRITICAL` or `WARN`; absent with none) and `version` is its view's `updated_at` (UTC wall time), strictly increasing per drone, for the dashboard's version checks. Each interval's changes go to a fleet subscription without a filter as one event, `{"kind": "drones", "drones": [ … ]}`, in drone order, so a tick in which the whole fleet changed still costs a client one buffer slot; a subscription with a `drone_id` filter gets that drone's state alone. `{"kind": "summary", "total", "online", "offline", "unknown", "open_alerts", "unacknowledged_alerts", "at"}` is the fleet's counts, sent to subscriptions without a filter: `open_alerts` counts Active and Acknowledged alerts, `unacknowledged_alerts` the Active ones.
+
+An alert change on the `alerts` stream is `{"kind": "alert", "event", "alert_id", "drone_id", "rule", "severity", "status", "opened_at", "acknowledged_at", "resolved_at", "first_value", "last_value", "peak_value", "breach_count", "last_breach_at", "version"}`, where `event` is `opened`, `updated`, `acknowledged`, `resolved` or `replaced` (an alert merged into the open alert the database already held for its drone and rule, after its insert met that one: clients drop it, and the other's update follows), and `version` (server time) strictly increases per alert, for the same version checks; `GET /api/drones/{id}` lists a drone's open alerts in this shape, without `kind` and `event`.
 
 State streams send `resync` instead of silently dropping, because a lost state change would leave the dashboard wrong. Logs and telemetry can safely skip, because the next message carries fresh information.
 
@@ -253,8 +255,8 @@ REST serves snapshots, history and operator actions; WebSocket only carries what
 
 | Method and path | Purpose | Notes |
 | --- | --- | --- |
-| `GET /api/fleet/summary` | Counts: total, online, offline, with active alerts | Read from shard views, no SQL |
-| `GET /api/drones?status=&q=&has_alert=&bbox=&cursor=` | Filterable drone list, in drone ID order; each drone has the fleet stream's drone shape | Cursor pagination, `API_PAGE_SIZE` (100) per page |
+| `GET /api/fleet/summary` | Counts: total, online, offline, unknown, open alerts (Active and Acknowledged) and unacknowledged (Active) alerts | Read from shard views, no SQL |
+| `GET /api/drones?status=&q=&has_alert=&bbox=&cursor=` | Filterable drone list, sorted by worst open-alert severity (`CRITICAL`, `WARN`, none), then open alerts (most first), then drone ID, as the Fleet Dashboard shows it; each drone has the fleet stream's drone shape | Cursor pagination, `API_PAGE_SIZE` (100) per page. The cursor is a position in that order (the three keys of the page's last drone), not a drone, so the drone it was taken from changing does not move it. Another drone whose alerts change between pages can cross it: listed twice (it got better) or missed (it got worse). The dashboard keeps a drone listed twice once, by version; a missed drone arrives with its next fleet delta, which carries every field the list shows; and if the list holds a different number of drones than the summary's total for `NEXT_PUBLIC_FLEET_RECONCILE_MS` (5 s), it reloads |
 | `GET /api/drones/{id}` | One drone's latest state and open alerts |  |
 | `GET /api/drones/{id}/telemetry?metric=&from=&to=&bucket=` | History for charts | Averaged into time buckets server-side; at most 500 points |
 | `GET /api/logs?drone_id=&severity=&source=&before=&limit=` | Older log lines (INFO and up; DEBUG is never stored), to backfill the live view | Newest first; `severity` is a list of levels; `limit` 200 by default, at most `API_LOG_LIMIT_MAX` (1000); a full page carries `next_before`, which continues after its last line without skipping or repeating lines that share a timestamp; a plain RFC 3339 time also works as `before` |
@@ -296,6 +298,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `DRONE_ROW_INTERVAL` | `5s` | Least time between writes of a drone's latest frame and location to its row |
 | `COMMAND_TIMEOUT` | `30s` | Deadline to reach a final state |
 | `ALERT_RULES_FILE` | `/config/alerts.yaml` | Alert rules |
+| `ALERT_PUBLISH_INTERVAL` | `5s` | Least time between two published updates of one open alert |
 | `WS_CLIENT_BUFFER` / `WS_LOG_RATE` | `1024` / `200/s` | Per-client buffer, and the log lines one `logs` subscription is sent per second (the first that many of each one-second window; the rest are reported as `skipped`) |
 | `WS_PING_INTERVAL` / `WS_WRITE_TIMEOUT` | `15s` / `10s` | How often each dashboard client is pinged (two missed pongs close it), and how long one write to it may take |
 | `WS_MAX_SUBSCRIPTIONS` | `64` | Subscriptions one connection may hold |
@@ -322,7 +325,7 @@ The most important test feeds the same telemetry in a scrambled order and checks
 
 | Test | Checks |
 | --- | --- |
-| **Shuffle property test** | A generated frame sequence is shuffled, partly duplicated and split across a reboot. The final drone state, the alert history and the stored rows must equal those from clean, in-order delivery. Runs 1,000 random cases per `go test` |
+| **Shuffle property tests** | A generated frame sequence, split across reboots, with the shards' clock within `STALE_AFTER` of it so the alert engine runs. (1) Resent batches (retries, doubles), the order otherwise kept: the alert history equals that of clean, in-order delivery, which opens and resolves at least one alert. (2) Shuffled and partly duplicated: the final drone state and the stored rows equal those from clean, in-order delivery. The alert history may differ, because a frame that arrives after a newer one is history and skips the alert engine (a breach seen only through late frames opens no alert, though it is stored and charted), but it keeps the invariants: at most one open alert per rule, every change backed by a frame that really breached or cleared, and alerts moved only by newer frames. Runs 1,000 random cases per `go test` |
 | Alert state machine | Every transition in a table: open, update without duplicating, acknowledge (twice), resolve with hysteresis, re-open after resolve, stale frames ignored |
 | Command state machine | Every allowed transition; late results after Timed Out change nothing; `Idempotency-Key` returns the first command |
 | Presence | Silence past `OFFLINE_AFTER` gives Offline; a backlog batch gives Online; a restart gives `UNKNOWN` |

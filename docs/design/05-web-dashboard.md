@@ -93,8 +93,8 @@ The home page answers "is anything wrong?" in one glance. Counts come first, the
 
 | Area | Content | Data |
 | --- | --- | --- |
-| Summary tiles | Total, Online, Offline, Active alerts | `GET /api/fleet/summary`, then a `summary` message on the `fleet` stream every 1 s |
-| Drone list | Drone, status pill, battery bar, motor temperature, open-alert count, last seen. Filters: status chips, ID search, "has alert". Sorted by severity, then ID. A click opens the Inspector | `GET /api/drones`, then `fleet` deltas (already coalesced to 4 per second) |
+| Summary tiles | Total, Online, Offline, Open alerts (Active and Acknowledged), with "N unacknowledged" under it | `GET /api/fleet/summary`, then a `summary` message on the `fleet` stream every 1 s |
+| Drone list | Drone, status pill, battery bar, motor temperature, open-alert count, last seen. Filters: status chips, ID search, "has alert". Sorted as `GET /api/drones` sorts: worst open-alert severity, then open-alert count (most first), then ID; the count is coloured by the worst severity. A click opens the Inspector | `GET /api/drones`, then `fleet` deltas (already coalesced to 4 per second) |
 | Alert feed | Active and Acknowledged alerts, most severe and newest first. Each card: severity, drone, rule, current and peak value, time open | `GET /api/alerts`, then the `alerts` stream |
 | Live log view | Fleet-wide tail with filters (next section) | `logs` stream + REST backfill |
 

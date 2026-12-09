@@ -153,3 +153,9 @@ func TestRuleJSON(t *testing.T) {
 		t.Fatalf("got %s, %v", b, err)
 	}
 }
+
+func TestSeverityRank(t *testing.T) {
+	if SeverityRank(SeverityCritical) <= SeverityRank(SeverityWarn) || SeverityRank(SeverityWarn) <= SeverityRank("") || SeverityRank("x") != 0 {
+		t.Fatal("severity order")
+	}
+}

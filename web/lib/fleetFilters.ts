@@ -37,10 +37,24 @@ export function writeFilters(params: URLSearchParams, f: FleetFilters): URLSearc
   return next;
 }
 
+/** How a worst open-alert severity sorts: CRITICAL first, then WARN, then none. */
+export function severityRank(s: DroneState["worst_severity"]): number {
+  return s === "CRITICAL" ? 2 : s === "WARN" ? 1 : 0;
+}
+
 /**
- * The drones the filters keep, sorted as the list shows them: by severity
- * (open alerts, most first), then by ID.
+ * The order of the drone list, the same as GET /api/drones: by worst
+ * open-alert severity, then most open alerts, then ID.
  */
+export function compareDrones(a: DroneState, b: DroneState): number {
+  return (
+    severityRank(b.worst_severity) - severityRank(a.worst_severity) ||
+    b.open_alerts - a.open_alerts ||
+    (a.drone_id < b.drone_id ? -1 : a.drone_id > b.drone_id ? 1 : 0)
+  );
+}
+
+/** The drones the filters keep, sorted as the list shows them (compareDrones). */
 export function visibleDrones(drones: Iterable<DroneState>, f: FleetFilters): DroneState[] {
   const q = f.q.toLowerCase();
   const out: DroneState[] = [];
@@ -50,5 +64,5 @@ export function visibleDrones(drones: Iterable<DroneState>, f: FleetFilters): Dr
     if (f.hasAlert && d.open_alerts === 0) continue;
     out.push(d);
   }
-  return out.sort((a, b) => b.open_alerts - a.open_alerts || (a.drone_id < b.drone_id ? -1 : a.drone_id > b.drone_id ? 1 : 0));
+  return out.sort(compareDrones);
 }

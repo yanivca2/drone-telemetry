@@ -58,6 +58,25 @@ describe("DroneTable", () => {
     expect(third).toHaveTextContent("drn-0003Unknown——0never");
   });
 
+  test("colours the open alert count by the drone's worst severity", () => {
+    const drones: DroneState[] = [
+      { kind: "drone", drone_id: "drn-0001", status: "ONLINE", open_alerts: 2, worst_severity: "CRITICAL", version: "v" },
+      { kind: "drone", drone_id: "drn-0002", status: "ONLINE", open_alerts: 1, worst_severity: "WARN", version: "v" },
+      { kind: "drone", drone_id: "drn-0003", status: "ONLINE", open_alerts: 0, version: "v" },
+    ];
+    render(<DroneTable drones={drones} />);
+    const count = (row: HTMLElement) => within(row).getAllByRole("cell")[4];
+    const [first, second, third] = dataRows();
+    expect(count(first)).toHaveClass("text-status-critical", "font-semibold");
+    expect(count(second)).toHaveClass("text-status-warning", "font-semibold");
+    expect(count(third)).not.toHaveClass("font-semibold");
+    expect(count(third).className).not.toMatch(/text-status/);
+    // Not by colour alone: screen readers hear the severity.
+    expect(count(first)).toHaveTextContent("2, critical");
+    expect(count(second)).toHaveTextContent("1, warning");
+    expect(count(third)).toHaveTextContent(/^0$/);
+  });
+
   test("a row opens the drone's Inspector; its link does too, without the row's handler", async () => {
     const user = userEvent.setup();
     render(<DroneTable drones={fleet(3)} />);

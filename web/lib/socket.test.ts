@@ -158,7 +158,7 @@ describe("LiveSocket", () => {
     let seq = 0;
     for (const [sub, d] of Object.entries(data)) server.send({ type: "event", sub, seq: ++seq, data: d });
     server.send({ type: "event", sub: "s2", seq: ++seq, data: delta(3) });
-    server.send({ type: "event", sub: "s2", seq: ++seq, data: { kind: "summary", total: 3, online: 1, offline: 1, unknown: 1, active_alerts: 0, at: "2026-12-09T10:00:00Z" } });
+    server.send({ type: "event", sub: "s2", seq: ++seq, data: { kind: "summary", total: 3, online: 1, offline: 1, unknown: 1, open_alerts: 0, unacknowledged_alerts: 0, at: "2026-12-09T10:00:00Z" } });
     await vi.waitFor(() => expect(got.fleet).toHaveBeenCalledTimes(3));
     for (const stream of ["logs", "telemetry", "alerts", "commands"]) expect(got[stream]).toHaveBeenCalledOnce();
     expect(socket.invalidMessages).toBe(0);

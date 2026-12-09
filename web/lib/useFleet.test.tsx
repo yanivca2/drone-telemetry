@@ -19,7 +19,7 @@ function drone(id: string, version: number, battery: number): DroneState {
 }
 
 function summary(total: number, at: number): FleetSummary {
-  return { kind: "summary", total, online: total, offline: 0, unknown: 0, active_alerts: 0, at: v(at) };
+  return { kind: "summary", total, online: total, offline: 0, unknown: 0, open_alerts: 0, unacknowledged_alerts: 0, at: v(at) };
 }
 
 /** Serves the fleet's REST snapshots; each drones request takes the next of snapshots (or the last). */
@@ -42,10 +42,10 @@ function serveSnapshots(snapshots: (() => Promise<DroneState[]> | DroneState[])[
   return counts;
 }
 
-async function renderFleet() {
+async function renderFleet(reconcileMs?: number) {
   const { server } = installFakeLiveServer(liveSocketUrl());
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  const hook = renderHook(() => useFleet(), { wrapper: ({ children }: { children: ReactNode }) => <Providers client={client}>{children}</Providers> });
+  const hook = renderHook(() => useFleet(reconcileMs), { wrapper: ({ children }: { children: ReactNode }) => <Providers client={client}>{children}</Providers> });
   await waitFor(() => expect(server.received).toEqual([{ type: "subscribe", sub: "s1", stream: "fleet" }]));
   let seq = 0;
   const send = (data: unknown) => server.send({ type: "event", sub: "s1", stream: "fleet", seq: ++seq, data });
@@ -64,6 +64,55 @@ function gate<T>() {
 }
 
 describe("useFleet", () => {
+  test("a drone paging missed arrives whole with its next delta", async () => {
+    serveSnapshots([() => [drone("drn-0001", 1, 50), drone("drn-0002", 1, 60)]]);
+    const { result, send } = await renderFleet();
+    await waitFor(() => expect(result.current.drones?.size).toBe(2));
+    const missed: DroneState = {
+      kind: "drone", drone_id: "drn-0003", status: "ONLINE", flight_status: "FLYING", battery_pct: 70, motor_temp_c: 91.5,
+      open_alerts: 1, worst_severity: "CRITICAL", last_seen_at: v(2), version: v(2),
+    };
+    send({ kind: "drones", drones: [missed] });
+    await waitFor(() => expect(result.current.drones?.get("drn-0003")).toEqual(missed));
+  });
+
+  test("reloads the list when it holds a different number of drones than the summary's total for too long", async () => {
+    // The summary counts 2 drones; the first snapshot has only 1 (paging missed one, and no delta came).
+    const counts = serveSnapshots([() => [drone("drn-0001", 1, 50)], () => [drone("drn-0001", 1, 50), drone("drn-0002", 1, 60)]]);
+    const { result } = await renderFleet(50);
+    await waitFor(() => expect(result.current.drones?.size).toBe(2));
+    expect(counts.drones).toBe(2);
+    // Once they agree, no more reloads.
+    await new Promise((r) => setTimeout(r, 150));
+    expect(counts.drones).toBe(2);
+  });
+
+  test("keeps reloading while the list still holds fewer drones than the total", async () => {
+    const counts = serveSnapshots([() => [drone("drn-0001", 1, 50)], () => [drone("drn-0001", 1, 50)], () => [drone("drn-0001", 1, 50), drone("drn-0002", 1, 60)]]);
+    const { result } = await renderFleet(50);
+    await waitFor(() => expect(result.current.drones?.size).toBe(2));
+    expect(counts.drones).toBe(3);
+    expect(counts.summary).toBeGreaterThanOrEqual(3); // the summary reloads with it
+  });
+
+  test("never reloads when the list holds more drones than the total", async () => {
+    const counts = serveSnapshots([() => [drone("drn-0001", 1, 50), drone("drn-0002", 1, 60), drone("drn-0003", 1, 70)]]);
+    const { result } = await renderFleet(50);
+    await waitFor(() => expect(result.current.drones?.size).toBe(3));
+    await new Promise((r) => setTimeout(r, 200));
+    expect(counts.drones).toBe(1);
+  });
+
+  test("a difference the stream settles in time does not reload", async () => {
+    const counts = serveSnapshots([() => [drone("drn-0001", 1, 50)]]);
+    const { result, send } = await renderFleet(200);
+    await waitFor(() => expect(result.current.drones?.size).toBe(1));
+    send(drone("drn-0002", 2, 60)); // the missed drone's delta comes first
+    await waitFor(() => expect(result.current.drones?.size).toBe(2));
+    await new Promise((r) => setTimeout(r, 300));
+    expect(counts.drones).toBe(1);
+  });
+
   test("loads every page of the snapshot and the counts, then applies newer deltas only", async () => {
     serveSnapshots([() => [drone("drn-0001", 1, 50), drone("drn-0002", 1, 60)]]);
     const { result, send } = await renderFleet();

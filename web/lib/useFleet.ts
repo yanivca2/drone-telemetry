@@ -1,9 +1,10 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { type DroneState, type FleetSummary, api } from "./api";
+import { FLEET_RECONCILE_MS } from "./config";
 import { useLiveStream } from "./liveSocket";
 import { isNewer, mergeNewer } from "./versions";
 
@@ -37,8 +38,14 @@ const byId = (d: DroneState) => d.drone_id;
  * A snapshot that arrives late is merged by version too, so it never rolls
  * back a newer event; so are older events still queued behind a resync. A
  * resync, a seq gap or a reconnect reloads the snapshot.
+ *
+ * The drone list pages by a position in its order, so a drone whose alerts
+ * change while it loads can come twice (kept once, by version) or be missed.
+ * A missed drone's next delta adds it whole: a delta carries every field the
+ * list shows. As a safety net, if the list holds a different number of
+ * drones than the summary's total for reconcileMs, it reloads.
  */
-export function useFleet(): {
+export function useFleet(reconcileMs: number = FLEET_RECONCILE_MS): {
   drones: Drones | undefined;
   summary: FleetSummary | undefined;
   error: Error | null;
@@ -110,6 +117,23 @@ export function useFleet(): {
     },
     onResync: () => void qc.invalidateQueries({ queryKey: fleetKeys.all }),
   });
+
+  // Armed only while nothing is loading (a reload in flight is never cut
+  // short), and again once each of its own reloads is done (round) while
+  // the list still holds fewer drones than the total. Drones are never
+  // removed, so more than the total cannot be fixed by a reload: that waits
+  // for the summary to catch up.
+  const held = drones.data?.size;
+  const total = summary.data?.total;
+  const loading = drones.isFetching || summary.isFetching;
+  const [round, setRound] = useState(0);
+  useEffect(() => {
+    if (loading || held === undefined || total === undefined || held >= total) return;
+    const timer = setTimeout(() => {
+      void qc.invalidateQueries({ queryKey: fleetKeys.all }).then(() => setRound((r) => r + 1));
+    }, reconcileMs);
+    return () => clearTimeout(timer);
+  }, [held, total, loading, round, reconcileMs, qc]);
 
   return { drones: drones.data, summary: summary.data, error: drones.error ?? summary.error };
 }

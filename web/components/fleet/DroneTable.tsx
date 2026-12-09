@@ -112,8 +112,18 @@ export function DroneTable({ drones }: { drones: readonly DroneState[] }) {
                   <span role="cell" className={cn(wide, "tabular-nums")}>
                     {d.motor_temp_c === undefined ? "—" : `${d.motor_temp_c.toFixed(1)} °C`}
                   </span>
-                  <span role="cell" className={cn(wide, "tabular-nums", d.open_alerts > 0 && "font-semibold text-status-critical")}>
+                  <span
+                    role="cell"
+                    className={cn(
+                      wide,
+                      "tabular-nums",
+                      d.open_alerts > 0 && "font-semibold",
+                      d.worst_severity === "CRITICAL" && "text-status-critical",
+                      d.worst_severity === "WARN" && "text-status-warning",
+                    )}
+                  >
                     {d.open_alerts}
+                    {d.worst_severity && <span className="sr-only">{d.worst_severity === "CRITICAL" ? ", critical" : ", warning"}</span>}
                   </span>
                   <span role="cell" className={cn(wide, "text-muted-foreground")}>
                     {ago(d.last_seen_at, now)}

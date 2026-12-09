@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"drone-telemetry/internal/contract"
-	"drone-telemetry/internal/fleet"
 )
 
 // testRules are the design's three rules.
@@ -31,7 +30,7 @@ func at(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
 // reading is a frame's three metrics; zero fields take nominal values.
 type reading struct{ bat, temp, sig float64 }
 
-func frame(s int, r reading) *fleet.Frame {
+func frame(s int, r reading) *contract.TelemetryFrame {
 	if r.bat == 0 {
 		r.bat = 80
 	}
@@ -41,21 +40,19 @@ func frame(s int, r reading) *fleet.Frame {
 	if r.sig == 0 {
 		r.sig = -60
 	}
-	return &fleet.Frame{BootID: "b", TelemetryFrame: contract.TelemetryFrame{
-		Seq: int64(s), Timestamp: contract.NewTimestamp(at(s)), BatteryPct: r.bat, MotorTempC: r.temp, SignalDBm: r.sig,
-	}}
+	return &contract.TelemetryFrame{Seq: int64(s), Timestamp: contract.NewTimestamp(at(s)), BatteryPct: r.bat, MotorTempC: r.temp, SignalDBm: r.sig}
 }
 
 // step is a frame of a class, or (with ack set) an acknowledgement.
 type step struct {
-	s     int
-	class fleet.Class // zero value is Duplicate; Current is the usual one
-	r     reading
-	ack   string // acknowledge this alert ID at second s
+	s    int
+	kind Kind // zero value is Ignored; Fresh is the usual one
+	r    reading
+	ack  string // acknowledge this alert ID at second s
 }
 
 // cur is a Current frame at second s.
-func cur(s int, r reading) step { return step{s: s, class: fleet.Current, r: r} }
+func cur(s int, r reading) step { return step{s: s, kind: Fresh, r: r} }
 
 // ids names alerts a1, a2, … in the order they open.
 func ids() func() string {
@@ -84,7 +81,7 @@ func run(t *testing.T, steps []step) (*Drone, []Change, []error) {
 			}
 			continue
 		}
-		changes = append(changes, d.Observe(st.class, frame(st.s, st.r))...)
+		changes = append(changes, d.Observe(st.kind, frame(st.s, st.r), at(st.s))...)
 	}
 	return d, changes, errs
 }
@@ -100,6 +97,14 @@ func alert(id, rule string, status Status, opened, lastBreach int, first, last, 
 	}
 	return a
 }
+
+// same compares alerts but for their versions, which TestVersion covers.
+func same(a, b Alert) bool {
+	a.Version, b.Version = time.Time{}, time.Time{}
+	return a == b
+}
+
+func sameChange(a, b Change) bool { return a.Event == b.Event && same(a.Alert, b.Alert) }
 
 func resolved(a Alert, s int) Alert { a.Status, a.ResolvedAt = StatusResolved, at(s); return a }
 func acked(a Alert, s int) Alert    { a.Status, a.AcknowledgedAt = StatusAcknowledged, at(s); return a }
@@ -182,13 +187,13 @@ func TestTransitions(t *testing.T) {
 			},
 		},
 		{
-			name: "duplicate, history and stale frames never move an alert",
+			name: "ignored (duplicate, history) and stale frames never move an alert",
 			steps: []step{
-				{s: 0, class: fleet.Duplicate, r: reading{temp: 99}}, {s: 1, class: fleet.HistoryOnly, r: reading{temp: 99}},
-				{s: 2, class: fleet.CurrentButStale, r: reading{temp: 99}},
+				{s: 0, kind: Ignored, r: reading{temp: 99}}, {s: 1, kind: Ignored, r: reading{temp: 99}},
+				{s: 2, kind: Stale, r: reading{temp: 99}},
 				hot(3, 86),
-				{s: 4, class: fleet.CurrentButStale, r: reading{temp: 99}}, {s: 5, class: fleet.HistoryOnly, r: reading{temp: 20}},
-				{s: 6, class: fleet.CurrentButStale, r: reading{temp: 20}},
+				{s: 4, kind: Stale, r: reading{temp: 99}}, {s: 5, kind: Ignored, r: reading{temp: 20}},
+				{s: 6, kind: Stale, r: reading{temp: 20}},
 			},
 			want: []Change{{Opened, alert("a1", "motor_overheat", StatusActive, 3, 3, 86, 86, 86, 1)}},
 			open: 1,
@@ -215,10 +220,10 @@ func TestTransitions(t *testing.T) {
 			open: 1,
 		},
 		{
-			name: "for: a stale frame starts the wait over; a history frame does not",
+			name: "for: a stale frame starts the wait over; an ignored frame does not",
 			steps: []step{
-				cur(0, reading{sig: -101}), {s: 3, class: fleet.CurrentButStale, r: reading{sig: -101}}, cur(5, reading{sig: -101}),
-				{s: 1, class: fleet.HistoryOnly, r: reading{sig: -60}}, cur(10, reading{sig: -101}),
+				cur(0, reading{sig: -101}), {s: 3, kind: Stale, r: reading{sig: -101}}, cur(5, reading{sig: -101}),
+				{s: 1, kind: Ignored, r: reading{sig: -60}}, cur(10, reading{sig: -101}),
 			},
 			want: []Change{{Opened, alert("a1", "weak_signal", StatusActive, 10, 10, -101, -101, -101, 2)}},
 			open: 1,
@@ -263,7 +268,7 @@ func TestTransitions(t *testing.T) {
 				t.Fatalf("got %d changes, want %d:\n%+v", len(got), len(tc.want), got)
 			}
 			for i := range got {
-				if got[i] != tc.want[i] {
+				if !sameChange(got[i], tc.want[i]) {
 					t.Errorf("change %d:\n got %v %+v\nwant %v %+v", i, got[i].Event, got[i].Alert, tc.want[i].Event, tc.want[i].Alert)
 				}
 			}
@@ -296,20 +301,20 @@ func TestRestore(t *testing.T) {
 	d.Restore(gone)
 	d.Restore(hot)
 	d.Restore(resolved(alert("r3", "low_battery", StatusActive, 0, 0, 10, 10, 10, 1), 1)) // resolved: ignored
-	if open := d.Open(); len(open) != 2 || open[0] != gone || open[1] != hot {
+	if open := d.Open(); len(open) != 2 || !same(open[0], gone) || !same(open[1], hot) {
 		t.Fatalf("open = %+v", open)
 	}
-	got := d.Observe(fleet.Current, frame(10, reading{temp: 88}))
+	got := d.Observe(Fresh, frame(10, reading{temp: 88}), at(10))
 	want := hot
 	want.LastValue, want.BreachCount, want.LastBreachAt = 88, 5, at(10)
-	if len(got) != 1 || got[0] != (Change{Updated, want}) {
+	if len(got) != 1 || !sameChange(got[0], Change{Updated, want}) {
 		t.Fatalf("update = %+v", got)
 	}
-	got = d.Observe(fleet.Current, frame(11, reading{temp: 60}))
-	if len(got) != 1 || got[0] != (Change{Resolved, resolved(want, 11)}) {
+	got = d.Observe(Fresh, frame(11, reading{temp: 60}), at(11))
+	if len(got) != 1 || !sameChange(got[0], Change{Resolved, resolved(want, 11)}) {
 		t.Fatalf("resolve = %+v", got)
 	}
-	if a, changed, err := d.Acknowledge("r2", at(12)); err != nil || !changed || a != acked(gone, 12) {
+	if a, changed, err := d.Acknowledge("r2", at(12)); err != nil || !changed || !same(a, acked(gone, 12)) {
 		t.Fatalf("acknowledge an alert of a rule gone: %+v %v %v", a, changed, err)
 	}
 	if open := d.Open(); len(open) != 1 || open[0].ID != "r2" {
@@ -341,7 +346,7 @@ func TestRuleValue(t *testing.T) {
 func TestAcknowledgeOneOfSeveral(t *testing.T) {
 	d, _, errs := run(t, []step{cur(0, reading{bat: 10, temp: 90}), {s: 1, ack: "a2"}})
 	open := d.Open()
-	if errs[0] != nil || len(open) != 2 || open[0].Status != StatusActive || open[1] != acked(alert("a2", "motor_overheat", StatusActive, 0, 0, 90, 90, 90, 1), 1) {
+	if errs[0] != nil || len(open) != 2 || open[0].Status != StatusActive || !same(open[1], acked(alert("a2", "motor_overheat", StatusActive, 0, 0, 90, 90, 90, 1), 1)) {
 		t.Fatalf("open = %+v, %v", open, errs)
 	}
 }
@@ -350,12 +355,12 @@ func TestAcknowledgeOneOfSeveral(t *testing.T) {
 // rebooted): the wait starts over.
 func TestInterrupt(t *testing.T) {
 	d := NewDrone("drn-0001", testRules, ids())
-	d.Observe(fleet.Current, frame(0, reading{sig: -101}))
+	d.Observe(Fresh, frame(0, reading{sig: -101}), at(0))
 	d.Interrupt()
-	if c := d.Observe(fleet.Current, frame(5, reading{sig: -101})); len(c) != 0 {
+	if c := d.Observe(Fresh, frame(5, reading{sig: -101}), at(5)); len(c) != 0 {
 		t.Fatalf("opened across an interruption: %+v", c)
 	}
-	if c := d.Observe(fleet.Current, frame(10, reading{sig: -101})); len(c) != 1 || c[0].Alert.OpenedAt != at(10) {
+	if c := d.Observe(Fresh, frame(10, reading{sig: -101}), at(10)); len(c) != 1 || c[0].Alert.OpenedAt != at(10) {
 		t.Fatalf("after the wait: %+v", c)
 	}
 }
@@ -367,19 +372,19 @@ func TestAdopt(t *testing.T) {
 	stored = acked(stored, 2)
 
 	d := NewDrone("drn-0001", testRules, ids())
-	d.Observe(fleet.Current, frame(10, reading{temp: 90}))
-	d.Observe(fleet.Current, frame(11, reading{temp: 97}))
+	d.Observe(Fresh, frame(10, reading{temp: 90}), at(10))
+	d.Observe(Fresh, frame(11, reading{temp: 97}), at(11))
 	c, ok := d.Adopt(stored, at(12))
 	want := stored
 	want.LastValue, want.LastBreachAt, want.PeakValue, want.BreachCount = 97, at(11), 97, 5
-	if !ok || c != (Change{Updated, want}) {
+	if !ok || !sameChange(c, Change{Updated, want}) {
 		t.Fatalf("merge: %v %+v", ok, c)
 	}
-	if open := d.Open(); len(open) != 1 || open[0] != want {
+	if open := d.Open(); len(open) != 1 || !same(open[0], want) {
 		t.Fatalf("open = %+v", open)
 	}
 	// Adopting it again, or a resolved alert, does nothing.
-	if _, ok := d.Adopt(want, at(13)); ok {
+	if _, ok := d.Adopt(d.Open()[0], at(13)); ok {
 		t.Error("adopted itself")
 	}
 	if _, ok := d.Adopt(resolved(stored, 3), at(13)); ok {
@@ -387,15 +392,15 @@ func TestAdopt(t *testing.T) {
 	}
 	// The memory peak is kept when it is the worse one.
 	d = NewDrone("drn-0001", testRules, ids())
-	d.Observe(fleet.Current, frame(10, reading{temp: 90}))
+	d.Observe(Fresh, frame(10, reading{temp: 90}), at(10))
 	if c, _ := d.Adopt(stored, at(12)); c.Alert.PeakValue != 95 || c.Alert.LastValue != 90 {
 		t.Errorf("peak: %+v", c.Alert)
 	}
 	// The memory alert resolved meanwhile: the stored one resolves too.
 	d = NewDrone("drn-0001", testRules, ids())
-	d.Observe(fleet.Current, frame(10, reading{temp: 90}))
-	d.Observe(fleet.Current, frame(11, reading{temp: 70}))
-	if c, ok := d.Adopt(stored, at(12)); !ok || c != (Change{Resolved, resolved(stored, 12)}) {
+	d.Observe(Fresh, frame(10, reading{temp: 90}), at(10))
+	d.Observe(Fresh, frame(11, reading{temp: 70}), at(11))
+	if c, ok := d.Adopt(stored, at(12)); !ok || !sameChange(c, Change{Resolved, resolved(stored, 12)}) {
 		t.Fatalf("resolve: %v %+v", ok, c)
 	}
 	// An alert of a rule no longer configured keeps its own peak.
@@ -404,5 +409,31 @@ func TestAdopt(t *testing.T) {
 	gone := alert("db2", "altitude", StatusActive, 0, 0, 5, 5, 5, 2)
 	if c, ok := d.Adopt(gone, at(12)); !ok || c.Alert.PeakValue != 5 || c.Alert.BreachCount != 3 {
 		t.Fatalf("unconfigured rule: %v %+v", ok, c)
+	}
+}
+
+// Every change versions its alert with the server time, strictly
+// increasing even when the clock does not move on.
+func TestVersion(t *testing.T) {
+	d := NewDrone("drn-0001", testRules, ids())
+	now := at(100)
+	opened := d.Observe(Fresh, frame(0, reading{temp: 90}), now)[0].Alert
+	updated := d.Observe(Fresh, frame(1, reading{temp: 91}), now)[0].Alert // the clock has not moved
+	acknowledged, _, _ := d.Acknowledge("a1", now.Add(-time.Second))       // nor here: it stepped back
+	resolvedA := d.Observe(Fresh, frame(2, reading{temp: 70}), now.Add(time.Minute))[0].Alert
+	if opened.Version != now || updated.Version != now.Add(1) || acknowledged.Version != now.Add(2) || resolvedA.Version != now.Add(time.Minute) {
+		t.Fatalf("versions: %v %v %v %v", opened.Version, updated.Version, acknowledged.Version, resolvedA.Version)
+	}
+	// A restored alert has none until it changes; adopting continues from the memory alert's.
+	d = NewDrone("drn-0001", testRules, ids())
+	mine := d.Observe(Fresh, frame(0, reading{temp: 90}), now)[0].Alert
+	c, _ := d.Adopt(alert("db1", "motor_overheat", StatusActive, 0, 0, 86, 86, 86, 1), now)
+	if c.Alert.Version != mine.Version.Add(1) {
+		t.Fatalf("adopted version %v, memory %v", c.Alert.Version, mine.Version)
+	}
+	d = NewDrone("drn-0001", testRules, ids())
+	c, _ = d.Adopt(alert("db1", "motor_overheat", StatusActive, 0, 0, 86, 86, 86, 1), now)
+	if c.Event != Resolved || c.Alert.Version != now {
+		t.Fatalf("resolved on adopt: %+v", c)
 	}
 }

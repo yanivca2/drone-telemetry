@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"drone-telemetry/internal/fleet"
+	"drone-telemetry/internal/contract"
 )
 
 // Status is where an alert is in its lifecycle. The values are those of
@@ -48,6 +48,19 @@ type Alert struct {
 	// `for` included; LastBreachAt is the device time of the latest.
 	BreachCount  int
 	LastBreachAt time.Time
+	// Version is the server time of the alert's last change, strictly
+	// increasing per alert, so a client can keep the newer of two copies.
+	// Zero for an alert restored from the database until it changes.
+	Version time.Time
+}
+
+// stamp sets the alert's version to now, or just past its last version if
+// the clock has not moved on.
+func (a *Alert) stamp(now time.Time) {
+	if !now.After(a.Version) {
+		now = a.Version.Add(time.Nanosecond)
+	}
+	a.Version = now
 }
 
 // Event is what a frame or an acknowledgement did to an alert.
@@ -76,8 +89,22 @@ type Change struct {
 // alert for: it resolved, or never existed.
 var ErrNotOpen = errors.New("alert is not open")
 
+// Kind is what a frame is to the alerts: the shard's classification
+// (fleet.Class) as far as alerts care.
+type Kind int
+
+const (
+	// Ignored frames (duplicates, history) never touch alerts.
+	Ignored Kind = iota
+	// Stale frames became the latest state but are too old for alerts; they
+	// end any breach waiting out its `for`.
+	Stale
+	// Fresh frames (fleet.Current) are checked against the rules.
+	Fresh
+)
+
 // Value returns the rule's metric from a frame.
-func (r *Rule) Value(f *fleet.Frame) float64 {
+func (r *Rule) Value(f *contract.TelemetryFrame) float64 {
 	switch r.Metric {
 	case "battery_pct":
 		return f.BatteryPct
@@ -154,6 +181,7 @@ func (d *Drone) Adopt(existing Alert, now time.Time) (Change, bool) {
 	switch {
 	case !ok:
 		existing.Status, existing.ResolvedAt = StatusResolved, now
+		existing.stamp(now)
 		return Change{Resolved, existing}, true
 	case mine.ID == existing.ID:
 		return Change{}, false
@@ -164,6 +192,8 @@ func (d *Drone) Adopt(existing Alert, now time.Time) (Change, bool) {
 	if r := d.rule(existing.Rule); r != nil && r.worse(mine.PeakValue, existing.PeakValue) {
 		merged.PeakValue = mine.PeakValue
 	}
+	merged.Version = mine.Version
+	merged.stamp(now)
 	d.open[existing.Rule] = &merged
 	return Change{Updated, merged}, true
 }
@@ -195,16 +225,17 @@ func (d *Drone) Open() []Alert {
 }
 
 // Observe runs the rules over a frame and returns what changed, in rule
-// order. Only Current frames move alerts: duplicates, history and stale
+// order. Only Fresh frames move alerts: duplicates, history and stale
 // frames (a backlog after a reconnect) return nothing, so an episode that
 // ended minutes ago cannot open or resolve anything now. A stale frame does
 // end any breach waiting out its `for`: the readings it skipped may have
 // been safe.
-func (d *Drone) Observe(class fleet.Class, f *fleet.Frame) []Change {
-	if class == fleet.CurrentButStale {
+// now is the server time, which versions the changes.
+func (d *Drone) Observe(kind Kind, f *contract.TelemetryFrame, now time.Time) []Change {
+	if kind == Stale {
 		d.Interrupt()
 	}
-	if class != fleet.Current {
+	if kind != Fresh {
 		return nil
 	}
 	at := f.Timestamp.Time
@@ -215,9 +246,9 @@ func (d *Drone) Observe(class fleet.Class, f *fleet.Frame) []Change {
 		var c Change
 		var ok bool
 		if a, isOpen := d.open[r.ID]; isOpen {
-			c, ok = d.observeOpen(r, a, v, at)
+			c, ok = d.observeOpen(r, a, v, at, now)
 		} else {
-			c, ok = d.observeClosed(r, v, at)
+			c, ok = d.observeClosed(r, v, at, now)
 		}
 		if ok {
 			changes = append(changes, c)
@@ -229,13 +260,14 @@ func (d *Drone) Observe(class fleet.Class, f *fleet.Frame) []Change {
 // observeOpen applies a reading to an open alert: a breach updates its
 // latest and peak values, a reading at the clear threshold resolves it, and
 // a reading between the two (the hysteresis band) changes nothing.
-func (d *Drone) observeOpen(r *Rule, a *Alert, v float64, at time.Time) (Change, bool) {
+func (d *Drone) observeOpen(r *Rule, a *Alert, v float64, at, now time.Time) (Change, bool) {
 	// Frames of one boot are ordered by seq; a device clock stepping back
 	// must not move the alert's times back.
 	at = later(at, a.LastBreachAt)
 	switch {
 	case r.Clear.Holds(v):
 		a.Status, a.ResolvedAt = StatusResolved, at
+		a.stamp(now)
 		delete(d.open, r.ID)
 		return Change{Resolved, *a}, true
 	case r.Breach.Holds(v):
@@ -244,6 +276,7 @@ func (d *Drone) observeOpen(r *Rule, a *Alert, v float64, at time.Time) (Change,
 		if r.worse(v, a.PeakValue) {
 			a.PeakValue = v
 		}
+		a.stamp(now)
 		return Change{Updated, *a}, true
 	default:
 		return Change{}, false
@@ -253,7 +286,7 @@ func (d *Drone) observeOpen(r *Rule, a *Alert, v float64, at time.Time) (Change,
 // observeClosed opens an alert once a breach has lasted the rule's `for`
 // (at once without one). A reading that is not a breach ends a waiting
 // breach.
-func (d *Drone) observeClosed(r *Rule, v float64, at time.Time) (Change, bool) {
+func (d *Drone) observeClosed(r *Rule, v float64, at, now time.Time) (Change, bool) {
 	if !r.Breach.Holds(v) {
 		delete(d.pending, r.ID)
 		return Change{}, false
@@ -276,7 +309,7 @@ func (d *Drone) observeClosed(r *Rule, v float64, at time.Time) (Change, bool) {
 	a := &Alert{
 		ID: d.newID(), DroneID: d.id, Rule: r.ID, Severity: r.Severity, Status: StatusActive,
 		OpenedAt: at, FirstValue: run.first, LastValue: v, PeakValue: run.peak,
-		BreachCount: run.count, LastBreachAt: at,
+		BreachCount: run.count, LastBreachAt: at, Version: now,
 	}
 	d.open[r.ID] = a
 	return Change{Opened, *a}, true
@@ -286,15 +319,15 @@ func (d *Drone) observeClosed(r *Rule, v float64, at time.Time) (Change, bool) {
 // (server time). Acknowledging it again changes nothing and returns it with
 // changed false. ErrNotOpen means the drone has no such open alert.
 func (d *Drone) Acknowledge(alertID string, now time.Time) (a Alert, changed bool, err error) {
-	for _, open := range d.open {
-		if open.ID != alertID {
-			continue
-		}
-		if open.Status == StatusAcknowledged {
-			return *open, false, nil
-		}
-		open.Status, open.AcknowledgedAt = StatusAcknowledged, now
-		return *open, true, nil
+	i := slices.IndexFunc(d.Open(), func(a Alert) bool { return a.ID == alertID })
+	if i < 0 {
+		return Alert{}, false, ErrNotOpen
 	}
-	return Alert{}, false, ErrNotOpen
+	open := d.open[d.Open()[i].Rule]
+	if open.Status == StatusAcknowledged {
+		return *open, false, nil
+	}
+	open.Status, open.AcknowledgedAt = StatusAcknowledged, now
+	open.stamp(now)
+	return *open, true, nil
 }

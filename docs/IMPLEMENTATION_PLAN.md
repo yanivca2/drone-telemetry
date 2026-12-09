@@ -418,13 +418,13 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   A pure package: open on breach (after `for`, if set), update the latest and peak values while breaching, acknowledge, and resolve at the clear threshold. It is driven only by `Current` frames.
 
   *Done when:* table tests cover every transition, hysteresis, stale frames and re-opening after a resolve. *Commit:* `feat(alerts): alert state machine`
-- [ ] **E8.3 Engine in the shards**
+- [x] **E8.3 Engine in the shards**
 
   Run the state machine in each shard worker. Persist with `INSERT … ON CONFLICT DO NOTHING` on `alerts_one_open` and guarded updates. Publish state changes immediately and value updates at most every 5 s per alert. Reload open alerts on restart.
 
-  The shard also keeps each drone's open-alert count and worst open-alert severity (critical > warning > none) in its `DroneView`, and both go out in the fleet deltas and `GET /api/drones`. `GET /api/drones` sorts server-side by worst severity, then open-alert count (most first), then `drone_id`, and its cursor carries all three keys, so live changes between pages neither skip nor repeat a drone. The Fleet Dashboard sorts the same way.
+  The shard also keeps each drone's open-alert count and worst open-alert severity (critical > warning > none) in its `DroneView`, and both go out in the fleet deltas and `GET /api/drones`. `GET /api/drones` sorts server-side by worst severity, then open-alert count (most first), then `drone_id`. Its cursor carries all three keys: it is a position in that order, so the drone it was taken from changing between pages neither skips nor repeats a drone. Another drone whose alerts change between pages can still cross the position; the dashboard corrects that by de-duplicating by `drone_id` (newer version wins), by the fleet deltas (a delta carries every field the list shows), and by reloading the list if its drone count and the summary's total differ for `NEXT_PUBLIC_FLEET_RECONCILE_MS`. The Fleet Dashboard sorts the same way. The fleet summary's `active_alerts` becomes `open_alerts` (Active and Acknowledged) and `unacknowledged_alerts` (Active), and the tile shows open alerts with "N unacknowledged" under it.
 
-  *Done when:* an integration test feeds a breach across a server restart and finds a single alert, and handler tests show the severity order and a cursor that neither skips nor repeats a drone whose severity changes between pages. *Commit:* `feat(shard): alert engine with persistence`
+  *Done when:* an integration test feeds a breach across a server restart and finds a single alert; handler tests show the severity order, and that a cursor neither skips nor repeats a drone when the drone it was taken from changes severity between pages; and web tests show a drone missed by paging arriving whole with its delta, and the reload when the drone count and the summary's total disagree. *Commit:* `feat(shard): alert engine with persistence`
 - [ ] **E8.4 Alert API**
 
   `GET /api/alerts?status=` and `POST /api/alerts/{id}/ack`. Acknowledging goes through the drone's shard worker as a message; it answers `200` even if already acknowledged, and `409` if resolved.

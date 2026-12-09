@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"drone-telemetry/internal/alerts"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/fleet"
 	"drone-telemetry/internal/testutil"
@@ -34,6 +35,19 @@ type recorder struct {
 	logs      []string
 	published []any
 	rows      []DroneRow
+	alerts    []alerts.Change
+}
+
+func (r *recorder) Alert(c alerts.Change) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.alerts = append(r.alerts, c)
+}
+
+func (r *recorder) alertChanges() []alerts.Change {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]alerts.Change(nil), r.alerts...)
 }
 
 func (r *recorder) Drone(row DroneRow) {

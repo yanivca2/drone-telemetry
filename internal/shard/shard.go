@@ -16,6 +16,9 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
+	"drone-telemetry/internal/alerts"
 	"drone-telemetry/internal/clock"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/fleet"
@@ -27,6 +30,8 @@ type Sink interface {
 	Telemetry(droneID string, f *fleet.Frame, receivedAt time.Time)
 	Log(droneID, bootID string, l *contract.LogEntry, receivedAt time.Time)
 	Drone(r DroneRow)
+	// Alert takes every alert change, to write at once.
+	Alert(c alerts.Change)
 }
 
 // DroneRow is a change to a drone's row in the database.
@@ -62,27 +67,30 @@ const (
 	StreamLogs      = "logs"
 	StreamTelemetry = "telemetry"
 	StreamFleet     = "fleet"
+	StreamAlerts    = "alerts"
 )
 
 // Kinds of fleet stream data.
 const (
 	KindDrone   = "drone"
 	KindSummary = "summary"
+	KindAlert   = "alert"
 )
 
 // DroneDelta is a drone's newest state as the fleet stream carries it,
 // published after each batch and each presence flip. Consumers keep only
 // the newest per drone.
 type DroneDelta struct {
-	Kind         string         `json:"kind"` // KindDrone
-	DroneID      string         `json:"drone_id"`
-	Status       fleet.Presence `json:"status"`
-	FlightStatus string         `json:"flight_status,omitempty"` // from the latest frame
-	BatteryPct   *float64       `json:"battery_pct,omitempty"`   // nil before the first frame
-	MotorTempC   *float64       `json:"motor_temp_c,omitempty"`
-	OpenAlerts   int            `json:"open_alerts"`            // always 0 until the alert engine
-	LastSeenAt   *time.Time     `json:"last_seen_at,omitempty"` // nil if never seen
-	Version      time.Time      `json:"version"`                // the view's UpdatedAt
+	Kind          string         `json:"kind"` // KindDrone
+	DroneID       string         `json:"drone_id"`
+	Status        fleet.Presence `json:"status"`
+	FlightStatus  string         `json:"flight_status,omitempty"` // from the latest frame
+	BatteryPct    *float64       `json:"battery_pct,omitempty"`   // nil before the first frame
+	MotorTempC    *float64       `json:"motor_temp_c,omitempty"`
+	OpenAlerts    int            `json:"open_alerts"`              // Active and Acknowledged
+	WorstSeverity string         `json:"worst_severity,omitempty"` // of the open alerts: CRITICAL or WARN; absent with none
+	LastSeenAt    *time.Time     `json:"last_seen_at,omitempty"`   // nil if never seen
+	Version       time.Time      `json:"version"`                  // the view's UpdatedAt
 }
 
 // FilterFields gives the live stream's filters the delta's drone.
@@ -90,7 +98,8 @@ func (e DroneDelta) FilterFields() (droneID, level, source string) { return e.Dr
 
 // DeltaOf returns v as a fleet stream delta.
 func DeltaOf(v *fleet.DroneView) DroneDelta {
-	d := DroneDelta{Kind: KindDrone, DroneID: v.DroneID, Status: v.Presence, Version: v.UpdatedAt}
+	d := DroneDelta{Kind: KindDrone, DroneID: v.DroneID, Status: v.Presence, Version: v.UpdatedAt,
+		OpenAlerts: v.OpenAlerts(), WorstSeverity: v.WorstSeverity()}
 	if !v.LastSeenAt.IsZero() {
 		seen := wallUTC(v.LastSeenAt)
 		d.LastSeenAt = &seen
@@ -104,14 +113,72 @@ func DeltaOf(v *fleet.DroneView) DroneDelta {
 // FleetSummary is the fleet's counts, as the fleet stream carries them
 // every FLEET_SUMMARY_INTERVAL and the summary endpoint returns them.
 type FleetSummary struct {
-	Kind         string    `json:"kind"` // KindSummary
-	Total        int       `json:"total"`
-	Online       int       `json:"online"`
-	Offline      int       `json:"offline"`
-	Unknown      int       `json:"unknown"`
-	ActiveAlerts int       `json:"active_alerts"` // always 0 until the alert engine
-	At           time.Time `json:"at"`
+	Kind    string `json:"kind"` // KindSummary
+	Total   int    `json:"total"`
+	Online  int    `json:"online"`
+	Offline int    `json:"offline"`
+	Unknown int    `json:"unknown"`
+	// OpenAlerts counts the fleet's open alerts, Active and Acknowledged;
+	// UnacknowledgedAlerts those still Active.
+	OpenAlerts           int       `json:"open_alerts"`
+	UnacknowledgedAlerts int       `json:"unacknowledged_alerts"`
+	At                   time.Time `json:"at"`
 }
+
+// AlertState is an alert as the API and the alerts stream show it.
+type AlertState struct {
+	AlertID        string        `json:"alert_id"`
+	DroneID        string        `json:"drone_id"`
+	Rule           string        `json:"rule"`
+	Severity       string        `json:"severity"`
+	Status         alerts.Status `json:"status"`
+	OpenedAt       time.Time     `json:"opened_at"`
+	AcknowledgedAt *time.Time    `json:"acknowledged_at"` // null until acknowledged
+	ResolvedAt     *time.Time    `json:"resolved_at"`     // null until resolved
+	FirstValue     float64       `json:"first_value"`
+	LastValue      float64       `json:"last_value"`
+	PeakValue      float64       `json:"peak_value"`
+	BreachCount    int           `json:"breach_count"`
+	LastBreachAt   time.Time     `json:"last_breach_at"`
+	// Version only increases per alert: a client keeps the newer of two
+	// copies. Absent for an alert that has not changed since the server
+	// started.
+	Version *time.Time `json:"version,omitempty"`
+}
+
+// AlertStateOf returns a as the API and the alerts stream show it.
+func AlertStateOf(a *alerts.Alert) AlertState {
+	st := AlertState{
+		AlertID: a.ID, DroneID: a.DroneID, Rule: a.Rule, Severity: a.Severity, Status: a.Status,
+		OpenedAt: wallUTC(a.OpenedAt), FirstValue: a.FirstValue, LastValue: a.LastValue, PeakValue: a.PeakValue,
+		BreachCount: a.BreachCount, LastBreachAt: wallUTC(a.LastBreachAt),
+		AcknowledgedAt: timeOrNil(a.AcknowledgedAt), ResolvedAt: timeOrNil(a.ResolvedAt), Version: timeOrNil(a.Version),
+	}
+	return st
+}
+
+func timeOrNil(t time.Time) *time.Time {
+	if t.IsZero() {
+		return nil
+	}
+	t = wallUTC(t)
+	return &t
+}
+
+// EventReplaced is the alerts stream's event for an alert merged into the
+// open alert the database already held for its drone and rule: clients
+// drop it, and the other alert's update follows.
+const EventReplaced = "replaced"
+
+// AlertEvent is an alert change on the alerts stream.
+type AlertEvent struct {
+	Kind  string `json:"kind"`  // KindAlert
+	Event string `json:"event"` // opened, updated, acknowledged, resolved or replaced
+	AlertState
+}
+
+// FilterFields gives the live stream's filters the alert's drone.
+func (e AlertEvent) FilterFields() (droneID, level, source string) { return e.DroneID, "", "" }
 
 // LogEvent is a log line as streamed live.
 type LogEvent struct {
@@ -161,11 +228,19 @@ type Config struct {
 	// Known are the drones the database holds when the server starts. They
 	// begin Unknown with their stored state, and go Offline OfflineAfter
 	// after New unless they report first.
-	Known     []KnownDrone
-	Sink      Sink
-	Publisher Publisher
-	Clock     clock.Clock
-	Logger    *slog.Logger
+	Known []KnownDrone
+	// Rules are the alert rules every drone is checked against.
+	Rules []alerts.Rule
+	// NewAlertID names each alert opened. Default: a random UUID.
+	NewAlertID func() string
+	// AlertPublishInterval is the least time between two published updates
+	// of one open alert (ALERT_PUBLISH_INTERVAL); opening, acknowledging and
+	// resolving are published at once. Default 5 s.
+	AlertPublishInterval time.Duration
+	Sink                 Sink
+	Publisher            Publisher
+	Clock                clock.Clock
+	Logger               *slog.Logger
 }
 
 // KnownDrone is a drone's row as stored before the server started.
@@ -174,7 +249,14 @@ type KnownDrone struct {
 	FirmwareVer string
 	LastSeenAt  time.Time    // zero if never seen
 	Latest      *fleet.Frame // nil if no frame was ever applied
+	// OpenAlerts are its open alerts as stored: the alert engine carries on
+	// from them.
+	OpenAlerts []alerts.Alert
 }
+
+// DefaultAlertPublishInterval is the least time between two published
+// updates of one open alert.
+const DefaultAlertPublishInterval = 5 * time.Second
 
 // DefaultOfflineAfter is the silence before a drone is Offline.
 const DefaultOfflineAfter = 10 * time.Second
@@ -221,9 +303,12 @@ type Stats struct {
 	Telemetry        map[string]int64
 }
 
+// message is a batch for a worker, or (with do set) an operation on one of
+// its drones, such as adopting an alert.
 type message struct {
 	batch      *contract.DecodedBatch
 	receivedAt time.Time
+	do         func(w *worker)
 }
 
 // Shards routes batches to their drones' workers.
@@ -256,6 +341,17 @@ type drone struct {
 	rowAt    time.Time // when the latest state was last written
 	dirty    bool      // a frame applied since then
 	skewAt   time.Time // when the last clock skew log was written
+	alerts   *alerts.Drone
+	// held are open alerts' updates not yet published, by alert ID, and
+	// when each alert was last published.
+	held map[string]*heldAlert
+}
+
+// heldAlert is an open alert's publishing state: when it was last
+// published, and its newest update held back since, if any.
+type heldAlert struct {
+	publishedAt time.Time
+	update      *alerts.Change
 }
 
 // ClockSkewMessage starts the CRITICAL log the server writes for a drone
@@ -291,6 +387,12 @@ func New(cfg Config) *Shards {
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
+	if cfg.NewAlertID == nil {
+		cfg.NewAlertID = uuid.NewString
+	}
+	if cfg.AlertPublishInterval <= 0 {
+		cfg.AlertPublishInterval = DefaultAlertPublishInterval
+	}
 	s := &Shards{cfg: cfg}
 	for range cfg.Count {
 		s.workers = append(s.workers, &worker{s: s, inbox: make(chan message, cfg.Inbox), drones: make(map[string]*drone)})
@@ -300,10 +402,14 @@ func New(cfg Config) *Shards {
 	started := wallUTC(cfg.Clock.Now())
 	for _, k := range cfg.Known {
 		state := fleet.RestoreDroneState(k.DroneID, cfg.DedupKeys, fleet.Restored{Latest: k.Latest, LastSeenAt: k.LastSeenAt}, started)
-		d := &drone{state: state, firmware: k.FirmwareVer, version: started}
+		d := s.newDrone(k.DroneID, state)
+		d.firmware, d.version = k.FirmwareVer, started
+		for _, a := range k.OpenAlerts {
+			d.alerts.Restore(a)
+		}
 		s.workers[shardOf(k.DroneID, cfg.Count)].drones[k.DroneID] = d
 		v := state.View()
-		v.UpdatedAt, v.FirmwareVer = started, k.FirmwareVer
+		v.UpdatedAt, v.FirmwareVer, v.Alerts = started, k.FirmwareVer, d.alerts.Open()
 		s.storeView(v)
 	}
 	s.cfg.Known = nil // loaded; let the rows go
@@ -311,6 +417,11 @@ func New(cfg Config) *Shards {
 		s.wg.Go(w.run)
 	}
 	return s
+}
+
+// newDrone returns a worker's record of a drone with the given state.
+func (s *Shards) newDrone(id string, state *fleet.DroneState) *drone {
+	return &drone{state: state, alerts: alerts.NewDrone(id, s.cfg.Rules, s.cfg.NewAlertID), held: map[string]*heldAlert{}}
 }
 
 // shardOf returns the index of the worker that owns droneID.
@@ -335,6 +446,45 @@ func (s *Shards) Route(b *contract.DecodedBatch) error {
 	default:
 		return ErrBusy
 	}
+}
+
+// Adopt hands existing, an open alert the database holds, to its drone's
+// worker, after the insert of an alert the worker opened met it (see
+// alerts.Drone.Adopt). It waits for room in the inbox, so call it from a
+// writer, never from a worker; after Close it does nothing.
+func (s *Shards) Adopt(existing alerts.Alert) {
+	s.send(existing.DroneID, func(w *worker) {
+		d := w.drones[existing.DroneID]
+		if d == nil {
+			return // not a drone this server knows: nothing in memory to merge
+		}
+		now := w.s.cfg.Clock.Now()
+		before := d.alerts.Open()
+		if c, ok := d.alerts.Adopt(existing, wallUTC(now)); ok {
+			// The memory alert merged into existing is gone: clients that
+			// saw it open drop it (it never had a row, so nothing is
+			// written), and so does its publishing state.
+			for i := range before {
+				if m := &before[i]; m.Rule == existing.Rule && m.ID != existing.ID {
+					w.s.cfg.Publisher.Publish(StreamAlerts, AlertEvent{Kind: KindAlert, Event: EventReplaced, AlertState: AlertStateOf(m)})
+					delete(d.held, m.ID)
+				}
+			}
+			w.alertChanged(d, c, now)
+			w.s.cfg.Publisher.Publish(StreamFleet, DeltaOf(w.publishView(d, now)))
+		}
+	})
+}
+
+// send queues an operation for droneID's worker, waiting for room; after
+// Close it does nothing.
+func (s *Shards) send(droneID string, do func(w *worker)) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return
+	}
+	s.workers[shardOf(droneID, len(s.workers))].inbox <- message{do: do}
 }
 
 // View returns the newest view of a drone, or false if it has not been seen.
@@ -363,6 +513,8 @@ func (s *Shards) Summary() FleetSummary {
 	s.views.Range(func(_, p any) bool {
 		v := p.(*atomic.Pointer[fleet.DroneView]).Load() //nolint:forcetypeassert // only these are stored
 		sum.Total++
+		sum.OpenAlerts += v.OpenAlerts()
+		sum.UnacknowledgedAlerts += v.UnacknowledgedAlerts()
 		switch v.Presence {
 		case fleet.Online:
 			sum.Online++
@@ -424,9 +576,15 @@ func (w *worker) run() {
 				w.writeLatest(time.Time{}) // shutting down: everything not written yet
 				return
 			}
+			if m.do != nil {
+				m.do(w)
+				continue
+			}
 			w.process(m)
 		case <-ticker.C():
-			w.writeLatest(w.s.cfg.Clock.Now())
+			now := w.s.cfg.Clock.Now()
+			w.writeLatest(now)
+			w.publishHeldAlerts(now)
 		case <-sweep.C():
 			w.sweep(w.s.cfg.Clock.Now())
 		}
@@ -438,6 +596,8 @@ func (w *worker) run() {
 func (w *worker) sweep(now time.Time) {
 	for id, d := range w.drones {
 		if d.state.Sweep(now, w.s.cfg.OfflineAfter) {
+			// A breach waiting out its `for` cannot be known to have lasted.
+			d.alerts.Interrupt()
 			v := w.publishView(d, now)
 			w.s.cfg.Sink.Drone(DroneRow{DroneID: id, Status: fleet.Offline, LastSeenAt: v.LastSeenAt})
 			w.s.cfg.Publisher.Publish(StreamFleet, DeltaOf(v))
@@ -466,7 +626,7 @@ func (w *worker) process(m message) {
 	row := DroneRow{DroneID: b.DroneID, FirmwareVer: b.FirmwareVer, LastSeenAt: m.receivedAt}
 	d := w.drones[b.DroneID]
 	if d == nil {
-		d = &drone{state: fleet.NewDroneState(b.DroneID, s.cfg.DedupKeys)}
+		d = s.newDrone(b.DroneID, fleet.NewDroneState(b.DroneID, s.cfg.DedupKeys))
 		w.drones[b.DroneID] = d
 		// Readers only ever find a published view, never an empty pointer.
 		v := d.state.View()
@@ -510,6 +670,7 @@ func (w *worker) process(m message) {
 	}
 	for i := range b.Telemetry {
 		f := &fleet.Frame{BootID: b.BootID, TelemetryFrame: b.Telemetry[i]}
+		prevBoot, hadLatest := d.state.LatestBoot()
 		class := d.state.Observe(f, now, s.cfg.StaleAfter)
 		s.frames[class].Add(1)
 		if class == fleet.Duplicate {
@@ -519,6 +680,14 @@ func (w *worker) process(m message) {
 		if class == fleet.CurrentButStale || class == fleet.Current {
 			d.dirty = true
 			s.cfg.Publisher.Publish(StreamTelemetry, FrameEvent{DroneID: b.DroneID, BootID: b.BootID, TelemetryFrame: f.TelemetryFrame})
+			if hadLatest && prevBoot != f.BootID {
+				// A reboot: a breach waiting out its `for` cannot be known
+				// to have lasted.
+				d.alerts.Interrupt()
+			}
+		}
+		for _, c := range d.alerts.Observe(alertKind(class), &f.TelemetryFrame, wallUTC(now)) {
+			w.alertChanged(d, c, now)
 		}
 	}
 	// Only the boot holding the latest frame speaks for the firmware: a late
@@ -532,6 +701,53 @@ func (w *worker) process(m message) {
 	}
 	w.writeRow(row)
 	s.cfg.Publisher.Publish(StreamFleet, DeltaOf(v))
+}
+
+// alertKind is what a frame of class c is to the alert engine.
+func alertKind(c fleet.Class) alerts.Kind {
+	switch c {
+	case fleet.Current:
+		return alerts.Fresh
+	case fleet.CurrentButStale:
+		return alerts.Stale
+	default:
+		return alerts.Ignored
+	}
+}
+
+// alertChanged writes an alert change at once and publishes it: opening,
+// acknowledging and resolving at once, an update at most every
+// AlertPublishInterval per alert (the newest held back is published by the
+// worker's ticker once due).
+func (w *worker) alertChanged(d *drone, c alerts.Change, now time.Time) {
+	w.s.cfg.Sink.Alert(c)
+	h := d.held[c.Alert.ID]
+	if c.Event == alerts.Updated && h != nil && now.Sub(h.publishedAt) < w.s.cfg.AlertPublishInterval {
+		h.update = &c
+		return
+	}
+	w.publishAlert(c)
+	if c.Event == alerts.Resolved {
+		delete(d.held, c.Alert.ID)
+		return
+	}
+	d.held[c.Alert.ID] = &heldAlert{publishedAt: now}
+}
+
+func (w *worker) publishAlert(c alerts.Change) {
+	w.s.cfg.Publisher.Publish(StreamAlerts, AlertEvent{Kind: KindAlert, Event: c.Event.String(), AlertState: AlertStateOf(&c.Alert)})
+}
+
+// publishHeldAlerts publishes the held-back updates that are due.
+func (w *worker) publishHeldAlerts(now time.Time) {
+	for _, d := range w.drones {
+		for _, h := range d.held {
+			if h.update != nil && now.Sub(h.publishedAt) >= w.s.cfg.AlertPublishInterval {
+				w.publishAlert(*h.update)
+				h.publishedAt, h.update = now, nil
+			}
+		}
+	}
 }
 
 // logClockSkew stores and streams a CRITICAL server log for b's drone:
@@ -579,7 +795,7 @@ func (w *worker) publishView(d *drone, now time.Time) *fleet.DroneView {
 	}
 	d.version = now
 	v := d.state.View()
-	v.UpdatedAt, v.FirmwareVer = now, d.firmware
+	v.UpdatedAt, v.FirmwareVer, v.Alerts = now, d.firmware, d.alerts.Open()
 	p, _ := w.s.views.Load(v.DroneID)
 	p.(*atomic.Pointer[fleet.DroneView]).Store(v) //nolint:forcetypeassert // only these are stored
 	return v

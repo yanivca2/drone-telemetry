@@ -242,6 +242,7 @@ Four containers start with one command, `docker compose up --build`. Health chec
 | `OFFLINE_AFTER` | server | `10s` | Silence after which a drone is Offline |
 | `COMMAND_TIMEOUT` | server | `30s` | Deadline for a command to reach a final state |
 | `ALERT_RULES_FILE` | server | `/config/alerts.yaml` | Thresholds and hysteresis per rule |
+| `ALERT_PUBLISH_INTERVAL` | server | `5s` | Least time between two published updates of one open alert |
 | `SHARD_COUNT` | server | `32` | Shard workers that own drones |
 | `CLOCK_SKEW_LOG_INTERVAL` | server | `1h` | Least time between two clock skew logs of one drone |
 | `CLOCK_SKEW_MAX` | server | `5m` | How far ahead of the server's clock an item's timestamp may be (at most `PARTITIONS_AHEAD` − 1 hours); older than `TELEMETRY_RETENTION` is refused too |
@@ -250,6 +251,7 @@ Four containers start with one command, `docker compose up --build`. Health chec
 | `NEXT_PUBLIC_WS_IDLE_TIMEOUT_MS` | web | `30000` | Silence (no message, heartbeats included) after which the dashboard socket reconnects |
 | `NEXT_PUBLIC_LOG_BUFFER_LINES` | web | `5000` | Lines the live log view keeps in memory: its ring, and the second ring while paused |
 | `NEXT_PUBLIC_LOG_BACKFILL_LINES` | web | `200` | Stored lines the live log view loads after a filter change, a reconnect or a return to the tab |
+| `NEXT_PUBLIC_FLEET_RECONCILE_MS` | web | `5000` | How long the drone list may hold a different number of drones than the fleet summary's total before it reloads |
 
 **Seed data.** On first start, the server loads a seed set: drones that are Nominal, Warning (an open alert) and Offline (seed-only, with no live simulator), 24 h of historical telemetry, and alerts in every state. The data layer doc lists the exact set.
 

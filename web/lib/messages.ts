@@ -53,6 +53,11 @@ export function isLogLine(v: unknown): v is LogLine {
   );
 }
 
+/** An alert severity. */
+function isSeverity(v: unknown): boolean {
+  return v === "WARN" || v === "CRITICAL";
+}
+
 /** A drone's state (a fleet delta, or an item of one). */
 export function isDroneState(v: unknown): v is DroneState {
   return (
@@ -61,6 +66,7 @@ export function isDroneState(v: unknown): v is DroneState {
     isStr(v.drone_id) &&
     isPresence(v.status) &&
     isInt(v.open_alerts) &&
+    optional(v.worst_severity, isSeverity) &&
     isStr(v.version) &&
     optional(v.flight_status, isStr) &&
     optional(v.battery_pct, isNum) &&
@@ -70,7 +76,7 @@ export function isDroneState(v: unknown): v is DroneState {
 }
 
 function isFleetSummary(v: unknown): v is FleetSummary {
-  return isObj(v) && v.kind === "summary" && [v.total, v.online, v.offline, v.unknown, v.active_alerts].every(isInt) && isStr(v.at);
+  return isObj(v) && v.kind === "summary" && [v.total, v.online, v.offline, v.unknown, v.open_alerts, v.unacknowledged_alerts].every(isInt) && isStr(v.at);
 }
 
 /** A fleet stream event: a batch of deltas, one delta, or the counts. */

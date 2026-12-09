@@ -10,7 +10,7 @@ export const testDrones: DroneState[] = [
   { kind: "drone", drone_id: "drn-0003", status: "UNKNOWN", open_alerts: 0, version: "2026-12-09T10:00:00Z" },
 ];
 
-export const testSummary: FleetSummary = { kind: "summary", total: 3, online: 1, offline: 1, unknown: 1, active_alerts: 0, at: "2026-12-09T10:00:00Z" };
+export const testSummary: FleetSummary = { kind: "summary", total: 3, online: 1, offline: 1, unknown: 1, open_alerts: 0, unacknowledged_alerts: 0, at: "2026-12-09T10:00:00Z" };
 
 /**
  * Default REST handlers shared by all component tests: one per server

@@ -33,6 +33,14 @@ export const LOG_BUFFER_LINES = intFrom(process.env.NEXT_PUBLIC_LOG_BUFFER_LINES
  */
 export const LOG_BACKFILL_LINES = intFrom(process.env.NEXT_PUBLIC_LOG_BACKFILL_LINES, 200);
 
+/**
+ * How long the drone list may hold a different number of drones than the
+ * fleet summary's total before it reloads (NEXT_PUBLIC_FLEET_RECONCILE_MS;
+ * inlined at build time): a safety net for a drone that paging missed and
+ * no fleet delta has brought yet.
+ */
+export const FLEET_RECONCILE_MS = intFrom(process.env.NEXT_PUBLIC_FLEET_RECONCILE_MS, 5000);
+
 /** A positive whole number from value (milliseconds, lines), or def if it is not one. */
 export function intFrom(value: string | undefined, def: number): number {
   const n = Number(value?.trim() || NaN);

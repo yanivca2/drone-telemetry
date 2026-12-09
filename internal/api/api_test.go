@@ -210,7 +210,7 @@ func TestDroneListPages(t *testing.T) {
 		t.Fatalf("a drone with no frame has a battery: %+v", p.Drones[0])
 	}
 	// An exactly full last page has no next cursor.
-	if p := list(t, New(Config{Fleet: testFleet(), PageSize: 125}), "?cursor="+base64.RawURLEncoding.EncodeToString([]byte("drn-0125"))); p.NextCursor != nil || len(p.Drones) != 125 {
+	if p := list(t, New(Config{Fleet: testFleet(), PageSize: 125}), "?cursor="+listKey{id: "drn-0125"}.cursor()); p.NextCursor != nil || len(p.Drones) != 125 {
 		t.Fatalf("exact last page: %d drones, cursor %v", len(p.Drones), p.NextCursor)
 	}
 }
@@ -281,7 +281,13 @@ func TestDroneListRefusesBadParameters(t *testing.T) {
 		"?q=" + strings.Repeat("x", 65): "q: at most 64",
 		"?has_alert=maybe":              `has_alert "maybe"`,
 		"?cursor=!!!":                   "cursor",
-		"?cursor=" + base64.RawURLEncoding.EncodeToString([]byte("-bad")): "cursor",
+		"?cursor=" + base64.RawURLEncoding.EncodeToString([]byte("-bad")):          "cursor",
+		"?cursor=" + base64.RawURLEncoding.EncodeToString([]byte("0.0.-bad")):      "cursor",
+		"?cursor=" + base64.RawURLEncoding.EncodeToString([]byte("3.0.drn-0001")):  "cursor",
+		"?cursor=" + base64.RawURLEncoding.EncodeToString([]byte("-1.0.drn-0001")): "cursor",
+		"?cursor=" + base64.RawURLEncoding.EncodeToString([]byte("0.-1.drn-0001")): "cursor",
+		"?cursor=" + base64.RawURLEncoding.EncodeToString([]byte("x.0.drn-0001")):  "cursor",
+		"?cursor=" + base64.RawURLEncoding.EncodeToString([]byte("0.x.drn-0001")):  "cursor",
 		"?bbox=1,2,3":      "bbox: want",
 		"?bbox=1,2,x,4":    `"x" is not a number`,
 		"?bbox=-181,0,0,0": "-180 to 180",
@@ -302,6 +308,107 @@ func TestDroneListRefusesBadParameters(t *testing.T) {
 	}
 }
 
+// openAlert is an open alert of drone id under rule, at severity sev.
+func openAlert(id, rule, sev string, status alerts.Status) alerts.Alert {
+	return alerts.Alert{ID: "6f1c1f5e-0000-4000-8000-0000000000aa", DroneID: id, Rule: rule, Severity: sev, Status: status,
+		OpenedAt: t0, LastBreachAt: t0, FirstValue: 86, LastValue: 90, PeakValue: 91, BreachCount: 3}
+}
+
+// withAlerts gives drones of testFleet open alerts: a WARN to drn-0200,
+// two WARNs to drn-0100, a CRITICAL to drn-0150 and drn-0050.
+func withAlerts() *fakeFleet {
+	f := testFleet()
+	set := func(id string, as ...alerts.Alert) {
+		v, _ := f.View(id)
+		v.Alerts = as
+	}
+	set("drn-0200", openAlert("drn-0200", "low_battery", alerts.SeverityWarn, alerts.StatusActive))
+	set("drn-0100", openAlert("drn-0100", "low_battery", alerts.SeverityWarn, alerts.StatusActive),
+		openAlert("drn-0100", "weak_signal", alerts.SeverityWarn, alerts.StatusAcknowledged))
+	set("drn-0150", openAlert("drn-0150", "motor_overheat", alerts.SeverityCritical, alerts.StatusActive))
+	set("drn-0050", openAlert("drn-0050", "motor_overheat", alerts.SeverityCritical, alerts.StatusAcknowledged))
+	return f
+}
+
+// The list is sorted by worst severity, then most open alerts, then drone
+// ID, across pages; has_alert keeps drones with or without open alerts.
+func TestDroneListAlertOrder(t *testing.T) {
+	h := New(Config{Fleet: withAlerts(), PageSize: 3})
+	p := list(t, h, "")
+	if got := ids(p); !slices.Equal(got, []string{"drn-0050", "drn-0150", "drn-0100"}) || p.NextCursor == nil {
+		t.Fatalf("first page: %v", got)
+	}
+	p = list(t, h, "?cursor="+*p.NextCursor)
+	if got := ids(p); !slices.Equal(got, []string{"drn-0200", "drn-0001", "drn-0002"}) {
+		t.Fatalf("second page: %v", got)
+	}
+	if got := ids(list(t, h, "?has_alert=true")); !slices.Equal(got, []string{"drn-0050", "drn-0150", "drn-0100"}) {
+		t.Fatalf("has_alert: %v", got)
+	}
+	status, body := call(t, h, "/api/drones?q=drn-0100")
+	var d struct {
+		Drones []struct {
+			OpenAlerts    int    `json:"open_alerts"`
+			WorstSeverity string `json:"worst_severity"`
+		} `json:"drones"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &d) != nil || d.Drones[0].OpenAlerts != 2 || d.Drones[0].WorstSeverity != "WARN" {
+		t.Fatalf("drn-0100: %d %s", status, body)
+	}
+	if strings.Contains(string(call2(t, h, "/api/drones?q=drn-0001")), "worst_severity") {
+		t.Fatal("a drone with no open alert has a worst severity")
+	}
+}
+
+func call2(t *testing.T, h http.Handler, target string) []byte {
+	t.Helper()
+	_, body := call(t, h, target)
+	return body
+}
+
+// The cursor is a position, not a drone: the drone a page ended with
+// changing severity before the next page neither skips nor repeats a drone.
+// Another drone crossing the position is listed twice (it got better) or
+// missed (it got worse); the dashboard de-duplicates, and the fleet stream
+// brings it the missed one.
+func TestDroneListCursorIsAPosition(t *testing.T) {
+	f := withAlerts()
+	h := New(Config{Fleet: f, PageSize: 3})
+	first := list(t, h, "")
+	last, _ := f.View("drn-0100") // the first page's last drone
+	for _, change := range []struct {
+		name   string
+		alerts []alerts.Alert
+	}{
+		{"gets better", nil},
+		{"gets worse", []alerts.Alert{openAlert("drn-0100", "motor_overheat", alerts.SeverityCritical, alerts.StatusActive)}},
+	} {
+		saved := last.Alerts
+		last.Alerts = change.alerts
+		got := append(ids(first), ids(list(t, h, "?cursor="+*first.NextCursor))...)
+		want := []string{"drn-0050", "drn-0150", "drn-0100", "drn-0200", "drn-0001", "drn-0002"}
+		if !slices.Equal(got, want) {
+			t.Errorf("the cursor drone %s: listed %v, want %v", change.name, got, want)
+		}
+		last.Alerts = saved
+	}
+	// Other drones crossing the position: drn-0001, listed on page 1,
+	// recovers and is listed again; drn-0002, not listed yet, turns critical
+	// and is missed.
+	f = withAlerts()
+	one, _ := f.View("drn-0001")
+	one.Alerts = []alerts.Alert{openAlert("drn-0001", "motor_overheat", alerts.SeverityCritical, alerts.StatusActive)}
+	h = New(Config{Fleet: f, PageSize: 3})
+	first = list(t, h, "")
+	one.Alerts = nil
+	two, _ := f.View("drn-0002")
+	two.Alerts = []alerts.Alert{openAlert("drn-0002", "motor_overheat", alerts.SeverityCritical, alerts.StatusActive)}
+	got := append(ids(first), ids(list(t, h, "?cursor="+*first.NextCursor))...)
+	if want := []string{"drn-0001", "drn-0050", "drn-0150", "drn-0100", "drn-0200", "drn-0001"}; !slices.Equal(got, want) {
+		t.Fatalf("drones crossing the cursor: listed %v, want %v", got, want)
+	}
+}
+
 func TestOneDrone(t *testing.T) {
 	h := newAPI(testFleet(), nil)
 	status, body := call(t, h, "/api/drones/drn-0001")
@@ -314,11 +421,17 @@ func TestOneDrone(t *testing.T) {
 			BootID string `json:"boot_id"`
 			Seq    int64
 		}
-		Alerts []any
+		Alerts []shard.AlertState
 	}
 	if status != http.StatusOK || json.Unmarshal(body, &d) != nil || d.Drone.DroneID != "drn-0001" || d.FirmwareVer != "1.2.0" || d.Latest == nil ||
 		d.Latest.Seq != 1 || d.Latest.BootID == "" || d.Alerts == nil || len(d.Alerts) != 0 {
 		t.Fatalf("%d %s", status, body)
+	}
+	// Its open alerts, in full.
+	_, body = call(t, New(Config{Fleet: withAlerts()}), "/api/drones/drn-0100")
+	if json.Unmarshal(body, &d) != nil || len(d.Alerts) != 2 || d.Alerts[1].Rule != "weak_signal" || d.Alerts[1].Status != alerts.StatusAcknowledged ||
+		d.Alerts[1].PeakValue != 91 || d.Alerts[1].AcknowledgedAt != nil || d.Alerts[1].Version != nil {
+		t.Fatalf("alerts: %s", body)
 	}
 	if status, body = call(t, h, "/api/drones/drn-0005"); status != http.StatusOK || !strings.Contains(string(body), `"latest":null`) {
 		t.Fatalf("a drone with no frame: %d %s", status, body)

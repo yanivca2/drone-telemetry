@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"drone-telemetry/internal/alerts"
 	"drone-telemetry/internal/contract"
 )
 
@@ -332,5 +333,21 @@ func TestDropTotalsFollowTheCurrentBoot(t *testing.T) {
 	d.Observe(frame(bootC, 0, 0), t0, staleAfter) // history only
 	if boot, _ := dropsOf(d); boot != bootB {
 		t.Fatalf("drops follow boot %s, want B", boot[:1])
+	}
+}
+
+// A view counts its open alerts and names the worst severity among them.
+func TestViewAlertCounts(t *testing.T) {
+	v := &DroneView{}
+	if v.OpenAlerts() != 0 || v.UnacknowledgedAlerts() != 0 || v.WorstSeverity() != "" {
+		t.Fatalf("no alerts: %d %d %q", v.OpenAlerts(), v.UnacknowledgedAlerts(), v.WorstSeverity())
+	}
+	v.Alerts = []alerts.Alert{
+		{Severity: alerts.SeverityWarn, Status: alerts.StatusActive},
+		{Severity: alerts.SeverityCritical, Status: alerts.StatusAcknowledged},
+		{Severity: alerts.SeverityWarn, Status: alerts.StatusAcknowledged},
+	}
+	if v.OpenAlerts() != 3 || v.UnacknowledgedAlerts() != 1 || v.WorstSeverity() != alerts.SeverityCritical {
+		t.Fatalf("three alerts: %d %d %q", v.OpenAlerts(), v.UnacknowledgedAlerts(), v.WorstSeverity())
 	}
 }

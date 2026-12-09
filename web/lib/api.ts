@@ -1,5 +1,6 @@
 import { API_URL } from "./config";
 import type { components, operations } from "./types";
+import { mergeNewer } from "./versions";
 
 export type FleetSummary = components["schemas"]["FleetSummary"];
 export type DroneState = components["schemas"]["DroneState"];
@@ -35,16 +36,21 @@ export class ApiClient {
     return this.get("/api/drones", query, signal);
   }
 
-  /** Every drone matching query, following the cursor through all pages. */
+  /**
+   * Every drone matching query, following the cursor through all pages. The
+   * cursor is a position in the list's order, so a drone whose alerts change
+   * between pages can come twice (kept once: its newer version) or not at
+   * all (the fleet stream brings it).
+   */
   async allDrones(query: Omit<DroneListQuery, "cursor"> = {}, signal?: AbortSignal): Promise<DroneState[]> {
-    const drones: DroneState[] = [];
+    let drones = new Map<string, DroneState>();
     let cursor: string | undefined;
     do {
       const page = await this.drones({ ...query, cursor }, signal);
-      drones.push(...page.drones);
+      drones = mergeNewer(drones, page.drones, (d) => d.drone_id);
       cursor = page.next_cursor ?? undefined;
     } while (cursor);
-    return drones;
+    return [...drones.values()];
   }
 
   /** One drone's latest state and open alerts. */

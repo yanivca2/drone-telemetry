@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"drone-telemetry/internal/contract"
+	"drone-telemetry/internal/shard"
 	"drone-telemetry/internal/store"
 	"drone-telemetry/internal/testutil"
 	"drone-telemetry/internal/testutil/pgtest"
@@ -618,4 +619,95 @@ func TestLogBackfillPagesThroughStoredLines(t *testing.T) {
 	if fmt.Sprint(seqs) != "[4 3 2 1 0]" {
 		t.Fatalf("paged through %v", seqs)
 	}
+}
+
+// The alert engine end to end, across a restart: a breach opens one alert,
+// and after the restart the breach carrying on updates that same alert,
+// which resolves once the drone cools down. The database never holds a
+// second alert.
+func TestABreachAcrossARestartIsOneAlert(t *testing.T) {
+	cfg := dbConfig(t)
+	if err := store.MigrateUp(t.Context(), cfg.DatabaseURL); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(t.Context(), cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	client := &http.Client{Timeout: 5 * time.Second}
+	home := contract.Location{Lat: 52.3, Lon: 4.8}
+	const boot = "6f1c1f5e-0000-4000-8000-000000000001"
+	hot := func(addr string, batchSeq, seq int64, temp float64) {
+		t.Helper()
+		b := loadBatch("drn-0001", boot, batchSeq, "1.0.0", home, seq, 1)
+		b.Telemetry[0].MotorTempC = temp
+		if status := postBatch(client, addr, b); status != http.StatusAccepted {
+			t.Fatalf("post: status %d", status)
+		}
+	}
+	type row struct {
+		ID     string
+		Status string
+		Last   float32
+		Count  int
+	}
+	rows := func() []row {
+		t.Helper()
+		r, err := conn.Query(t.Context(), `SELECT alert_id::text, status, last_value, breach_count FROM alerts ORDER BY opened_at`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, err := pgx.CollectRows(r, pgx.RowToStructByPos[row])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	stored := func(want string) {
+		t.Helper()
+		testutil.Eventually(t, 10*time.Second, func() bool { return fmt.Sprint(rows()) == want })
+	}
+	apiAlerts := func(addr string) string {
+		t.Helper()
+		resp, err := client.Get("http://" + addr + "/api/drones/drn-0001") //nolint:noctx // test
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var d struct {
+			Drone struct {
+				OpenAlerts    int    `json:"open_alerts"`
+				WorstSeverity string `json:"worst_severity"`
+			}
+			Alerts []shard.AlertState
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
+			t.Fatal(err)
+		}
+		out := fmt.Sprintf("%d %s", d.Drone.OpenAlerts, d.Drone.WorstSeverity)
+		for _, a := range d.Alerts {
+			out += fmt.Sprintf(" %s/%s/%v/%d", a.Rule, a.Status, a.LastValue, a.BreachCount)
+		}
+		return out
+	}
+
+	addr, stop := startStoppable(t, cfg)
+	hot(addr, 0, 0, 90)
+	hot(addr, 1, 1, 92)
+	testutil.Eventually(t, 10*time.Second, func() bool { return len(rows()) == 1 && rows()[0].Count == 2 })
+	id := rows()[0].ID
+	stored(fmt.Sprintf("[{%s ACTIVE 92 2}]", id))
+	stop()
+
+	// The restart, mid-breach: the same alert carries on.
+	addr, _ = startStoppable(t, cfg)
+	if got := apiAlerts(addr); got != "1 CRITICAL motor_overheat/ACTIVE/92/2" {
+		t.Fatalf("after the restart: %s", got)
+	}
+	hot(addr, 2, 2, 95)
+	stored(fmt.Sprintf("[{%s ACTIVE 95 3}]", id))
+	hot(addr, 3, 3, 70)
+	stored(fmt.Sprintf("[{%s RESOLVED 95 3}]", id))
+	testutil.Eventually(t, 10*time.Second, func() bool { return apiAlerts(addr) == "0 " })
 }

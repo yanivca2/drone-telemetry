@@ -2,25 +2,35 @@ package shard
 
 import (
 	"context"
+	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"pgregory.net/rapid"
 
+	"drone-telemetry/internal/alerts"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/fleet"
 	"drone-telemetry/internal/testutil"
 )
 
-// deliver routes batches, in order, to fresh shards whose drones remember
-// dedupKeys keys per stream, and returns the drone's final view and the rows
-// stored.
+// shuffleNow is the shards' clock in the property test: just after the
+// last frame, and every frame within shuffleStale of it, so every frame
+// that becomes the latest is Current and goes to the alert engine.
+var shuffleNow = t0.Add(4 * time.Minute)
+
+const shuffleStale = 10 * time.Minute
+
+// deliver routes batches, in order, to fresh shards with the alert rules
+// whose drones remember dedupKeys keys per stream, and returns the drone's
+// final view and what was stored, alert changes included.
 func deliver(t *rapid.T, batches []*contract.DecodedBatch, dedupKeys int) (*fleet.DroneView, *recorder) {
 	rec := &recorder{}
-	s := New(Config{Count: 2, Inbox: len(batches), StaleAfter: 30 * time.Second, DedupKeys: dedupKeys, Sink: rec, Publisher: rec,
-		Clock: testutil.NewFakeClock(t0.Add(24 * time.Hour))})
+	s := New(Config{Count: 2, Inbox: len(batches), StaleAfter: shuffleStale, DedupKeys: dedupKeys, Sink: rec, Publisher: rec,
+		Rules: testRules, NewAlertID: seqIDs(), Clock: testutil.NewFakeClock(shuffleNow)})
 	for _, b := range batches {
 		if err := s.Route(b); err != nil {
 			t.Fatalf("Route: %v", err)
@@ -57,8 +67,16 @@ func bootBatches(t *rapid.T, boot string, start time.Duration, frames, logs int,
 			}
 		}
 		b := batchOf("drn-0001", boot, seq, ls, fs)
-		for i := range b.Telemetry { // distinct values, so a wrong latest frame shows
-			b.Telemetry[i].BatteryPct = float64(b.Telemetry[i].Seq)
+		for i := range b.Telemetry {
+			f := &b.Telemetry[i]
+			// Distinct values, so a wrong latest frame shows; low for the
+			// first 20 frames of a boot, safe from the 25th: low_battery
+			// opens and resolves.
+			f.BatteryPct = float64(f.Seq)
+			// Around the motor_overheat and weak_signal thresholds, so
+			// alerts open, update, hover in the hysteresis band and resolve.
+			f.MotorTempC = rapid.SampledFrom([]float64{70, 83, 90, 95}).Draw(t, label+"_temp")
+			f.SignalDBm = rapid.SampledFrom([]float64{-60, -98, -101, -105}).Draw(t, label+"_signal")
 		}
 		debugDropped += int64(rapid.IntRange(0, 3).Draw(t, label+"_dropped"))
 		b.Dropped = map[string]int64{"DEBUG": debugDropped}
@@ -79,27 +97,120 @@ func asStored(rows []string) []string {
 	return slices.Compact(slices.Sorted(slices.Values(rows)))
 }
 
-// The property (central server design, "Testing"): a frame sequence that is
-// shuffled, partly duplicated and split across reboots leaves the same drone
-// state and the same stored rows as clean, in-order delivery, even when the
-// shards' dedup memory is too small to hold every key.
+// cleanBatches draws 1 to 4 boots, each starting a minute after the one
+// before (a reboot keeps the clock going). Earlier boots may send only logs
+// and drop totals; the last sends at least 26 frames, so low_battery opens
+// and resolves. It returns the batches in order and the most frames or
+// logs one boot sent.
+func cleanBatches(t *rapid.T) (clean []*contract.DecodedBatch, n, distinct int) {
+	n = rapid.IntRange(1, len(boots)).Draw(t, "boots")
+	for i, boot := range boots[:n] {
+		minFrames := 0
+		if i == n-1 {
+			minFrames = 26
+		}
+		frames := rapid.IntRange(minFrames, 40).Draw(t, "frames")
+		logs := rapid.IntRange(0, 40).Draw(t, "logs")
+		distinct = max(distinct, frames, logs)
+		clean = append(clean, bootBatches(t, boot, time.Duration(i)*time.Minute, frames, logs, "boot")...)
+	}
+	return clean, n, distinct
+}
+
+// history is the alert changes as "event id rule status first/last/peak/count
+// opened last-breach resolved acknowledged", versions left out.
+func history(rec *recorder) []string {
+	var out []string
+	for _, c := range rec.alertChanges() {
+		a := c.Alert
+		out = append(out, fmt.Sprintf("%s %s %s %s %v/%v/%v/%d %v %v %v %v", c.Event, a.ID, a.Rule, a.Status,
+			a.FirstValue, a.LastValue, a.PeakValue, a.BreachCount, a.OpenedAt, a.LastBreachAt, a.ResolvedAt, a.AcknowledgedAt))
+	}
+	return out
+}
+
+// The first property (central server design, "Testing"): resent batches
+// (retries, the chaos layer's doubles), with the order otherwise kept,
+// leave exactly the alert history of clean, in-order delivery, even when
+// the shards' dedup memory is too small to hold every key: a repeated frame
+// is a duplicate or history, and never moves an alert.
+func TestResentDeliveryKeepsTheAlertHistory(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		clean, _, _ := cleanBatches(t)
+		var resent []*contract.DecodedBatch
+		for i, b := range clean {
+			resent = append(resent, b)
+			// Resend an earlier batch: a retry, or a double.
+			if rapid.Bool().Draw(t, "resend") {
+				resent = append(resent, clean[rapid.IntRange(0, i).Draw(t, "which")])
+			}
+		}
+		keys := rapid.IntRange(1, 64).Draw(t, "dedup_keys")
+		_, wantRows := deliver(t, clean, DefaultDedupKeys)
+		_, gotRows := deliver(t, resent, keys)
+		want := history(wantRows)
+		if !slices.ContainsFunc(want, func(h string) bool { return strings.HasPrefix(h, "opened ") }) ||
+			!slices.ContainsFunc(want, func(h string) bool { return strings.HasPrefix(h, "resolved ") }) {
+			t.Fatalf("the in-order history has no opened or no resolved alert: %v", want)
+		}
+		if got := history(gotRows); !slices.Equal(got, want) {
+			t.Fatalf("alert history =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	})
+}
+
+// checkAlertInvariants checks what a shuffled delivery's alert history must
+// keep, though late frames make it differ from in-order delivery: at most
+// one open alert per rule at a time; every change backed by a frame that
+// really breached (opened, updated) or cleared (resolved) the rule; and
+// alerts moved only forward, frame by frame, never by an older frame.
+func checkAlertInvariants(t *rapid.T, rec *recorder, frames map[time.Time]contract.TelemetryFrame) {
+	open := map[string]string{} // rule → open alert ID
+	var last time.Time
+	for _, c := range rec.alertChanges() {
+		a := c.Alert
+		r := testRules[slices.IndexFunc(testRules, func(r alerts.Rule) bool { return r.ID == a.Rule })]
+		at := a.LastBreachAt
+		switch c.Event {
+		case alerts.Opened:
+			if id, ok := open[a.Rule]; ok {
+				t.Fatalf("%s opened while %s is open", a.ID, id)
+			}
+			open[a.Rule] = a.ID
+			at = a.OpenedAt
+		case alerts.Resolved:
+			delete(open, a.Rule)
+			at = a.ResolvedAt
+		}
+		f, ok := frames[at]
+		switch {
+		case !ok:
+			t.Fatalf("%s %s at %v: no such frame", c.Event, a.ID, at)
+		case c.Event == alerts.Resolved && !r.Clear.Holds(r.Value(&f)):
+			t.Fatalf("%s resolved by a frame that does not clear: %v", a.ID, r.Value(&f))
+		case c.Event != alerts.Resolved && (!r.Breach.Holds(r.Value(&f)) || r.Value(&f) != a.LastValue):
+			t.Fatalf("%s %s by a frame that does not breach at %v: %v", a.ID, c.Event, a.LastValue, r.Value(&f))
+		case at.Before(last):
+			t.Fatalf("%s %s by a frame older than the last change's", a.ID, c.Event)
+		}
+		last = at
+	}
+}
+
+// The second property (central server design, "Testing"): a frame sequence
+// that is shuffled, partly duplicated and split across reboots leaves the
+// same drone state and the same stored rows as clean, in-order delivery,
+// even when the shards' dedup memory is too small to hold every key. Its
+// alert history may differ, since a frame that arrives after a newer one
+// is history and skips the alert engine, but keeps the invariants.
 func TestShuffledDeliveryMatchesInOrderDelivery(t *testing.T) {
 	rapid.Check(t, func(t *rapid.T) {
-		// 1 to 4 boots, each starting later than the one before (a reboot
-		// keeps the clock going). Earlier boots may send only logs and drop
-		// totals; the last sends at least one frame.
-		n := rapid.IntRange(1, len(boots)).Draw(t, "boots")
-		var clean []*contract.DecodedBatch
-		distinct := 0
-		for i, boot := range boots[:n] {
-			minFrames := 0
-			if i == n-1 {
-				minFrames = 1
+		clean, n, distinct := cleanBatches(t)
+		frames := map[time.Time]contract.TelemetryFrame{}
+		for _, b := range clean {
+			for _, f := range b.Telemetry {
+				frames[f.Timestamp.Time] = f
 			}
-			frames := rapid.IntRange(minFrames, 40).Draw(t, "frames")
-			logs := rapid.IntRange(0, 40).Draw(t, "logs")
-			distinct = max(distinct, frames, logs)
-			clean = append(clean, bootBatches(t, boot, time.Duration(i)*time.Hour, frames, logs, "boot")...)
 		}
 
 		// Resend some batches whole (retries, the chaos layer's doubles),
@@ -116,6 +227,8 @@ func TestShuffledDeliveryMatchesInOrderDelivery(t *testing.T) {
 
 		want, wantRows := deliver(t, clean, DefaultDedupKeys)
 		got, gotRows := deliver(t, perm, keys)
+		checkAlertInvariants(t, wantRows, frames)
+		checkAlertInvariants(t, gotRows, frames)
 
 		if want.Latest == nil || got.Latest == nil || *got.Latest != *want.Latest {
 			t.Fatalf("latest frame = %+v, want %+v", got.Latest, want.Latest)
@@ -139,4 +252,26 @@ func TestShuffledDeliveryMatchesInOrderDelivery(t *testing.T) {
 			}
 		}
 	})
+}
+
+// The trade-off the shuffle property allows: a breach whose frames all
+// arrive after a newer frame opens no alert. The frames are history: stored
+// and charted, never applied.
+func TestABreachSeenOnlyThroughLateFramesOpensNoAlert(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{}
+	s, _ := alertShards(t, rec)
+	route(t, s, readings("drn-0001", bootA, 0, 10, reading{at: 10 * time.Second}))
+	route(t, s, readings("drn-0001", bootA, 1, 1, reading{at: time.Second, temp: 95}, reading{at: 2 * time.Second, temp: 97}))
+	drain(t, s, 2)
+	if got := rec.alertChanges(); len(got) != 0 {
+		t.Fatalf("late frames opened alerts: %v", alertLog(got))
+	}
+	frames, _, _ := rec.snapshot()
+	if !slices.Equal(frames, []string{"drn-0001/a/10", "drn-0001/a/1", "drn-0001/a/2"}) {
+		t.Fatalf("stored frames = %v", frames)
+	}
+	if v, _ := s.View("drn-0001"); v.Latest.Seq != 10 {
+		t.Fatalf("latest = %d", v.Latest.Seq)
+	}
 }
