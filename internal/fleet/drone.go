@@ -31,6 +31,19 @@ func (c Class) String() string {
 	return [...]string{"duplicate", "history", "stale", "current"}[c]
 }
 
+// Presence is whether the server hears from a drone (central server design,
+// "Presence"). The values are those of drones.status in the database.
+type Presence string
+
+const (
+	// Unknown: not heard from since the server started.
+	Unknown Presence = "UNKNOWN"
+	// Online: a batch arrived within the offline threshold.
+	Online Presence = "ONLINE"
+	// Offline: silent for at least the offline threshold.
+	Offline Presence = "OFFLINE"
+)
+
 // Frame is a telemetry frame with the boot it came from.
 type Frame struct {
 	BootID string
@@ -62,6 +75,10 @@ type DroneState struct {
 	hasBatch   bool
 	lastSeenAt time.Time
 	drops      []BootDrops // newest by arrival first
+	presence   Presence
+	// watchFrom is when the server began listening for this drone: a drone
+	// not heard from since goes Offline that long after it, not at once.
+	watchFrom time.Time
 }
 
 // BootDrops is how many logs, per level, a drone's agent dropped during one
@@ -74,13 +91,57 @@ type BootDrops struct {
 // NewDroneState returns the state of a drone not heard from yet; it
 // remembers the last keys items of each stream for dedup.
 func NewDroneState(id string, keys int) *DroneState {
-	return &DroneState{id: id, frames: newRecentKeys(keys), logs: newRecentKeys(keys)}
+	return &DroneState{id: id, frames: newRecentKeys(keys), logs: newRecentKeys(keys), presence: Unknown}
+}
+
+// Restored is what the server knew of a drone before it started: the
+// drone's row in the database.
+type Restored struct {
+	// Latest is the newest applied frame, if any; the ordering rules carry on
+	// from it, so late frames of its boot stay history.
+	Latest     *Frame
+	LastSeenAt time.Time // zero if never seen
+}
+
+// RestoreDroneState returns the state of a drone known from before the
+// server started (watchFrom). Its presence is Unknown until it reports, or
+// until it has been silent for the offline threshold since watchFrom.
+func RestoreDroneState(id string, keys int, r Restored, watchFrom time.Time) *DroneState {
+	d := NewDroneState(id, keys)
+	d.lastSeenAt, d.watchFrom = r.LastSeenAt, watchFrom
+	if r.Latest != nil {
+		d.latest, d.hasLatest = *r.Latest, true
+	}
+	return d
+}
+
+// Presence returns whether the drone is Online, Offline or Unknown.
+func (d *DroneState) Presence() Presence { return d.presence }
+
+// Sweep marks the drone Offline if nothing came from it for offlineAfter
+// before now, counted from its last batch or, if it has not reported since
+// the server started, from then. It reports whether the presence changed.
+func (d *DroneState) Sweep(now time.Time, offlineAfter time.Duration) bool {
+	if d.presence == Offline {
+		return false
+	}
+	since := d.lastSeenAt
+	if d.presence == Unknown && d.watchFrom.After(since) {
+		since = d.watchFrom
+	}
+	if now.Sub(since) < offlineAfter {
+		return false
+	}
+	d.presence = Offline
+	return true
 }
 
 // AcceptBatch records a batch received at receivedAt and reports false if it
-// is an exact repeat of the last batch accepted, to be skipped whole.
+// is an exact repeat of the last batch accepted, to be skipped whole. Either
+// way the drone is Online: any batch, even all backlog or a repeat, shows it
+// is reachable.
 func (d *DroneState) AcceptBatch(bootID string, batchSeq int64, receivedAt time.Time) bool {
-	d.lastSeenAt = receivedAt
+	d.lastSeenAt, d.presence = receivedAt, Online
 	k := Key{bootID, batchSeq}
 	if d.hasBatch && d.lastBatch == k {
 		return false
@@ -165,7 +226,8 @@ type DroneView struct {
 	DroneID string
 	// Latest is the newest applied frame; nil before the first.
 	Latest     *Frame
-	LastSeenAt time.Time
+	LastSeenAt time.Time // when the last batch arrived; zero if never
+	Presence   Presence
 	// Dropped is the agent's drop totals for the current boot: the boot of
 	// the latest frame, or before the first frame the newest boot seen. Nil
 	// before the first batch.
@@ -174,7 +236,7 @@ type DroneView struct {
 
 // View returns a copy of the state that shares nothing with it.
 func (d *DroneState) View() *DroneView {
-	v := &DroneView{DroneID: d.id, LastSeenAt: d.lastSeenAt}
+	v := &DroneView{DroneID: d.id, LastSeenAt: d.lastSeenAt, Presence: d.presence}
 	if d.hasLatest {
 		latest := d.latest
 		v.Latest = &latest

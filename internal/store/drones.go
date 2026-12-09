@@ -29,6 +29,12 @@ type DroneUpdate struct {
 	UpdateFirmware bool
 	// Latest, if set, becomes the drone's latest state and location.
 	Latest *LatestState
+	// Status, if set, is the drone's new presence (ONLINE, OFFLINE or
+	// UNKNOWN).
+	Status string
+	// LastSeenAt, unless zero, is when the drone's last batch arrived. It is
+	// written with Status and with Latest, and never moves back.
+	LastSeenAt time.Time
 }
 
 // LatestState is a drone's newest applied frame.
@@ -50,6 +56,12 @@ func (u *DroneUpdate) merge(newer *DroneUpdate) {
 	}
 	if newer.Latest != nil {
 		u.Latest = newer.Latest
+	}
+	if newer.Status != "" {
+		u.Status = newer.Status
+	}
+	if newer.LastSeenAt.After(u.LastSeenAt) {
+		u.LastSeenAt = newer.LastSeenAt
 	}
 }
 
@@ -194,7 +206,11 @@ const (
 		ON CONFLICT (drone_id) DO NOTHING`
 	updateFirmware = `UPDATE drones SET firmware_ver = $2, updated_at = now()
 		WHERE drone_id = $1 AND firmware_ver IS DISTINCT FROM $2`
-	updateLatest = `UPDATE drones SET location = $2, location_at = $3, boot_id = $4, last_seq = $5, latest = $6, updated_at = now()
+	// greatest ignores a NULL argument: a zero LastSeenAt keeps the stored one.
+	updateLatest = `UPDATE drones SET location = $2, location_at = $3, boot_id = $4, last_seq = $5, latest = $6,
+		last_seen_at = greatest(last_seen_at, $7), updated_at = now()
+		WHERE drone_id = $1`
+	updateStatus = `UPDATE drones SET status = $2, last_seen_at = greatest(last_seen_at, $3), updated_at = now()
 		WHERE drone_id = $1`
 )
 
@@ -202,20 +218,26 @@ const (
 func (w *DroneWriter) write(ctx context.Context, updates map[string]*DroneUpdate) error {
 	var b pgx.Batch
 	for _, u := range updates {
+		var seen *time.Time
+		if !u.LastSeenAt.IsZero() {
+			seen = &u.LastSeenAt
+		}
 		if u.Create {
 			b.Queue(createDrone, u.DroneID, u.FirmwareVer, point(u.Home))
 		}
 		if u.UpdateFirmware {
 			b.Queue(updateFirmware, u.DroneID, u.FirmwareVer)
 		}
+		if u.Status != "" {
+			b.Queue(updateStatus, u.DroneID, u.Status, seen)
+		}
 		if l := u.Latest; l != nil {
-			boot, err := parseUUID(l.BootID)
-			if err != nil { // ingest lets no such boot through; never retry it
+			if boot, err := parseUUID(l.BootID); err != nil { // ingest lets no such boot through; never retry it
 				w.logger.Error("store: drone latest state not written", "drone_id", u.DroneID, "err", err)
-				continue
+			} else {
+				latest, _ := json.Marshal(l) //nolint:errchkjson // plain values; timestamps in range
+				b.Queue(updateLatest, u.DroneID, point(l.Location), l.Timestamp.Time, boot, l.Seq, latest, seen)
 			}
-			latest, _ := json.Marshal(l) //nolint:errchkjson // plain values; timestamps in range
-			b.Queue(updateLatest, u.DroneID, point(l.Location), l.Timestamp.Time, boot, l.Seq, latest)
 		}
 	}
 	return w.pool.SendBatch(ctx, &b).Close()
@@ -238,4 +260,56 @@ func (w *DroneWriter) Close(ctx context.Context) error {
 		return errors.Join(fmt.Errorf("store: %d drones' row changes not written", left), context.Cause(ctx))
 	}
 	return nil
+}
+
+// StoredDrone is a drone's row as LoadDrones finds it.
+type StoredDrone struct {
+	DroneID     string
+	FirmwareVer string
+	LastSeenAt  time.Time    // zero if never seen
+	Latest      *LatestState // nil if no frame was ever written
+}
+
+// loadDrones marks every drone UNKNOWN and reads the rows, in one
+// statement: a data-modifying WITH runs whether or not it is referenced.
+const loadDrones = `WITH unknown AS (
+		UPDATE drones SET status = 'UNKNOWN', updated_at = now() WHERE status <> 'UNKNOWN'
+	)
+	SELECT drone_id, firmware_ver, last_seen_at, latest FROM drones ORDER BY drone_id`
+
+type storedRow struct {
+	DroneID     string
+	FirmwareVer string
+	LastSeenAt  *time.Time
+	Latest      []byte
+}
+
+// LoadDrones marks every drone UNKNOWN and returns their rows, for a server
+// that is starting (central server design, "Server restart"): until a drone
+// reports or stays silent for OFFLINE_AFTER, the server cannot know whether
+// it is online.
+func LoadDrones(ctx context.Context, pool *pgxpool.Pool) ([]StoredDrone, error) {
+	rows, err := pool.Query(ctx, loadDrones)
+	if err != nil {
+		return nil, fmt.Errorf("store: load drones: %w", err)
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[storedRow])
+	if err != nil {
+		return nil, fmt.Errorf("store: load drones: %w", err)
+	}
+	drones := make([]StoredDrone, 0, len(stored))
+	for _, r := range stored {
+		d := StoredDrone{DroneID: r.DroneID, FirmwareVer: r.FirmwareVer}
+		if r.LastSeenAt != nil {
+			d.LastSeenAt = *r.LastSeenAt
+		}
+		if r.Latest != nil {
+			d.Latest = new(LatestState)
+			if err := json.Unmarshal(r.Latest, d.Latest); err != nil {
+				return nil, fmt.Errorf("store: load drones: drone %s: latest state: %w", d.DroneID, err)
+			}
+		}
+		drones = append(drones, d)
+	}
+	return drones, nil
 }

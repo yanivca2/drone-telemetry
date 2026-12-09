@@ -332,7 +332,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Add shadcn/ui (Tailwind with Radix components), `lucide-react` icons and the Geist font. Define design tokens as CSS variables, including the four status colours (Nominal, Warning, Critical, Offline), with a dark theme by default and a light toggle. Build the app shell: a top bar with the product name, drone ID search, the `ConnectionBadge` and the theme toggle. Layouts are responsive from the start, from phone to desktop widths. Use `sonner` for toasts. Stick to standard kit components: no custom chart library or elaborate CSS.
 
   *Done when:* component tests cover the shell and the theme toggle, and an axe check finds no accessibility violations. *Commit:* `feat(web): UI foundation, design tokens and app shell`
-- [ ] **E6.1 Presence**
+- [x] **E6.1 Presence**
 
   Each shard sweeps its drones every 1 s and marks a drone Offline after `OFFLINE_AFTER` (10 s) of silence, judged by server receive time. Any accepted batch makes it Online. Every flip is stored and published. At server start, drones load as `UNKNOWN` from the database.
 

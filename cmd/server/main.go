@@ -38,6 +38,7 @@ type Config struct {
 	StaleAfter        time.Duration   // STALE_AFTER: frames older than this skip alerts; logs are marked late
 	DedupKeys         int             // DEDUP_KEYS: (boot_id, seq) keys each drone remembers per stream
 	DroneRowInterval  time.Duration   // DRONE_ROW_INTERVAL: least time between writes of a drone's latest state
+	OfflineAfter      time.Duration   // OFFLINE_AFTER: silence, by server receive time, before a drone is Offline
 	HTTPAddr          string          // HTTP_ADDR: agent, REST and WebSocket traffic
 	IngestMaxBody     int64           // INGEST_MAX_BODY_BYTES: largest ingest body as sent (compressed)
 	IngestMaxInflated int64           // INGEST_MAX_DECOMPRESSED_BYTES: largest a gzipped body may decompress to
@@ -72,6 +73,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		StaleAfter:        env.Duration("STALE_AFTER", 30*time.Second),
 		DedupKeys:         env.Int("DEDUP_KEYS", shard.DefaultDedupKeys, 1),
 		DroneRowInterval:  env.Duration("DRONE_ROW_INTERVAL", shard.DefaultRowInterval),
+		OfflineAfter:      env.Duration("OFFLINE_AFTER", shard.DefaultOfflineAfter),
 		HTTPAddr:          env.String("HTTP_ADDR", ":8080"),
 		IngestMaxBody:     int64(env.Bytes("INGEST_MAX_BODY_BYTES", 1<<20)),
 		IngestMaxInflated: int64(env.Bytes("INGEST_MAX_DECOMPRESSED_BYTES", 16<<20)),
@@ -195,10 +197,18 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		_ = drones.Close(closeCtx)
 	}()
 
+	// Every drone the database knows starts UNKNOWN with its stored state,
+	// before any batch can arrive.
+	stored, err := store.LoadDrones(ctx, pool)
+	if err != nil {
+		return err
+	}
+	logger.Info("drones loaded", "drones", len(stored))
 	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger})
 	shards := shard.New(shard.Config{
 		Count: cfg.ShardCount, Inbox: cfg.ShardInbox, StaleAfter: cfg.StaleAfter, DedupKeys: cfg.DedupKeys,
-		RowInterval: cfg.DroneRowInterval, ClockSkewLogInterval: cfg.ClockSkewLog, Sink: storeSink{rows: writer, drones: drones}, Publisher: broker,
+		RowInterval: cfg.DroneRowInterval, ClockSkewLogInterval: cfg.ClockSkewLog, OfflineAfter: cfg.OfflineAfter,
+		Known: knownDrones(stored), Sink: storeSink{rows: writer, drones: drones}, Publisher: broker,
 		Clock: clock.Real(), Logger: logger,
 	})
 	// Stops the workers when run returns early; after a graceful shutdown

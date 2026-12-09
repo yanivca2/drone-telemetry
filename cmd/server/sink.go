@@ -27,9 +27,23 @@ func (s storeSink) Log(droneID, bootID string, l *contract.LogEntry, receivedAt 
 func (s storeSink) Drone(r shard.DroneRow) {
 	u := store.DroneUpdate{
 		DroneID: r.DroneID, Create: r.Create, Home: r.Home, FirmwareVer: r.FirmwareVer, UpdateFirmware: r.FirmwareChanged,
+		Status: string(r.Status), LastSeenAt: r.LastSeenAt,
 	}
 	if r.Latest != nil {
 		u.Latest = &store.LatestState{BootID: r.Latest.BootID, TelemetryFrame: r.Latest.TelemetryFrame}
 	}
 	s.drones.Add(u)
+}
+
+// knownDrones turns the drones' stored rows into the shards' starting state.
+func knownDrones(stored []store.StoredDrone) []shard.KnownDrone {
+	known := make([]shard.KnownDrone, 0, len(stored))
+	for _, d := range stored {
+		k := shard.KnownDrone{DroneID: d.DroneID, FirmwareVer: d.FirmwareVer, LastSeenAt: d.LastSeenAt}
+		if d.Latest != nil {
+			k.Latest = &fleet.Frame{BootID: d.Latest.BootID, TelemetryFrame: d.Latest.TelemetryFrame}
+		}
+		known = append(known, k)
+	}
+	return known
 }

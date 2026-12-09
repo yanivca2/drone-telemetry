@@ -44,6 +44,11 @@ type DroneRow struct {
 	// Latest is the newest applied frame, to write as the drone's latest
 	// state and location; nil when unchanged.
 	Latest *fleet.Frame
+	// Status, when set, is the drone's new presence.
+	Status fleet.Presence
+	// LastSeenAt is when the drone's last batch arrived (zero if never),
+	// written with Status and with Latest.
+	LastSeenAt time.Time
 }
 
 // Publisher takes live events; it must not block.
@@ -55,7 +60,15 @@ type Publisher interface {
 const (
 	StreamLogs      = "logs"
 	StreamTelemetry = "telemetry"
+	StreamFleet     = "fleet"
 )
+
+// PresenceEvent is a drone's presence flip, published on the fleet stream.
+type PresenceEvent struct {
+	DroneID    string         `json:"drone_id"`
+	Status     fleet.Presence `json:"status"`
+	LastSeenAt *time.Time     `json:"last_seen_at,omitempty"` // nil if never seen
+}
 
 // LogEvent is a log line as streamed live.
 type LogEvent struct {
@@ -89,11 +102,35 @@ type Config struct {
 	// skewed items in every batch. Default 1 h.
 	ClockSkewLogInterval time.Duration
 	DedupKeys            int // keys remembered per drone and stream for dedup
-	Sink                 Sink
-	Publisher            Publisher
-	Clock                clock.Clock
-	Logger               *slog.Logger
+	// OfflineAfter is the silence, by server receive time, after which a
+	// drone is Offline (OFFLINE_AFTER). Default 10 s.
+	OfflineAfter time.Duration
+	// SweepInterval is how often each worker looks for drones gone silent
+	// (the design's 1 s presence sweep). Default 1 s.
+	SweepInterval time.Duration
+	// Known are the drones the database holds when the server starts. They
+	// begin Unknown with their stored state, and go Offline OfflineAfter
+	// after New unless they report first.
+	Known     []KnownDrone
+	Sink      Sink
+	Publisher Publisher
+	Clock     clock.Clock
+	Logger    *slog.Logger
 }
+
+// KnownDrone is a drone's row as stored before the server started.
+type KnownDrone struct {
+	DroneID     string
+	FirmwareVer string
+	LastSeenAt  time.Time    // zero if never seen
+	Latest      *fleet.Frame // nil if no frame was ever applied
+}
+
+// DefaultOfflineAfter is the silence before a drone is Offline.
+const DefaultOfflineAfter = 10 * time.Second
+
+// DefaultSweepInterval is how often workers check presence.
+const DefaultSweepInterval = time.Second
 
 // DefaultDedupKeys is how many (boot_id, seq) keys each drone remembers per
 // stream (central server design, "Three layers of dedup").
@@ -191,6 +228,12 @@ func New(cfg Config) *Shards {
 	if cfg.ClockSkewLogInterval <= 0 {
 		cfg.ClockSkewLogInterval = DefaultClockSkewLogInterval
 	}
+	if cfg.OfflineAfter <= 0 {
+		cfg.OfflineAfter = DefaultOfflineAfter
+	}
+	if cfg.SweepInterval <= 0 {
+		cfg.SweepInterval = DefaultSweepInterval
+	}
 	if cfg.Clock == nil {
 		cfg.Clock = clock.Real()
 	}
@@ -199,8 +242,18 @@ func New(cfg Config) *Shards {
 	}
 	s := &Shards{cfg: cfg}
 	for range cfg.Count {
-		w := &worker{s: s, inbox: make(chan message, cfg.Inbox), drones: make(map[string]*drone)}
-		s.workers = append(s.workers, w)
+		s.workers = append(s.workers, &worker{s: s, inbox: make(chan message, cfg.Inbox), drones: make(map[string]*drone)})
+	}
+	// Known drones are in place before any batch can arrive. Their rows
+	// exist, so they are never created again.
+	started := cfg.Clock.Now()
+	for _, k := range cfg.Known {
+		state := fleet.RestoreDroneState(k.DroneID, cfg.DedupKeys, fleet.Restored{Latest: k.Latest, LastSeenAt: k.LastSeenAt}, started)
+		s.workers[shardOf(k.DroneID, cfg.Count)].drones[k.DroneID] = &drone{state: state, firmware: k.FirmwareVer}
+		s.storeView(state.View())
+	}
+	s.cfg.Known = nil // loaded; let the rows go
+	for _, w := range s.workers {
 		s.wg.Go(w.run)
 	}
 	return s
@@ -278,6 +331,8 @@ func (w *worker) run() {
 	// after it falls due, so a row lags its drone by little over RowInterval.
 	ticker := w.s.cfg.Clock.NewTicker(max(w.s.cfg.RowInterval/rowTicks, 1))
 	defer ticker.Stop()
+	sweep := w.s.cfg.Clock.NewTicker(w.s.cfg.SweepInterval)
+	defer sweep.Stop()
 	for {
 		select {
 		case m, ok := <-w.inbox:
@@ -288,8 +343,31 @@ func (w *worker) run() {
 			w.process(m)
 		case <-ticker.C():
 			w.writeLatest(w.s.cfg.Clock.Now())
+		case <-sweep.C():
+			w.sweep(w.s.cfg.Clock.Now())
 		}
 	}
+}
+
+// sweep marks the worker's drones that have gone silent Offline, storing
+// and publishing each flip.
+func (w *worker) sweep(now time.Time) {
+	for id, d := range w.drones {
+		if d.state.Sweep(now, w.s.cfg.OfflineAfter) {
+			v := w.publishView(d.state)
+			w.s.cfg.Sink.Drone(DroneRow{DroneID: id, Status: fleet.Offline, LastSeenAt: v.LastSeenAt})
+			w.publishPresence(v)
+		}
+	}
+}
+
+// publishPresence publishes v's presence on the fleet stream.
+func (w *worker) publishPresence(v *fleet.DroneView) {
+	e := PresenceEvent{DroneID: v.DroneID, Status: v.Presence}
+	if !v.LastSeenAt.IsZero() {
+		e.LastSeenAt = &v.LastSeenAt
+	}
+	w.s.cfg.Publisher.Publish(StreamFleet, e)
 }
 
 // writeLatest writes the newest state of each drone with one not yet
@@ -298,7 +376,8 @@ func (w *worker) run() {
 func (w *worker) writeLatest(now time.Time) {
 	for id, d := range w.drones {
 		if d.dirty && (now.IsZero() || now.Sub(d.rowAt) >= w.s.cfg.RowInterval) {
-			w.s.cfg.Sink.Drone(DroneRow{DroneID: id, FirmwareVer: d.firmware, Latest: d.state.View().Latest})
+			v := d.state.View()
+			w.s.cfg.Sink.Drone(DroneRow{DroneID: id, FirmwareVer: d.firmware, Latest: v.Latest, LastSeenAt: v.LastSeenAt})
 			d.rowAt, d.dirty = now, false
 		}
 	}
@@ -309,20 +388,25 @@ func (w *worker) writeLatest(now time.Time) {
 func (w *worker) process(m message) {
 	s, b := w.s, m.batch
 	now := s.cfg.Clock.Now()
-	row := DroneRow{DroneID: b.DroneID, FirmwareVer: b.FirmwareVer}
+	row := DroneRow{DroneID: b.DroneID, FirmwareVer: b.FirmwareVer, LastSeenAt: m.receivedAt}
 	d := w.drones[b.DroneID]
 	if d == nil {
 		d = &drone{state: fleet.NewDroneState(b.DroneID, s.cfg.DedupKeys)}
 		w.drones[b.DroneID] = d
 		// Readers only ever find a published view, never an empty pointer.
-		p := new(atomic.Pointer[fleet.DroneView])
-		p.Store(d.state.View())
-		s.views.Store(b.DroneID, p)
+		s.storeView(d.state.View())
 		row.Create, row.Home = true, b.HomeLocation
 	}
 	// Counted once done, so Stats shows only batches fully applied.
 	defer s.batches.Add(1)
-	if !d.state.AcceptBatch(b.BootID, b.BatchSeq, m.receivedAt) {
+	wasOnline := d.state.Presence() == fleet.Online
+	accepted := d.state.AcceptBatch(b.BootID, b.BatchSeq, m.receivedAt)
+	if !wasOnline {
+		// Any batch, a repeat or all backlog included, brings it Online.
+		row.Status = fleet.Online
+		defer func() { w.publishPresence(d.state.View()) }()
+	}
+	if !accepted {
 		s.dupBatches.Add(1)
 		w.publishView(d.state)
 		w.writeRow(row)
@@ -399,7 +483,7 @@ func (w *worker) logClockSkew(b *contract.DecodedBatch, receivedAt time.Time) {
 
 // writeRow passes row to the sink if it changes anything.
 func (w *worker) writeRow(row DroneRow) {
-	if row.Create || row.FirmwareChanged || row.Latest != nil {
+	if row.Create || row.FirmwareChanged || row.Latest != nil || row.Status != "" {
 		w.s.cfg.Sink.Drone(row)
 	}
 }
@@ -409,4 +493,11 @@ func (w *worker) publishView(d *fleet.DroneState) *fleet.DroneView {
 	p, _ := w.s.views.Load(v.DroneID)
 	p.(*atomic.Pointer[fleet.DroneView]).Store(v) //nolint:forcetypeassert // only these are stored
 	return v
+}
+
+// storeView makes v the first view of its drone.
+func (s *Shards) storeView(v *fleet.DroneView) {
+	p := new(atomic.Pointer[fleet.DroneView])
+	p.Store(v)
+	s.views.Store(v.DroneID, p)
 }

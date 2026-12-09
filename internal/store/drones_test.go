@@ -44,6 +44,16 @@ func TestDroneUpdatesMerge(t *testing.T) {
 	if v.FirmwareVer != "3.0" {
 		t.Fatalf("a create overwrote a pending firmware change: %+v", v)
 	}
+
+	// The newest presence wins; an update without one keeps it.
+	seen := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	v.merge(&DroneUpdate{DroneID: "drn-0002", Status: "ONLINE", LastSeenAt: seen})
+	v.merge(&DroneUpdate{DroneID: "drn-0002", Status: "OFFLINE", LastSeenAt: seen.Add(time.Second)})
+	v.merge(&DroneUpdate{DroneID: "drn-0002", Latest: first})
+	v.merge(&DroneUpdate{DroneID: "drn-0002", LastSeenAt: seen}) // older: ignored
+	if v.Status != "OFFLINE" || !v.LastSeenAt.Equal(seen.Add(time.Second)) {
+		t.Fatalf("presence after merges: %+v", v)
+	}
 }
 
 func TestDroneWriterMergesPendingChanges(t *testing.T) {

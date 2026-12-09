@@ -29,16 +29,26 @@ import (
 // returns its address.
 func startRun(t *testing.T, cfg Config) string {
 	t.Helper()
+	addr, _ := startStoppable(t, cfg)
+	return addr
+}
+
+// startStoppable runs the server in-process on cfg and returns its address
+// and a stop that shuts it down gracefully and waits; the test's end stops
+// it too.
+func startStoppable(t *testing.T, cfg Config) (string, func()) {
+	t.Helper()
 	var logs testutil.SyncBuffer
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), cfg) }()
-	t.Cleanup(func() {
+	stop := sync.OnceFunc(func() {
 		cancel()
 		if err := <-done; err != nil {
 			t.Errorf("run = %v", err)
 		}
 	})
+	t.Cleanup(stop)
 	var addr string
 	testutil.Eventually(t, startTimeout, func() bool {
 		for line := range strings.SplitSeq(logs.String(), "\n") {
@@ -50,7 +60,7 @@ func startRun(t *testing.T, cfg Config) string {
 		}
 		return false
 	})
-	return addr
+	return addr, stop
 }
 
 // loadBatch is a batch of drone with frames and WARN logs numbered from
@@ -438,4 +448,83 @@ func TestClockSkewLogsAnIntervalApartAreBothKept(t *testing.T) {
 		err := conn.QueryRow(t.Context(), `SELECT count(*) FROM logs WHERE source = 'server' AND seq = -2 AND boot_id = '`+boot+`'`).Scan(&n)
 		return err == nil && n == 2
 	})
+}
+
+func readPresence(t *testing.T, conn *pgx.Conn, id string) (string, *time.Time) {
+	t.Helper()
+	var status string
+	var seen *time.Time
+	err := conn.QueryRow(t.Context(), `SELECT status, last_seen_at FROM drones WHERE drone_id = $1`, id).Scan(&status, &seen)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) { // no row yet: no status
+		t.Fatal(err)
+	}
+	return status, seen
+}
+
+// Presence end to end: a drone's flips reach its row, and after a restart
+// every drone starts UNKNOWN with its stored state. One that reports turns
+// Online and keeps its ordering (a late frame stays history); a silent one
+// turns Offline OFFLINE_AFTER after the start.
+func TestPresenceAcrossARestart(t *testing.T) {
+	cfg := dbConfig(t)
+	cfg.DroneRowInterval = 10 * time.Millisecond
+	cfg.OfflineAfter = 2 * time.Second
+	if err := store.MigrateUp(t.Context(), cfg.DatabaseURL); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(t.Context(), cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	// A seeded drone that will never report, left ONLINE by an earlier run.
+	if _, err = conn.Exec(t.Context(), `INSERT INTO drones (drone_id, firmware_ver, home_location, status) VALUES ('drn-0007', '0.9', point(5.1, 52.1), 'ONLINE')`); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	home := contract.Location{Lat: 52.3, Lon: 4.8}
+	const boot = "6f1c1f5e-0000-4000-8000-000000000001"
+	post := func(addr string, b contract.Batch) {
+		t.Helper()
+		if status := postBatch(client, addr, b); status != http.StatusAccepted {
+			t.Fatalf("post: status %d", status)
+		}
+	}
+	statusIs := func(id, want string) {
+		t.Helper()
+		testutil.Eventually(t, 10*time.Second, func() bool { s, _ := readPresence(t, conn, id); return s == want })
+	}
+
+	addr, stop := startStoppable(t, cfg)
+	statusIs("drn-0007", "OFFLINE") // UNKNOWN at the start, silent since
+	post(addr, loadBatch("drn-0001", boot, 0, "1.0.0", home, 0, 1))
+	statusIs("drn-0001", "ONLINE")
+	_, firstSeen := readPresence(t, conn, "drn-0001")
+	if firstSeen == nil || time.Since(*firstSeen) > time.Minute {
+		t.Fatalf("last_seen_at = %v, want about now", firstSeen)
+	}
+	statusIs("drn-0001", "OFFLINE")
+	if _, seen := readPresence(t, conn, "drn-0001"); seen == nil || !seen.Equal(*firstSeen) {
+		t.Fatalf("last_seen_at after going offline = %v, want %v", seen, firstSeen)
+	}
+	post(addr, loadBatch("drn-0001", boot, 1, "1.0.0", home, 10, 1)) // back: frame 10 is the latest
+	statusIs("drn-0001", "ONLINE")
+	testutil.Eventually(t, 10*time.Second, func() bool { r, _ := readDroneRow(t, conn, "drn-0001"); return *r.lastSeq == 10 })
+	stop()
+
+	// The restart: everything is UNKNOWN by the time the server is ready.
+	cfg.OfflineAfter = 3 * time.Second
+	addr, _ = startStoppable(t, cfg)
+	for _, id := range []string{"drn-0001", "drn-0007"} {
+		if s, _ := readPresence(t, conn, id); s != "UNKNOWN" {
+			t.Fatalf("%s after the restart = %s, want UNKNOWN", id, s)
+		}
+	}
+	// A late frame of the stored boot is history: the latest stays frame 10.
+	post(addr, loadBatch("drn-0001", boot, 2, "1.0.0", home, 5, 1))
+	statusIs("drn-0001", "ONLINE")
+	statusIs("drn-0007", "OFFLINE")
+	if r, _ := readDroneRow(t, conn, "drn-0001"); *r.lastSeq != 10 {
+		t.Fatalf("last_seq = %d after a late frame, want 10", *r.lastSeq)
+	}
 }

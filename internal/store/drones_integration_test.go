@@ -156,12 +156,154 @@ func TestDroneWriterRetriesAndDrops(t *testing.T) {
 	if st := one.Stats(); st.Written != 1 || st.Failed != 1 || st.Pending != 0 || readDrone(t, pool, "drn-0003").firmware != "1.0" {
 		t.Fatalf("stats = %+v", st)
 	}
-	// A latest state with a boot that is not a UUID is skipped.
-	w.Add(DroneUpdate{DroneID: "drn-0001", Latest: &LatestState{BootID: "boot-1"}})
+	// A latest state with a boot that is not a UUID is skipped; the
+	// presence flip that came with it is not.
+	w.Add(DroneUpdate{DroneID: "drn-0001", Latest: &LatestState{BootID: "boot-1"}, Status: "ONLINE"})
 	if err := w.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(logs.String(), "latest state not written") || !strings.Contains(logs.String(), "refused") {
 		t.Fatalf("logs:\n%s", logs.String())
+	}
+	if status, _ := readStatus(t, pool, "drn-0001"); status != "ONLINE" {
+		t.Fatalf("status = %s, want the flip written despite the bad latest state", status)
+	}
+}
+
+func readStatus(t *testing.T, pool *pgxpool.Pool, id string) (string, *time.Time) {
+	t.Helper()
+	var status string
+	var seen *time.Time
+	if err := pool.QueryRow(t.Context(), `SELECT status, last_seen_at FROM drones WHERE drone_id = $1`, id).Scan(&status, &seen); err != nil {
+		t.Fatalf("read %s: %v", id, err)
+	}
+	return status, seen
+}
+
+// Presence flips write status and last_seen_at; a flip of a drone never
+// seen (Offline after a restart) keeps the stored last_seen_at.
+func TestDroneWriterStatus(t *testing.T) {
+	t.Parallel()
+	pool, _ := migrated(t)
+	home := contract.Location{Lat: 52.3, Lon: 4.8}
+	seen := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+	w := NewDroneWriter(pool, 20*time.Millisecond, nil)
+	w.Start(t.Context())
+	// One flush: the row is created before its status is written.
+	w.Add(DroneUpdate{DroneID: "drn-0001", Create: true, Home: home, FirmwareVer: "1.0", Status: "ONLINE", LastSeenAt: seen})
+	if err := w.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if status, at := readStatus(t, pool, "drn-0001"); status != "ONLINE" || at == nil || !at.Equal(seen) {
+		t.Fatalf("after ONLINE: %s %v", status, at)
+	}
+
+	w = NewDroneWriter(pool, 20*time.Millisecond, nil)
+	w.Start(t.Context())
+	w.Add(DroneUpdate{DroneID: "drn-0001", Status: "OFFLINE"}) // never seen since a restart
+	if err := w.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if status, at := readStatus(t, pool, "drn-0001"); status != "OFFLINE" || at == nil || !at.Equal(seen) {
+		t.Fatalf("after OFFLINE: %s %v, want last_seen_at kept", status, at)
+	}
+
+	// A drone that stays Online has last_seen_at written with its latest
+	// state; an older time never moves it back.
+	later := seen.Add(time.Hour)
+	w = NewDroneWriter(pool, 20*time.Millisecond, nil)
+	w.Start(t.Context())
+	w.Add(DroneUpdate{DroneID: "drn-0001", LastSeenAt: later,
+		Latest: &LatestState{BootID: testBoot, TelemetryFrame: contract.TelemetryFrame{Seq: 1, Timestamp: contract.NewTimestamp(later)}}})
+	if err := w.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, at := readStatus(t, pool, "drn-0001"); at == nil || !at.Equal(later) {
+		t.Fatalf("last_seen_at = %v, want %v from the latest state", at, later)
+	}
+	w = NewDroneWriter(pool, 20*time.Millisecond, nil)
+	w.Start(t.Context())
+	w.Add(DroneUpdate{DroneID: "drn-0001", Status: "OFFLINE", LastSeenAt: seen})
+	if err := w.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, at := readStatus(t, pool, "drn-0001"); at == nil || !at.Equal(later) {
+		t.Fatalf("last_seen_at = %v, want it kept at %v", at, later)
+	}
+}
+
+// At startup every drone is UNKNOWN and comes back with its stored state.
+func TestLoadDronesMarksEveryDroneUnknown(t *testing.T) {
+	t.Parallel()
+	pool, _ := migrated(t)
+	seen := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	mustExec(t, pool, `INSERT INTO drones (drone_id, firmware_ver, home_location, status, last_seen_at) VALUES
+		('drn-0002', '1.0', point(4.8, 52.3), 'OFFLINE', $1),
+		('drn-0003', '0.9', point(4.8, 52.3), 'UNKNOWN', NULL)`, seen)
+	w := NewDroneWriter(pool, 20*time.Millisecond, nil)
+	w.Start(t.Context())
+	w.Add(DroneUpdate{DroneID: "drn-0001", Create: true, Home: contract.Location{Lat: 52.3, Lon: 4.8}, FirmwareVer: "2.0",
+		Status: "ONLINE", LastSeenAt: seen,
+		Latest: &LatestState{BootID: testBoot, TelemetryFrame: contract.TelemetryFrame{Seq: 42,
+			Timestamp: contract.NewTimestamp(seen), BatteryPct: 77, Status: contract.StatusFlying}}})
+	if err := w.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	drones, err := LoadDrones(t.Context(), pool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(drones) != 3 {
+		t.Fatalf("loaded %d drones, want 3", len(drones))
+	}
+	d1, d2, d3 := drones[0], drones[1], drones[2]
+	if d1.DroneID != "drn-0001" || d1.FirmwareVer != "2.0" || !d1.LastSeenAt.Equal(seen) || d1.Latest == nil ||
+		d1.Latest.BootID != testBoot || d1.Latest.Seq != 42 || d1.Latest.BatteryPct != 77 || !d1.Latest.Timestamp.Equal(seen) {
+		t.Fatalf("drn-0001 = %+v (latest %+v)", d1, d1.Latest)
+	}
+	if d2.DroneID != "drn-0002" || !d2.LastSeenAt.Equal(seen) || d2.Latest != nil {
+		t.Fatalf("drn-0002 = %+v", d2)
+	}
+	if d3.DroneID != "drn-0003" || d3.FirmwareVer != "0.9" || !d3.LastSeenAt.IsZero() || d3.Latest != nil {
+		t.Fatalf("drn-0003 = %+v", d3)
+	}
+	for _, id := range []string{"drn-0001", "drn-0002", "drn-0003"} {
+		if status, _ := readStatus(t, pool, id); status != "UNKNOWN" {
+			t.Fatalf("%s status = %s, want UNKNOWN", id, status)
+		}
+	}
+}
+
+func TestLoadDronesReportsAnUnreadableLatestState(t *testing.T) {
+	t.Parallel()
+	pool, _ := migrated(t)
+	mustExec(t, pool, `INSERT INTO drones (drone_id, firmware_ver, home_location, latest) VALUES
+		('drn-0001', '1.0', point(4.8, 52.3), '{"seq": "not a number"}')`)
+	if _, err := LoadDrones(t.Context(), pool); err == nil || !strings.Contains(err.Error(), "drn-0001") {
+		t.Fatalf("err = %v, want the drone named", err)
+	}
+}
+
+func TestLoadDronesFailsWithoutTheDatabase(t *testing.T) {
+	t.Parallel()
+	pool, _ := migrated(t)
+	pool.Close()
+	if _, err := LoadDrones(t.Context(), pool); err == nil {
+		t.Fatal("no error from a closed pool")
+	}
+}
+
+// A statement the database refuses while it runs (here, a trigger) fails
+// the load rather than starting from a partial fleet.
+func TestLoadDronesFailsWhenTheResetIsRefused(t *testing.T) {
+	t.Parallel()
+	pool, _ := migrated(t)
+	mustExec(t, pool, `INSERT INTO drones (drone_id, firmware_ver, home_location, status) VALUES ('drn-0001', '1.0', point(4.8, 52.3), 'ONLINE')`)
+	mustExec(t, pool, `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`)
+	mustExec(t, pool, `CREATE TRIGGER refuse BEFORE UPDATE ON drones FOR EACH ROW EXECUTE FUNCTION refuse()`)
+	if _, err := LoadDrones(t.Context(), pool); err == nil || !strings.Contains(err.Error(), "refused") {
+		t.Fatalf("err = %v, want the refusal", err)
 	}
 }

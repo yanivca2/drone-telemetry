@@ -80,6 +80,17 @@ func (r *recorder) snapshot() (frames, logs []string, published []any) {
 	return append([]string(nil), r.frames...), append([]string(nil), r.logs...), append([]any(nil), r.published...)
 }
 
+// eventsOf returns the published events of type E, in order.
+func eventsOf[E any](published []any) []E {
+	var out []E
+	for _, p := range published {
+		if e, ok := p.(E); ok {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 func newShards(t *testing.T, rec *recorder, clk *testutil.FakeClock, count, inbox int) *Shards {
 	t.Helper()
 	s := New(Config{Count: count, Inbox: inbox, StaleAfter: 30 * time.Second, Sink: rec, Publisher: rec, Clock: clk})
@@ -182,8 +193,9 @@ func TestStaleFramesAreAppliedAndCounted(t *testing.T) {
 	if st := s.Stats(); st.Telemetry[ResultStale] != 1 {
 		t.Fatalf("stats = %+v", st)
 	}
-	if _, _, published := rec.snapshot(); len(published) != 1 {
-		t.Fatalf("published %v, want the stale frame", published)
+	_, _, published := rec.snapshot()
+	if frames := eventsOf[FrameEvent](published); len(frames) != 1 {
+		t.Fatalf("published frames %v, want the stale frame", frames)
 	}
 }
 
@@ -346,6 +358,12 @@ func rowSummary(r DroneRow) string {
 	if r.Latest != nil {
 		out += fmt.Sprintf(" latest=%s/%d", r.Latest.BootID[:1], r.Latest.Seq)
 	}
+	if r.Status != "" {
+		out += fmt.Sprintf(" status=%s", r.Status)
+		if !r.LastSeenAt.IsZero() {
+			out += " seen=" + r.LastSeenAt.Format("15:04:05")
+		}
+	}
 	return out
 }
 
@@ -358,7 +376,7 @@ func TestDroneRows(t *testing.T) {
 	rec := &recorder{}
 	clk := testutil.NewFakeClock(t0.Add(time.Minute))
 	s := New(Config{Count: 1, Inbox: 16, StaleAfter: time.Minute, RowInterval: 5 * time.Second, Sink: rec, Publisher: rec, Clock: clk})
-	clk.WaitForWaiters(t, 1, 5*time.Second) // the worker's ticker: 10:01:05, :10, ...
+	clk.WaitForWaiters(t, 2, 5*time.Second) // the worker's row ticker (10:01:05, :10, ...) and presence sweep
 	rows := func() int { return len(rec.droneRows()) }
 	step := func(b *contract.DecodedBatch) {
 		t.Helper()
@@ -394,7 +412,7 @@ func TestDroneRows(t *testing.T) {
 		got = append(got, rowSummary(r))
 	}
 	want := []string{
-		"drn-0001 create(52.3,1.0.0) firmware=1.0.0 latest=a/0",
+		"drn-0001 create(52.3,1.0.0) firmware=1.0.0 latest=a/0 status=ONLINE seen=10:01:00",
 		"drn-0001 latest=a/1", // by the ticker
 		"drn-0001 firmware=2.0.0",
 		"drn-0001 latest=b/0", // at Close
@@ -425,7 +443,7 @@ func TestFirmwareFollowsTheCurrentBoot(t *testing.T) {
 	for _, r := range rec.droneRows() {
 		got = append(got, rowSummary(r))
 	}
-	if want := []string{"drn-0001 create(52.3,2.0.0) firmware=2.0.0 latest=b/0"}; fmt.Sprint(got) != fmt.Sprint(want) {
+	if want := []string{"drn-0001 create(52.3,2.0.0) firmware=2.0.0 latest=b/0 status=ONLINE seen=10:01:00"}; fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("rows = %v, want %v", got, want)
 	}
 }
