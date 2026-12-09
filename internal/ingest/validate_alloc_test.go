@@ -26,7 +26,7 @@ func TestValidateItemsDoesNotAllocate(t *testing.T) {
 	allocs := testing.AllocsPerRun(1000, func() {
 		validateItems(&b, timeWindow{from: now.Add(-time.Hour), to: now.Add(time.Minute)})
 	})
-	if allocs != 0 || b.InvalidItems != 0 || b.ClockSkewed != 0 {
+	if allocs != 0 || b.InvalidItems != 0 || b.ClockSkewed() != 0 {
 		t.Fatalf("%v allocations, %d invalid; want 0 and 0", allocs, b.InvalidItems)
 	}
 	// Dropping items for clock skew allocates nothing either.
@@ -44,7 +44,7 @@ func TestValidateItemsDoesNotAllocate(t *testing.T) {
 		validateItems(&batches[i], timeWindow{to: now.Add(-time.Hour)}) // every item is ahead
 		i++
 	})
-	if allocs != 0 || batches[0].ClockSkewed != 100 {
-		t.Fatalf("skewed: %v allocations, %d skewed; want 0 and 100", allocs, batches[0].ClockSkewed)
+	if allocs != 0 || batches[0].ClockAhead.Count != 100 {
+		t.Fatalf("skewed: %v allocations, %d skewed; want 0 and 100", allocs, batches[0].ClockAhead.Count)
 	}
 }

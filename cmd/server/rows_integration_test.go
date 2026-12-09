@@ -22,6 +22,7 @@ import (
 	"drone-telemetry/internal/store"
 	"drone-telemetry/internal/testutil"
 	"drone-telemetry/internal/testutil/pgtest"
+	"drone-telemetry/internal/testutil/wstest"
 )
 
 // startRun runs the server in-process on cfg until the test ends, and
@@ -310,7 +311,7 @@ func TestRebootWithAResetClockIsLoggedNotStored(t *testing.T) {
 	if err := conn.QueryRow(t.Context(), `SELECT level, message, boot_id::text, seq FROM logs WHERE source = 'server'`).Scan(&level, &msg, &boot, &seq); err != nil {
 		t.Fatal(err)
 	}
-	if level != 4 || !strings.HasPrefix(msg, "clock skew: timestamps rejected") || boot != bootB || seq != contract.ServerSeqClockSkew {
+	if level != 4 || !strings.HasPrefix(msg, "clock skew: timestamps rejected") || !strings.Contains(msg, "older than the retention window") || boot != bootB || seq != contract.ServerSeqClockSkew {
 		t.Fatalf("server log = level %d %q boot %s seq %d", level, msg, boot, seq)
 	}
 	if n := count(`SELECT count(*) FROM telemetry WHERE boot_id = '` + bootB + `'`); n != 0 {
@@ -365,4 +366,76 @@ func TestServerStartsWhenAnOldPartitionCannotBeDropped(t *testing.T) {
 		contract.Location{Lat: 52.3, Lon: 4.8}, 0, 1)); status != http.StatusAccepted {
 		t.Fatalf("post: status %d", status)
 	}
+}
+
+// Two clock skew logs of the same drone and boot, an interval apart: both
+// use seq -2, and both are stored and both streamed; neither the shard's
+// duplicate filter nor the store's key takes the second for a repeat.
+func TestClockSkewLogsAnIntervalApartAreBothKept(t *testing.T) {
+	cfg := dbConfig(t)
+	cfg.ClockSkewLog = 300 * time.Millisecond
+	addr := startRun(t, cfg)
+	ws := wstest.Dial(t, "ws://"+addr+"/ws")
+	client := &http.Client{Timeout: 5 * time.Second}
+	const boot = "6f1c1f5e-0000-4000-8000-0000000000d1"
+	ahead := contract.NewTimestamp(time.Now().Add(time.Hour)) // past CLOCK_SKEW_MAX
+	post := func(seq int64) {
+		t.Helper()
+		b := loadBatch("drn-0001", boot, seq, "1.0.0", contract.Location{Lat: 52.3, Lon: 4.8}, seq, 1)
+		b.Telemetry[0].Timestamp, b.Logs[0].Timestamp = ahead, ahead
+		if status := postBatch(client, addr, b); status != http.StatusAccepted {
+			t.Fatalf("post: status %d", status)
+		}
+	}
+	// Dial returns before the broker registers the client: post another
+	// drone's batches until one reaches it, so neither clock skew log is missed.
+	stopPosting := make(chan struct{})
+	posted := make(chan struct{})
+	go func() {
+		defer close(posted)
+		for seq := int64(0); ; seq++ {
+			select {
+			case <-stopPosting:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			postBatch(client, addr, loadBatch("drn-0002", boot, seq, "1.0.0", contract.Location{Lat: 52.3, Lon: 4.8}, seq, 1))
+		}
+	}()
+	var first struct{ Stream string }
+	ws.ReadJSON(&first)
+	close(stopPosting)
+	<-posted
+	post(0)
+	time.Sleep(2 * cfg.ClockSkewLog) // well past the interval, whatever the inbox delay
+	post(1)
+
+	var streamed []string
+	for len(streamed) < 2 {
+		var m struct {
+			Stream string
+			Data   struct {
+				Source, Message string
+				Seq             int64
+			}
+		}
+		ws.ReadJSON(&m) // fails the test after a few seconds without a message
+		if m.Stream == "logs" && m.Data.Source == contract.SourceServer {
+			if m.Data.Seq != contract.ServerSeqClockSkew || !strings.Contains(m.Data.Message, "timestamps ahead of server time") {
+				t.Fatalf("streamed server log = %+v", m.Data)
+			}
+			streamed = append(streamed, m.Data.Message)
+		}
+	}
+
+	conn, err := pgx.Connect(t.Context(), cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	testutil.Eventually(t, 10*time.Second, func() bool {
+		var n int
+		err := conn.QueryRow(t.Context(), `SELECT count(*) FROM logs WHERE source = 'server' AND seq = -2 AND boot_id = '`+boot+`'`).Scan(&n)
+		return err == nil && n == 2
+	})
 }

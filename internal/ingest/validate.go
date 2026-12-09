@@ -94,9 +94,22 @@ func validateEnvelope(b *contract.DecodedBatch) error {
 // CLOCK_SKEW_MAX. A zero bound leaves that side open.
 type timeWindow struct{ from, to time.Time }
 
-// holds reports whether ts lies inside w.
-func (w timeWindow) holds(ts time.Time) bool {
-	return (w.from.IsZero() || !ts.Before(w.from)) && (w.to.IsZero() || !ts.After(w.to))
+// ahead reports whether ts lies past w's end; tooOld, before its start.
+func (w timeWindow) ahead(ts time.Time) bool  { return !w.to.IsZero() && ts.After(w.to) }
+func (w timeWindow) tooOld(ts time.Time) bool { return !w.from.IsZero() && ts.Before(w.from) }
+
+// skewed counts an item at ts in b if it lies outside w, and reports whether
+// it does.
+func (w timeWindow) skewed(b *contract.DecodedBatch, ts contract.Timestamp) bool {
+	switch {
+	case w.ahead(ts.Time):
+		b.ClockAhead.Add(ts)
+	case w.tooOld(ts.Time):
+		b.ClockTooOld.Add(ts)
+	default:
+		return false
+	}
+	return true
 }
 
 // validateItems drops the items that fail validation, and the drop counts
@@ -104,16 +117,10 @@ func (w timeWindow) holds(ts time.Time) bool {
 // InvalidItems and describing the first few in ItemErrors. Drop counts are
 // totals the agent repeats in every batch, so one bad entry must not cost
 // the batches that carry it. Valid logs and frames whose timestamp lies
-// outside w are dropped too, and counted in ClockSkewed: a drone whose clock
+// outside w are dropped too, and counted in ClockAhead or ClockTooOld: a drone whose clock
 // was reset (say to 1970 after a reboot) would otherwise send data that is
 // never current, or that no partition can hold.
 func validateItems(b *contract.DecodedBatch, w timeWindow) {
-	skewed := func(ts contract.Timestamp) {
-		if b.ClockSkewed == 0 {
-			b.ClockSkewExample = ts
-		}
-		b.ClockSkewed++
-	}
 	invalid := func(err error) {
 		b.InvalidItems++
 		if len(b.ItemErrors) < maxItemErrors {
@@ -133,22 +140,14 @@ func validateItems(b *contract.DecodedBatch, w timeWindow) {
 			invalid(fmt.Errorf("log seq %d: %w", l.Seq, err))
 			return false
 		}
-		if !w.holds(l.Timestamp.Time) {
-			skewed(l.Timestamp)
-			return false
-		}
-		return true
+		return !w.skewed(b, l.Timestamp)
 	})
 	b.Telemetry = keep(b.Telemetry, func(f contract.TelemetryFrame) bool {
 		if err := validateFrame(&f); err != nil {
 			invalid(fmt.Errorf("telemetry seq %d: %w", f.Seq, err))
 			return false
 		}
-		if !w.holds(f.Timestamp.Time) {
-			skewed(f.Timestamp)
-			return false
-		}
-		return true
+		return !w.skewed(b, f.Timestamp)
 	})
 	b.CommandReports = keep(b.CommandReports, func(r contract.CommandReport) bool {
 		err := validateReport(&r)

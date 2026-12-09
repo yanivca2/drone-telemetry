@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -83,11 +84,15 @@ type Config struct {
 	// this often, so a drone that falls quiet still gets its newest state
 	// written, and at shutdown it is written in any case. Default 5 s.
 	RowInterval time.Duration
-	DedupKeys   int // keys remembered per drone and stream for dedup
-	Sink        Sink
-	Publisher   Publisher
-	Clock       clock.Clock
-	Logger      *slog.Logger
+	// ClockSkewLogInterval is the least time between two clock skew logs of
+	// one drone (CLOCK_SKEW_LOG_INTERVAL): a drone with a stuck clock sends
+	// skewed items in every batch. Default 1 h.
+	ClockSkewLogInterval time.Duration
+	DedupKeys            int // keys remembered per drone and stream for dedup
+	Sink                 Sink
+	Publisher            Publisher
+	Clock                clock.Clock
+	Logger               *slog.Logger
 }
 
 // DefaultDedupKeys is how many (boot_id, seq) keys each drone remembers per
@@ -97,6 +102,10 @@ const DefaultDedupKeys = 2048
 // DefaultRowInterval is the least time between writes of a drone's latest
 // state (data layer design: "every 5 s at most").
 const DefaultRowInterval = 5 * time.Second
+
+// DefaultClockSkewLogInterval is the least time between two clock skew logs
+// of one drone.
+const DefaultClockSkewLogInterval = time.Hour
 
 // rowTicks is how many times per RowInterval a worker looks for drone rows
 // that are due.
@@ -161,13 +170,15 @@ type drone struct {
 	skewAt   time.Time // when the last clock skew log was written
 }
 
-// ClockSkewLogInterval is the least time between two clock skew logs of one
-// drone: a drone with a stuck clock sends skewed items in every batch.
-const ClockSkewLogInterval = time.Hour
-
 // ClockSkewMessage starts the CRITICAL log the server writes for a drone
-// whose items it rejected for their timestamps.
+// whose items it rejected for their timestamps; the reasons follow.
 const ClockSkewMessage = "clock skew: timestamps rejected"
+
+// The reasons a clock skew log names.
+const (
+	SkewAheadText  = "timestamps ahead of server time"
+	SkewTooOldText = "older than the retention window"
+)
 
 // New starts cfg.Count workers.
 func New(cfg Config) *Shards {
@@ -176,6 +187,9 @@ func New(cfg Config) *Shards {
 	}
 	if cfg.RowInterval <= 0 {
 		cfg.RowInterval = DefaultRowInterval
+	}
+	if cfg.ClockSkewLogInterval <= 0 {
+		cfg.ClockSkewLogInterval = DefaultClockSkewLogInterval
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = clock.Real()
@@ -315,7 +329,7 @@ func (w *worker) process(m message) {
 		return
 	}
 	d.state.NoteDropped(b.BootID, b.Dropped)
-	if b.ClockSkewed > 0 && (d.skewAt.IsZero() || now.Sub(d.skewAt) >= ClockSkewLogInterval) {
+	if b.ClockSkewed() > 0 && (d.skewAt.IsZero() || now.Sub(d.skewAt) >= s.cfg.ClockSkewLogInterval) {
 		d.skewAt = now
 		w.logClockSkew(b, m.receivedAt)
 	}
@@ -364,11 +378,20 @@ func (w *worker) process(m message) {
 // keyed by the batch's boot with its own seq, -2, and timed by the server's
 // clock.
 func (w *worker) logClockSkew(b *contract.DecodedBatch, receivedAt time.Time) {
+	var reasons []string
+	for _, r := range []struct {
+		items contract.SkewedItems
+		text  string
+	}{{b.ClockAhead, SkewAheadText}, {b.ClockTooOld, SkewTooOldText}} {
+		if r.items.Count > 0 {
+			reasons = append(reasons, fmt.Sprintf("%d %s (e.g. %s)", r.items.Count, r.text, r.items.Example.Format(time.RFC3339Nano)))
+		}
+	}
 	l := contract.LogEntry{
 		Seq: contract.ServerSeqClockSkew, Source: contract.SourceServer, Level: contract.LevelCritical,
 		Timestamp: contract.NewTimestamp(receivedAt), FirmwareVer: b.FirmwareVer,
-		Message: fmt.Sprintf("%s: %d items of boot %s outside the server's window, e.g. one at %s, server time %s",
-			ClockSkewMessage, b.ClockSkewed, b.BootID, b.ClockSkewExample.Format(time.RFC3339Nano), receivedAt.UTC().Format(time.RFC3339Nano)),
+		Message: fmt.Sprintf("%s: boot %s: %s; server time %s",
+			ClockSkewMessage, b.BootID, strings.Join(reasons, ", "), receivedAt.UTC().Format(time.RFC3339Nano)),
 	}
 	w.s.cfg.Sink.Log(b.DroneID, b.BootID, &l, receivedAt)
 	w.s.cfg.Publisher.Publish(StreamLogs, LogEvent{DroneID: b.DroneID, BootID: b.BootID, LogEntry: l})

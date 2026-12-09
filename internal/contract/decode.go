@@ -15,11 +15,28 @@ type DecodedBatch struct {
 	InvalidItems int
 	// ItemErrors describes the first few invalid items, for logging.
 	ItemErrors []error
-	// ClockSkewed counts the logs and telemetry frames the server dropped
-	// because their timestamps lay too far ahead of its clock or before what
-	// it keeps; ClockSkewExample is the first such timestamp.
-	ClockSkewed      int
-	ClockSkewExample Timestamp
+	// ClockAhead and ClockTooOld count the logs and telemetry frames the
+	// server dropped for their timestamps: too far ahead of its clock, or
+	// older than what it keeps.
+	ClockAhead, ClockTooOld SkewedItems
+}
+
+// ClockSkewed is how many items were dropped for their timestamps.
+func (b *DecodedBatch) ClockSkewed() int { return b.ClockAhead.Count + b.ClockTooOld.Count }
+
+// SkewedItems counts items dropped for one clock skew reason; Example is the
+// first one's timestamp.
+type SkewedItems struct {
+	Count   int
+	Example Timestamp
+}
+
+// Add counts an item timestamped ts.
+func (s *SkewedItems) Add(ts Timestamp) {
+	if s.Count == 0 {
+		s.Example = ts
+	}
+	s.Count++
 }
 
 // maxItemErrors bounds DecodedBatch.ItemErrors; InvalidItems still counts every one.

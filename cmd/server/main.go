@@ -43,6 +43,7 @@ type Config struct {
 	IngestMaxInflated int64           // INGEST_MAX_DECOMPRESSED_BYTES: largest a gzipped body may decompress to
 	IngestReadTimeout time.Duration   // INGEST_READ_TIMEOUT: time allowed to read one ingest body
 	ClockSkewMax      time.Duration   // CLOCK_SKEW_MAX: how far ahead of the server's clock a log or frame may be
+	ClockSkewLog      time.Duration   // CLOCK_SKEW_LOG_INTERVAL: least time between two clock skew logs of one drone
 	IdleTimeout       time.Duration   // HTTP_IDLE_TIMEOUT: how long an idle keep-alive connection stays open
 	WSClientBuffer    int             // WS_CLIENT_BUFFER: messages queued per dashboard client
 	WSAllowedOrigins  []string        // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
@@ -76,6 +77,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		IngestMaxInflated: int64(env.Bytes("INGEST_MAX_DECOMPRESSED_BYTES", 16<<20)),
 		IngestReadTimeout: env.Duration("INGEST_READ_TIMEOUT", 10*time.Second),
 		ClockSkewMax:      env.Duration("CLOCK_SKEW_MAX", 5*time.Minute),
+		ClockSkewLog:      env.Duration("CLOCK_SKEW_LOG_INTERVAL", shard.DefaultClockSkewLogInterval),
 		IdleTimeout:       env.Duration("HTTP_IDLE_TIMEOUT", 60*time.Second),
 		WSClientBuffer:    env.Int("WS_CLIENT_BUFFER", 1024, 1),
 		WSAllowedOrigins:  env.List("WS_ALLOWED_ORIGINS", []string{"localhost:3000", "127.0.0.1:3000"}),
@@ -196,7 +198,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger})
 	shards := shard.New(shard.Config{
 		Count: cfg.ShardCount, Inbox: cfg.ShardInbox, StaleAfter: cfg.StaleAfter, DedupKeys: cfg.DedupKeys,
-		RowInterval: cfg.DroneRowInterval, Sink: storeSink{rows: writer, drones: drones}, Publisher: broker,
+		RowInterval: cfg.DroneRowInterval, ClockSkewLogInterval: cfg.ClockSkewLog, Sink: storeSink{rows: writer, drones: drones}, Publisher: broker,
 		Clock: clock.Real(), Logger: logger,
 	})
 	// Stops the workers when run returns early; after a graceful shutdown

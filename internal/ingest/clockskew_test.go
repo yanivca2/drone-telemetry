@@ -46,10 +46,12 @@ func TestItemsOutsideTheServersClockWindowAreDropped(t *testing.T) {
 	if want := "logs:m0 logs:m1 telemetry:drn-0001/0 telemetry:drn-0001/2"; strings.Join(r.sent, " ") != want {
 		t.Fatalf("routed %v, want %s", r.sent, want)
 	}
-	if b := r.last; b.ClockSkewed != 3 || !b.ClockSkewExample.Equal(now.Add(5*time.Minute+time.Millisecond)) || b.InvalidItems != 1 {
-		t.Fatalf("batch counts: %d skewed (first at %v), %d invalid", b.ClockSkewed, b.ClockSkewExample, b.InvalidItems)
+	b := r.last
+	if b.ClockAhead.Count != 1 || !b.ClockAhead.Example.Equal(now.Add(5*time.Minute+time.Millisecond)) ||
+		b.ClockTooOld.Count != 2 || !b.ClockTooOld.Example.Equal(time.Unix(5, 0)) || b.ClockSkewed() != 3 || b.InvalidItems != 1 {
+		t.Fatalf("batch counts: ahead %+v, too old %+v, %d invalid", b.ClockAhead, b.ClockTooOld, b.InvalidItems)
 	}
-	if st := h.Stats(); st.ClockSkewedItems != 3 || st.InvalidItems != 1 {
+	if st := h.Stats(); st.ClockSkewedItems[SkewFuture] != 1 || st.ClockSkewedItems[SkewTooOld] != 2 || st.InvalidItems != 1 {
 		t.Fatalf("stats = %+v", st)
 	}
 }
@@ -58,7 +60,7 @@ func TestItemsOutsideTheServersClockWindowAreDropped(t *testing.T) {
 func TestAnOpenClockWindowTakesAnyTimestamp(t *testing.T) {
 	var w timeWindow
 	for _, ts := range []time.Time{time.Unix(0, 0), time.Date(2999, 1, 1, 0, 0, 0, 0, time.UTC)} {
-		if !w.holds(ts) {
+		if w.ahead(ts) || w.tooOld(ts) {
 			t.Errorf("open window refused %v", ts)
 		}
 	}

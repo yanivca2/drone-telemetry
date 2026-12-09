@@ -42,12 +42,18 @@ const (
 
 // Stats counts the handler's batches by result, and the items dropped from
 // batches otherwise accepted: as invalid, or for a timestamp outside what
-// the server takes (clock skew).
+// the server takes (clock skew), by reason.
 type Stats struct {
 	Batches          map[string]int64
 	InvalidItems     int64
-	ClockSkewedItems int64
+	ClockSkewedItems map[string]int64 // by SkewFuture or SkewTooOld
 }
+
+// Clock skew reasons, as counted by Handler.Stats.
+const (
+	SkewFuture = "future"  // more than ClockSkewMax ahead of the server's clock
+	SkewTooOld = "too_old" // older than MaxAge
+)
 
 // Handler serves POST /v1/ingest.
 type Handler struct {
@@ -76,7 +82,8 @@ type Handler struct {
 	draining     atomic.Bool
 	batches      [len(resultOrder)]atomic.Int64 // by result, in resultOrder
 	invalidItems atomic.Int64
-	clockSkewed  atomic.Int64
+	skewFuture   atomic.Int64
+	skewTooOld   atomic.Int64
 }
 
 // resultOrder lists the results in the order of their statuses in resultIndex.
@@ -104,7 +111,7 @@ func (h *Handler) Drain() { h.draining.Store(true) }
 // Stats returns the handler's counts so far.
 func (h *Handler) Stats() Stats {
 	st := Stats{Batches: make(map[string]int64, len(resultOrder)), InvalidItems: h.invalidItems.Load(),
-		ClockSkewedItems: h.clockSkewed.Load()}
+		ClockSkewedItems: map[string]int64{SkewFuture: h.skewFuture.Load(), SkewTooOld: h.skewTooOld.Load()}}
 	for i, r := range resultOrder {
 		st.Batches[r] = h.batches[i].Load()
 	}
@@ -203,7 +210,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// The shard worker reports skew as a CRITICAL log of the drone's, at
 	// most hourly, so a stuck clock is not logged per batch here.
-	h.clockSkewed.Add(int64(batch.ClockSkewed))
+	h.skewFuture.Add(int64(batch.ClockAhead.Count))
+	h.skewTooOld.Add(int64(batch.ClockTooOld.Count))
 	h.logger().Debug("ingest: batch accepted", "drone_id", batch.DroneID, "batch_seq", batch.BatchSeq,
 		"logs", len(batch.Logs), "telemetry", len(batch.Telemetry))
 	h.answer(w, http.StatusAccepted, "")

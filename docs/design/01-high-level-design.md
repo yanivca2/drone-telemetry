@@ -176,7 +176,7 @@ Ordering comes from sequence numbers, presence comes from server time, and every
 - Each item carries two times: `timestamp` (the drone's clock) and `received_at` (the server's clock).
 - Within one boot, `seq` decides what is newer. Device timestamps are only used to order frames across boots, because device clocks can drift.
 - Presence (online/offline) uses `received_at` only, so a drone with a wrong clock is still judged correctly.
-- The server checks device timestamps against its own clock when a batch arrives. A log or frame more than `CLOCK_SKEW_MAX` (5 min) ahead, or older than `TELEMETRY_RETENTION`, is dropped and counted, and the server writes one CRITICAL log per drone per hour ("clock skew: timestamps rejected"). A drone whose clock was reset, say to 1970 after a reboot, is then a visible error rather than a drone whose state silently stops changing.
+- The server checks device timestamps against its own clock when a batch arrives. A log or frame more than `CLOCK_SKEW_MAX` (5 min) ahead, or older than `TELEMETRY_RETENTION`, is dropped and counted by reason (`future` or `too_old`), and the server writes at most one CRITICAL log per drone per `CLOCK_SKEW_LOG_INTERVAL` (1 h), "clock skew: timestamps rejected", naming the reason. A drone whose clock was reset, say to 1970 after a reboot, is then a visible error rather than a drone whose state silently stops changing.
 - Only the newest frame changes live state and alerts. Older frames are stored, so charts stay complete.
 
 **Idempotency keys**
@@ -211,7 +211,7 @@ The table lists what can go wrong, including every case the assignment mentions.
 | Drone silent past `OFFLINE_AFTER` | Presence sweeper (every 1 s) | Status becomes Offline; a fleet delta goes out | Offline badge; offline count goes up |
 | Drone reconnects with a backlog | First frame after Offline | Back to Online on the first in-order frame; backlog stored | Online again; history fills in |
 | Agent restarts | New `boot_id` | New sequence accepted from 0 | Nothing |
-| Drone clock wrong (for example reset to 1970 by a reboot) | Timestamp more than `CLOCK_SKEW_MAX` ahead of the server, or older than `TELEMETRY_RETENTION` | Item dropped and counted | CRITICAL "clock skew" log for the drone, at most hourly |
+| Drone clock wrong (for example reset to 1970 by a reboot) | Timestamp more than `CLOCK_SKEW_MAX` ahead of the server, or older than `TELEMETRY_RETENTION` | Item dropped and counted by reason | CRITICAL "clock skew" log for the drone, naming the reason, at most once per `CLOCK_SKEW_LOG_INTERVAL` |
 | Server down or returning `5xx` | Failed request on the agent | Exponential backoff with jitter; bounded buffers keep errors first | A gap that fills in when the server returns |
 | Server overloaded | Full shard queue | `429` + `Retry-After` | Slightly higher latency |
 | Command never collected | Deadline sweeper | Timed Out | Timed Out in the command panel |
@@ -243,6 +243,7 @@ Four containers start with one command, `docker compose up --build`. Health chec
 | `COMMAND_TIMEOUT` | server | `30s` | Deadline for a command to reach a final state |
 | `ALERT_RULES_FILE` | server | `/config/alerts.yaml` | Thresholds and hysteresis per rule |
 | `SHARD_COUNT` | server | `32` | Shard workers that own drones |
+| `CLOCK_SKEW_LOG_INTERVAL` | server | `1h` | Least time between two clock skew logs of one drone |
 | `CLOCK_SKEW_MAX` | server | `5m` | How far ahead of the server's clock an item's timestamp may be (at most `PARTITIONS_AHEAD` − 1 hours); older than `TELEMETRY_RETENTION` is refused too |
 | `NEXT_PUBLIC_API_URL` | web | `http://localhost:8080` | Server address for the browser |
 
