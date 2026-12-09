@@ -24,7 +24,9 @@ import (
 
 // Config holds the server's settings (central server design, "Configuration").
 type Config struct {
-	DatabaseURL       string        // DATABASE_URL: PostgreSQL connection string
+	DatabaseURL       string // DATABASE_URL: PostgreSQL connection string
+	DBMaxConns        int    // DB_MAX_CONNS: connection pool size
+	Writer            store.WriterConfig
 	HTTPAddr          string        // HTTP_ADDR: agent, REST and WebSocket traffic
 	IngestMaxBody     int64         // INGEST_MAX_BODY_BYTES: largest ingest body as sent (compressed)
 	IngestMaxInflated int64         // INGEST_MAX_DECOMPRESSED_BYTES: largest a gzipped body may decompress to
@@ -38,7 +40,13 @@ type Config struct {
 
 func loadConfig(env *config.Env) (Config, error) {
 	cfg := Config{
-		DatabaseURL:       env.String("DATABASE_URL", "postgres://fleet:fleet@postgres:5432/fleet?sslmode=disable"),
+		DatabaseURL: env.String("DATABASE_URL", "postgres://fleet:fleet@postgres:5432/fleet?sslmode=disable"),
+		DBMaxConns:  env.Int("DB_MAX_CONNS", 20, 1),
+		Writer: store.WriterConfig{
+			FlushInterval: env.Duration("DB_FLUSH_INTERVAL", 200*time.Millisecond),
+			FlushRows:     env.Int("DB_FLUSH_ROWS", 5000, 1),
+			QueueRows:     env.Int("DB_QUEUE_ROWS", 50000, 1),
+		},
 		HTTPAddr:          env.String("HTTP_ADDR", ":8080"),
 		IngestMaxBody:     int64(env.Bytes("INGEST_MAX_BODY_BYTES", 1<<20)),
 		IngestMaxInflated: int64(env.Bytes("INGEST_MAX_DECOMPRESSED_BYTES", 16<<20)),
@@ -96,10 +104,27 @@ func newHandler(cfg Config, logger *slog.Logger) (http.Handler, *stream.Broker) 
 // run brings the database schema up to date, then serves until ctx is
 // canceled and shuts down within cfg.ShutdownTimeout.
 func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
-	if err := store.MigrateUp(ctx, cfg.DatabaseURL); err != nil {
+	pool, err := store.OpenPool(ctx, cfg.DatabaseURL, cfg.DBMaxConns)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	if err = store.MigrateUp(ctx, cfg.DatabaseURL); err != nil {
 		return err
 	}
 	logger.Info("database schema up to date")
+
+	writerCfg := cfg.Writer
+	writerCfg.Logger = logger
+	writer := store.NewWriter(pool, writerCfg)
+	writer.Start(ctx)
+	// Stops the writer when run returns early; after a graceful shutdown it
+	// is already closed and this returns at once.
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+		_ = writer.Close(closeCtx)
+	}()
 
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", cfg.HTTPAddr)
@@ -134,8 +159,9 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	}()
 	shutdownErr := srv.Shutdown(shutdownCtx)
 	<-closed
-	if shutdownErr != nil {
-		return fmt.Errorf("shutdown: %w", shutdownErr)
+	// No batch arrives any more: write what is queued.
+	if err := errors.Join(shutdownErr, writer.Close(shutdownCtx)); err != nil {
+		return fmt.Errorf("shutdown: %w", err)
 	}
 	if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
 		return fmt.Errorf("serve: %w", err)

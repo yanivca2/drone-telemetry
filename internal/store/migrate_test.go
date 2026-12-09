@@ -74,3 +74,18 @@ func TestEveryMigrationHasUpAndDown(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenPool(t *testing.T) {
+	t.Parallel()
+	if _, err := OpenPool(t.Context(), "postgres://host:notaport/db", 20); err == nil {
+		t.Fatal("bad URL accepted")
+	}
+	pool, err := OpenPool(t.Context(), "postgres://u:p@127.0.0.1:1/db", 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	if got := pool.Config().MaxConns; got != 20 {
+		t.Fatalf("MaxConns = %d, want 20", got)
+	}
+}

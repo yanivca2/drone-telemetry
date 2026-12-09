@@ -32,6 +32,10 @@ services:
     environment:
       # Built from the postgres service's settings unless DATABASE_URL is set.
       DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-fleet}:${POSTGRES_PASSWORD:-fleet}@postgres:5432/${POSTGRES_DB:-fleet}?sslmode=disable}
+      DB_MAX_CONNS: ${DB_MAX_CONNS:-20}
+      DB_FLUSH_INTERVAL: ${DB_FLUSH_INTERVAL:-200ms}
+      DB_FLUSH_ROWS: ${DB_FLUSH_ROWS:-5000}
+      DB_QUEUE_ROWS: ${DB_QUEUE_ROWS:-50000}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       INGEST_MAX_BODY_BYTES: ${INGEST_MAX_BODY_BYTES:-1MB}
       INGEST_MAX_DECOMPRESSED_BYTES: ${INGEST_MAX_DECOMPRESSED_BYTES:-16MB}

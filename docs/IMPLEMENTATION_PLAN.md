@@ -285,7 +285,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Plain SQL migrations under `internal/store/migrations`, applied at startup with `golang-migrate`. They contain the data layer doc's schema: tables, `point` locations, the GiST index, unique keys, partial indexes, and hourly partitioning for `telemetry` and `logs`.
 
   *Done when:* a Testcontainers test migrates an empty database up and back down. *Commit:* `feat(store): schema migrations`
-- [ ] **E5.2 Batch writer**
+- [x] **E5.2 Batch writer**
 
   `pgx` pool (20 connections). Telemetry and log rows are written every 200 ms or 5,000 rows: `COPY` into an unlogged staging table, then `INSERT … SELECT … ON CONFLICT DO NOTHING` in one transaction. The queue is bounded; under pressure INFO rows are shed first and counted. DEBUG is never stored.
 

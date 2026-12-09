@@ -263,6 +263,9 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `DATABASE_URL` | `postgres://…@postgres:5432/fleet` | Connection string |
+| `DB_MAX_CONNS` | `20` | Connections in the pool |
+| `DB_FLUSH_INTERVAL` / `DB_FLUSH_ROWS` | `200ms` / `5000` | The database writer flushes at whichever comes first |
+| `DB_QUEUE_ROWS` | `50000` | Rows queued per table before INFO log rows, then new rows, are shed |
 | `HTTP_ADDR` | `:8080` | One port for agent, REST and WebSocket traffic |
 | `INGEST_MAX_BODY_BYTES` / `INGEST_MAX_DECOMPRESSED_BYTES` | `1MB` / `16MB` | Largest ingest body as sent (gzipped), and once decompressed |
 | `SHARD_COUNT` / `SHARD_INBOX` | `32` / `256` | Shard workers and inbox capacity |

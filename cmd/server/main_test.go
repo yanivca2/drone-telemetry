@@ -82,7 +82,8 @@ func TestLoadConfig(t *testing.T) {
 	}
 	if cfg.DatabaseURL != "postgres://fleet:fleet@postgres:5432/fleet?sslmode=disable" || cfg.HTTPAddr != ":8080" || cfg.IngestMaxBody != 1<<20 || cfg.IngestMaxInflated != 16<<20 || cfg.WSClientBuffer != 1024 ||
 		cfg.ShutdownTimeout != 10*time.Second || len(cfg.WSAllowedOrigins) != 2 ||
-		cfg.IngestReadTimeout != 10*time.Second || cfg.IdleTimeout != time.Minute {
+		cfg.IngestReadTimeout != 10*time.Second || cfg.IdleTimeout != time.Minute || cfg.DBMaxConns != 20 ||
+		cfg.Writer.FlushInterval != 200*time.Millisecond || cfg.Writer.FlushRows != 5000 || cfg.Writer.QueueRows != 50000 {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {
@@ -91,6 +92,14 @@ func TestLoadConfig(t *testing.T) {
 	cfg, err = loadConfig(config.FromMap(map[string]string{"INGEST_MAX_BODY_BYTES": "2MB", "INGEST_MAX_DECOMPRESSED_BYTES": "32MB"}))
 	if err != nil || cfg.IngestMaxBody != 2<<20 || cfg.IngestMaxInflated != 32<<20 {
 		t.Fatalf("ingest limits: %+v, %v", cfg, err)
+	}
+}
+
+func TestRunFailsOnABadDatabaseURL(t *testing.T) {
+	cfg := testConfig()
+	cfg.DatabaseURL = "postgres://host:notaport/db"
+	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil || !strings.Contains(err.Error(), "parse database URL") {
+		t.Fatalf("run = %v, want a parse error", err)
 	}
 }
 

@@ -1,0 +1,393 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"drone-telemetry/internal/contract"
+)
+
+// WriterConfig sets the batch writer's limits (central server design,
+// "Concurrency model"; data layer design, "Write paths and idempotency").
+type WriterConfig struct {
+	// FlushInterval is the longest a row waits before a flush (DB_FLUSH_INTERVAL).
+	FlushInterval time.Duration
+	// FlushRows is the most rows one flush writes, and the queue length that
+	// starts a flush early (DB_FLUSH_ROWS).
+	FlushRows int
+	// QueueRows bounds each table's queue (DB_QUEUE_ROWS). When it is full,
+	// INFO log rows are shed first; see Writer.
+	QueueRows int
+	Logger    *slog.Logger
+}
+
+// TableStats counts one table's rows since the writer started.
+type TableStats struct {
+	Queued     int   // waiting to be written now
+	Written    int64 // inserted
+	Duplicates int64 // skipped by the table's unique key: already stored
+	Shed       int64 // dropped because the queue was full
+	Rejected   int64 // not storable: a boot_id that is not a UUID, or a DEBUG or unknown level
+	Failed     int64 // refused by the database for their data (each found by halving the flush), and dropped
+	Retries    int64 // flushes that failed for a connection or server-side reason, to be tried again
+}
+
+// WriterStats counts the writer's rows per table.
+type WriterStats struct {
+	Telemetry, Logs TableStats
+}
+
+// Writer stores telemetry and log rows in batches. Each table has a bounded
+// queue and its own goroutine, which flushes every FlushInterval, or sooner
+// once FlushRows rows wait: COPY into an unlogged staging table, then
+// INSERT ... SELECT ... ON CONFLICT DO NOTHING, in one transaction. Writing
+// the same row twice therefore stores it once.
+//
+// Adding never blocks. When a queue is full, an INFO log row is shed, and a
+// higher-priority row (telemetry, or WARN and above) takes the place of the
+// newest queued INFO row; with no INFO row left to give way, the new row is
+// shed. DEBUG rows are never stored.
+//
+// A flush that fails for a connection or server-side reason keeps its rows
+// and is retried on the next tick (never sooner, so an outage is not met with
+// a storm of reconnects). A flush the database refuses for its data is split
+// in halves until the refused rows are found; only those are dropped and
+// counted, so one bad row cannot stall the table or take others with it.
+type Writer struct {
+	telemetry, logs *tableWriter
+}
+
+// NewWriter returns a writer on pool; call Start, then Close.
+func NewWriter(pool *pgxpool.Pool, cfg WriterConfig) *Writer {
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
+	}
+	return &Writer{
+		telemetry: newTableWriter(pool, cfg, "telemetry", telemetryColumns),
+		logs:      newTableWriter(pool, cfg, "logs", logColumns),
+	}
+}
+
+// Start starts the flushing goroutines. Database calls keep ctx's values
+// but not its cancellation: the writer stops only through Close, so a
+// shutdown can still write what is queued.
+func (w *Writer) Start(ctx context.Context) {
+	for _, t := range []*tableWriter{w.telemetry, w.logs} {
+		flushCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		t.mu.Lock()
+		t.cancelFlush = cancel
+		t.mu.Unlock()
+		go t.run(flushCtx)
+	}
+}
+
+// AddTelemetry queues a frame.
+func (w *Writer) AddTelemetry(r TelemetryRow) {
+	values, err := r.values()
+	w.telemetry.add(values, err, false)
+}
+
+// AddLog queues a log line; DEBUG lines are skipped.
+func (w *Writer) AddLog(r LogRow) {
+	if r.Level == contract.LevelDebug {
+		return
+	}
+	values, err := r.values()
+	w.logs.add(values, err, r.Level == contract.LevelInfo)
+}
+
+// Stats returns the writer's counts so far.
+func (w *Writer) Stats() WriterStats {
+	return WriterStats{Telemetry: w.telemetry.stats(), Logs: w.logs.stats()}
+}
+
+// Close stops taking rows, writes every queued row and returns once done, or
+// when ctx ends with an error counting the rows left unwritten. Rows added
+// after Close are shed.
+func (w *Writer) Close(ctx context.Context) error {
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, t := range []*tableWriter{w.telemetry, w.logs} {
+		wg.Go(func() { errs[i] = t.close(ctx) })
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// tableWriter queues and flushes one table's rows.
+type tableWriter struct {
+	table, insert string
+	columns       []string
+	pool          *pgxpool.Pool
+	cfg           WriterConfig
+
+	kick    chan struct{} // a flush is due before the next tick
+	closing chan struct{} // closed by close
+	done    chan struct{} // closed when run returns
+
+	mu        sync.Mutex
+	high, low [][]any // queued rows; low holds INFO log rows
+	inFlight  int     // rows taken by the flush in progress
+	closed    bool
+	failing   bool // the last flush failed and will be retried
+	// cancelFlush cancels the database calls of run's context; set by Start
+	// (nil until then), called by close once its ctx ends.
+	cancelFlush context.CancelFunc
+	st          TableStats
+}
+
+func newTableWriter(pool *pgxpool.Pool, cfg WriterConfig, table string, columns []string) *tableWriter {
+	cols := pgx.Identifier{columns[0]}.Sanitize()
+	for _, c := range columns[1:] {
+		cols += ", " + pgx.Identifier{c}.Sanitize()
+	}
+	staging := table + "_staging"
+	// The staged rows are moved and deleted in one statement; the transaction
+	// never commits them, so concurrent writers stay out of each other's way.
+	insert := fmt.Sprintf(`WITH staged AS (DELETE FROM %s RETURNING %s) INSERT INTO %s (%s) SELECT %s FROM staged ON CONFLICT DO NOTHING`,
+		staging, cols, table, cols, cols)
+	return &tableWriter{
+		table: table, insert: insert, columns: columns, pool: pool, cfg: cfg,
+		kick: make(chan struct{}, 1), closing: make(chan struct{}), done: make(chan struct{}),
+	}
+}
+
+func (t *tableWriter) stats() TableStats {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st := t.st
+	st.Queued = len(t.high) + len(t.low) + t.inFlight
+	return st
+}
+
+func (t *tableWriter) add(values []any, err error, low bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch {
+	case err != nil:
+		t.st.Rejected++
+		return
+	case t.closed:
+		t.st.Shed++
+		return
+	case len(t.high)+len(t.low) >= t.cfg.QueueRows:
+		if low || len(t.low) == 0 {
+			t.st.Shed++
+			return
+		}
+		t.low[len(t.low)-1] = nil
+		t.low = t.low[:len(t.low)-1] // the newest INFO row gives way
+		t.st.Shed++
+	}
+	if low {
+		t.low = append(t.low, values)
+	} else {
+		t.high = append(t.high, values)
+	}
+	if len(t.high)+len(t.low) >= t.cfg.FlushRows && !t.failing {
+		select {
+		case t.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// take removes up to FlushRows rows from the queue, high-priority ones first.
+func (t *tableWriter) take() (high, low [][]any) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	n := min(len(t.high), t.cfg.FlushRows)
+	high, t.high = t.high[:n:n], t.high[n:]
+	m := min(len(t.low), t.cfg.FlushRows-n)
+	low, t.low = t.low[:m:m], t.low[m:]
+	t.inFlight = n + m
+	return high, low
+}
+
+// putBackLocked returns rows a failed flush took to the front of the queue.
+// Rows added meanwhile may have filled it; then the newest INFO rows are shed
+// first, then the newest others. t.mu must be held.
+func (t *tableWriter) putBackLocked(high, low [][]any) {
+	t.inFlight = 0
+	t.high = append(high, t.high...)
+	t.low = append(low, t.low...)
+	excess := len(t.high) + len(t.low) - t.cfg.QueueRows
+	if excess <= 0 {
+		return
+	}
+	shedLow := min(excess, len(t.low))
+	t.low = t.low[:len(t.low)-shedLow]
+	t.high = t.high[:len(t.high)-(excess-shedLow)]
+	t.st.Shed += int64(excess)
+}
+
+func (t *tableWriter) run(ctx context.Context) {
+	defer close(t.done)
+	ticker := time.NewTicker(t.cfg.FlushInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ticker.C:
+		case <-t.kick:
+		case <-t.closing:
+			// Write what is left, retrying failed flushes until close gives up.
+			for !t.flushAll(ctx) {
+				select {
+				case <-ticker.C:
+				case <-ctx.Done():
+					return
+				}
+			}
+			return
+		}
+		t.flushAll(ctx)
+	}
+}
+
+// flushAll flushes until the queue is empty and reports true, or until a
+// flush fails in a way worth retrying and reports false.
+func (t *tableWriter) flushAll(ctx context.Context) bool {
+	for {
+		high, low := t.take()
+		if len(high)+len(low) == 0 {
+			return true
+		}
+		if !t.flush(ctx, high, low) {
+			return false
+		}
+	}
+}
+
+// flush writes one batch and reports false if it should be retried.
+func (t *tableWriter) flush(ctx context.Context, high, low [][]any) bool {
+	var res splitResult
+	res.write(ctx, t, append(high, low...))
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.inFlight = 0
+	t.st.Written += res.inserted
+	t.st.Failed += res.refused
+	t.st.Duplicates += int64(res.done) - res.inserted - res.refused
+	if res.refused > 0 {
+		t.cfg.Logger.Error("store: rows refused by the database, dropped", "table", t.table, "rows", res.refused, "err", res.firstRefusal)
+	}
+	if res.err != nil {
+		if !t.failing {
+			t.cfg.Logger.Warn("store: flush failed, retrying", "table", t.table, "rows", len(high)+len(low)-res.done, "err", res.err)
+		}
+		t.failing = true
+		t.st.Retries++
+		// Rows are written in order, high-priority ones first, so the rows
+		// left are the batch's tail.
+		t.putBackLocked(high[min(res.done, len(high)):], low[max(res.done-len(high), 0):])
+		return false
+	}
+	if t.failing {
+		t.cfg.Logger.Info("store: writes recovered", "table", t.table)
+	}
+	t.failing = false
+	return true
+}
+
+// splitResult accumulates one flush written in halves.
+type splitResult struct {
+	inserted, refused int64
+	done              int   // rows from the start of the batch that were written or refused
+	firstRefusal      error // why the first refused row was refused
+	err               error // a retryable error that stopped the flush at done
+}
+
+// write writes rows in one transaction. If the database refuses them for
+// their data, it writes each half in turn, down to single rows, so only the
+// rows at fault are refused. It stops at the first retryable error.
+func (r *splitResult) write(ctx context.Context, t *tableWriter, rows [][]any) {
+	inserted, err := t.write(ctx, rows)
+	switch {
+	case err == nil:
+		r.inserted += inserted
+		r.done += len(rows)
+	case retryable(err):
+		r.err = err
+	case len(rows) == 1:
+		r.refused++
+		r.done++
+		if r.firstRefusal == nil {
+			r.firstRefusal = err
+		}
+	default:
+		mid := len(rows) / 2
+		if r.write(ctx, t, rows[:mid]); r.err == nil {
+			r.write(ctx, t, rows[mid:])
+		}
+	}
+}
+
+// write copies rows into the staging table and moves the new ones across in
+// one transaction, returning how many were inserted.
+func (t *tableWriter) write(ctx context.Context, rows [][]any) (int64, error) {
+	tx, err := t.pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err = tx.CopyFrom(ctx, pgx.Identifier{t.table + "_staging"}, t.columns, pgx.CopyFromRows(rows)); err != nil {
+		return 0, err
+	}
+	tag, err := tx.Exec(ctx, t.insert)
+	if err != nil {
+		return 0, err
+	}
+	// When the connection drops during Commit the outcome is unknown; the rows
+	// are retried, and if they had been committed they count as duplicates.
+	return tag.RowsAffected(), tx.Commit(ctx) // flush ignores the count on an error
+}
+
+// retryable reports whether a failed flush may succeed later unchanged: a
+// lost connection, a canceled call, or a server-side condition (connection
+// exceptions, transaction rollbacks such as deadlocks, insufficient
+// resources, operator intervention, system errors). Anything else is about
+// the rows themselves, such as a timestamp with no partition.
+func retryable(err error) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return true
+	}
+	switch pgErr.Code[:2] {
+	case "08", "40", "53", "57", "58":
+		return true
+	}
+	return false
+}
+
+// close stops taking rows and waits for run to write the rest. When ctx ends
+// first it cancels the flush in progress and reports the rows left.
+func (t *tableWriter) close(ctx context.Context) error {
+	t.mu.Lock()
+	if !t.closed {
+		t.closed = true
+		close(t.closing)
+	}
+	started := t.cancelFlush != nil
+	t.mu.Unlock()
+	if started {
+		select {
+		case <-t.done:
+		case <-ctx.Done():
+			t.cancelFlush()
+			<-t.done
+		}
+		t.cancelFlush()
+	}
+	if left := t.stats().Queued; left > 0 {
+		return errors.Join(fmt.Errorf("store: %d %s rows not written", left, t.table), context.Cause(ctx))
+	}
+	return nil
+}
