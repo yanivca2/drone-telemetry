@@ -352,16 +352,16 @@ func TestControlRefusesBurstsItCannotStart(t *testing.T) {
 
 func TestGeneratorControlNeedsARunningGenerator(t *testing.T) {
 	var c generatorControl
-	if err := c.storm(); !errors.Is(err, ErrNoGenerator) {
+	if err := c.send('s')(); !errors.Is(err, ErrNoGenerator) {
 		t.Fatalf("no generator: %v", err)
 	}
 	r, w := io.Pipe()
 	c.set(w)
 	go func() { buf := make([]byte, 1); _, _ = r.Read(buf); _ = r.Close() }()
-	if err := c.storm(); err != nil {
+	if err := c.send('s')(); err != nil {
 		t.Fatalf("running generator: %v", err)
 	}
-	if err := c.storm(); !errors.Is(err, ErrNoGenerator) { // its stdin is closed: it exited
+	if err := c.send('s')(); !errors.Is(err, ErrNoGenerator) { // its stdin is closed: it exited
 		t.Fatalf("exited generator: %v", err)
 	}
 }

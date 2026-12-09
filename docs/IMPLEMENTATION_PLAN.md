@@ -430,7 +430,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `GET /api/alerts?status=` and `POST /api/alerts/{id}/ack`. Acknowledging goes through the drone's shard worker as a message; it answers `200` even if already acknowledged, and `409` if resolved.
 
   *Done when:* handler tests cover both answers. *Commit:* `feat(api): alert list and acknowledge`
-- [ ] **E8.5 Anomalous scenario**
+- [x] **E8.5 Anomalous scenario**
 
   Every 2–4 min a breach episode: overheating to about 95 °C (climbing for 30 s, holding for 60 s, then cooling), a battery sag or a weak signal. Each episode also sends `e` to the drone's kernel source. Add scenario selection: the `--scenario` flag, `FLEET_MIX`, and `POST /control/drones/{id}/scenario`.
 

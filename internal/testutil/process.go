@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -21,6 +22,8 @@ func RunAsHelperProcess(mainFn func()) {
 	if os.Getenv(helperEnv) != "1" {
 		return
 	}
+	// The command parses its own flags: hide the test binary's.
+	os.Args = slices.DeleteFunc(os.Args, func(a string) bool { return strings.HasPrefix(a, "-test.") })
 	mainFn()
 	os.Exit(0)
 }

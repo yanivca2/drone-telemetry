@@ -105,6 +105,7 @@ services:
       DRONE_COUNT: ${DRONE_COUNT:-1000}
       DRONE_ID_OFFSET: ${DRONE_ID_OFFSET:-0}
       C_KERNEL_DRONES: ${C_KERNEL_DRONES:-all}
+      FLEET_MIX: ${FLEET_MIX:-nominal=85,anomalous=10,flaky=5}
       CONTROL_ADDR: ":9090"
       KERNEL_GEN_CMD: ${KERNEL_GEN_CMD:-mockgen --rate {rate} {socket}}
       KERNEL_LOG_RATE: ${KERNEL_LOG_RATE:-5/s}
@@ -121,7 +122,7 @@ services:
       RETRY_BACKOFF_MAX: ${RETRY_BACKOFF_MAX:-30s}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       READY_FILE: /tmp/simulator.ready
-    # The control API (kill, revive; later scenarios) for drills on this
+    # The control API (kill, revive, burst, scenario) for drills on this
     # machine only: it can stop drones, so it is not exposed beyond localhost.
     ports:
       - "127.0.0.1:9090:9090"

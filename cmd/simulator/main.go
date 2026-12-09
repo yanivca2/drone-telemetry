@@ -4,13 +4,16 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -56,9 +59,14 @@ type Config struct {
 	// RETRY_BACKOFF_MAX: a failed batch is resent after a random wait up to
 	// the base, doubling per attempt up to the maximum.
 	RetryBackoffBase, RetryBackoffMax time.Duration
-	ControlAddr                       string // CONTROL_ADDR: control API address
-	LogLevel                          string // LOG_LEVEL: debug, info, warn or error
-	ReadyFile                         string // READY_FILE: if set, created once the simulator is ready (for health checks)
+	// FleetMix is FLEET_MIX: the scenarios' shares of the fleet, in percent.
+	FleetMix []simulator.Share
+	// Scenario is the --scenario flag: every drone's scenario, in place of
+	// FLEET_MIX; "" when not given.
+	Scenario    string
+	ControlAddr string // CONTROL_ADDR: control API address
+	LogLevel    string // LOG_LEVEL: debug, info, warn or error
+	ReadyFile   string // READY_FILE: if set, created once the simulator is ready (for health checks)
 }
 
 func loadConfig(env *config.Env) (Config, error) {
@@ -103,11 +111,15 @@ func loadConfig(env *config.Env) (Config, error) {
 	if cfg.CKernelDrones, cErr = simulator.ParseCKernelDrones(env.String("C_KERNEL_DRONES", "all")); cErr != nil {
 		cErr = fmt.Errorf("C_KERNEL_DRONES: %w", cErr)
 	}
+	var mixErr error
+	if cfg.FleetMix, mixErr = simulator.ParseFleetMix(env.String("FLEET_MIX", "nominal=85,anomalous=10,flaky=5")); mixErr != nil {
+		mixErr = fmt.Errorf("FLEET_MIX: %w", mixErr)
+	}
 	var rateErr error
 	if cfg.KernelLogRate, rateErr = simulator.ParseKernelLogRate(env.String("KERNEL_LOG_RATE", "5/s")); rateErr != nil {
 		rateErr = fmt.Errorf("KERNEL_LOG_RATE: %w", rateErr)
 	}
-	err := errors.Join(env.Err(), cmdErr, cErr, rateErr)
+	err := errors.Join(env.Err(), cmdErr, cErr, mixErr, rateErr)
 	if cfg.RingLowDebugPct > 100 {
 		err = errors.Join(err, fmt.Errorf("RING_LOW_DEBUG_PCT (%d) is above 100", cfg.RingLowDebugPct))
 	}
@@ -120,8 +132,30 @@ func loadConfig(env *config.Env) (Config, error) {
 	return cfg, err
 }
 
+// parseFlags reads the command-line flags into cfg: --scenario=NAME runs
+// every drone in one scenario (nominal, anomalous or flaky), in place of
+// FLEET_MIX.
+func parseFlags(cfg *Config, args []string) error {
+	fs := flag.NewFlagSet("simulator", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&cfg.Scenario, "scenario", "", "every drone's scenario, in place of FLEET_MIX: "+strings.Join(simulator.Scenarios, ", "))
+	if err := fs.Parse(args); err != nil {
+		return fmt.Errorf("flags: %w", err)
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("flags: unexpected arguments %q", fs.Args())
+	}
+	if cfg.Scenario != "" {
+		if err := simulator.CheckScenario(cfg.Scenario); err != nil {
+			return fmt.Errorf("--scenario: %w", err)
+		}
+	}
+	return nil
+}
+
 func main() {
 	cfg, err := loadConfig(config.New(os.LookupEnv))
+	err = errors.Join(err, parseFlags(&cfg, os.Args[1:]))
 	logger, logErr := obs.NewLogger(os.Stdout, "simulator", cfg.LogLevel)
 	if logErr != nil {
 		logger, _ = obs.NewLogger(os.Stdout, "simulator", "")
@@ -147,7 +181,10 @@ func runUntilSignal(logger *slog.Logger, cfg Config) error {
 
 // run simulates the fleet until ctx is canceled.
 func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
-	fleet := simulator.FleetConfig{Count: cfg.DroneCount, IDOffset: cfg.DroneIDOffset, CKernelDrones: cfg.CKernelDrones}
+	fleet := simulator.FleetConfig{
+		Count: cfg.DroneCount, IDOffset: cfg.DroneIDOffset, CKernelDrones: cfg.CKernelDrones,
+		Scenario: cfg.Scenario, Mix: cfg.FleetMix,
+	}
 	cDrones := fleet.CDrones()
 	command, generator := cfg.GeneratorCmd, "none (every drone runs the Go emitter)"
 	if cDrones > 0 {
@@ -190,7 +227,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		}
 		logger.Info("ready", "drones", cfg.DroneCount, "c_kernel_drones", cDrones,
 			"first", simulator.DroneID(cfg.DroneIDOffset+1), "last", simulator.DroneID(cfg.DroneIDOffset+cfg.DroneCount),
-			"server_url", cfg.ServerURL, "generator", generator)
+			"server_url", cfg.ServerURL, "generator", generator, "scenario", cfg.Scenario, "fleet_mix", cfg.FleetMix)
 	}
 	f, err := simulator.NewFleet(fleet, logger)
 	if err != nil {

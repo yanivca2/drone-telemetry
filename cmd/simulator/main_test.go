@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -32,6 +33,22 @@ func shortDir(t *testing.T) string {
 	return dir
 }
 
+// --scenario runs every drone in one scenario; anything else is refused.
+func TestParseFlags(t *testing.T) {
+	var cfg Config
+	if err := parseFlags(&cfg, []string{"--scenario=anomalous"}); err != nil || cfg.Scenario != "anomalous" {
+		t.Fatalf("%v %q", err, cfg.Scenario)
+	}
+	if err := parseFlags(&cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"--scenario=chaotic"}, {"--speed=fast"}, {"extra"}} {
+		if err := parseFlags(&Config{}, args); err == nil {
+			t.Errorf("%v accepted", args)
+		}
+	}
+}
+
 func TestLoadConfig(t *testing.T) {
 	cfg, err := loadConfig(config.FromMap(nil))
 	if err != nil {
@@ -44,8 +61,12 @@ func TestLoadConfig(t *testing.T) {
 		cfg.CKernelDrones != nil || cfg.KernelLogRate != 5 || cfg.ControlAddr != ":9090" ||
 		cfg.RingHigh != 50000 || cfg.RingLow != 10000 || cfg.RingTelemetry != 600 || cfg.RingLowDebugPct != 80 ||
 		cfg.BatchMaxItems != 500 || cfg.BatchMaxBytes != 256<<10 || cfg.BatchMaxWait != time.Second ||
-		cfg.RetryBackoffBase != 250*time.Millisecond || cfg.RetryBackoffMax != 30*time.Second {
+		cfg.RetryBackoffBase != 250*time.Millisecond || cfg.RetryBackoffMax != 30*time.Second ||
+		fmt.Sprint(cfg.FleetMix) != "[{nominal 85} {anomalous 10} {flaky 5}]" || cfg.Scenario != "" {
 		t.Fatalf("defaults = %+v", cfg)
+	}
+	if _, err := loadConfig(config.FromMap(map[string]string{"FLEET_MIX": "nominal=90"})); err == nil || !strings.Contains(err.Error(), "FLEET_MIX") {
+		t.Fatalf("a bad FLEET_MIX: %v", err)
 	}
 	if cfg, err := loadConfig(config.FromMap(map[string]string{"SIM_SEED": "7"})); err != nil || cfg.SimSeed != 7 {
 		t.Fatalf("SIM_SEED=7: %+v, %v", cfg, err)

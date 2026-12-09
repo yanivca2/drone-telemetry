@@ -28,6 +28,11 @@ type FleetConfig struct {
 	// the C generator; the rest run the Go emitter. Nil (the default, "all"),
 	// or any number above Count, means every drone.
 	CKernelDrones *int
+	// Scenario, if set (the --scenario flag), is every drone's scenario;
+	// otherwise Mix (FLEET_MIX) shares them out, and with neither every
+	// drone is nominal.
+	Scenario string
+	Mix      []Share
 
 	// OnReady, if set, is called once, when every drone's kernel logs flow.
 	OnReady func()
@@ -104,13 +109,15 @@ type fleetDrone struct {
 	// fleet's life: on its first kernel record, or when it is killed first.
 	ready func()
 
-	mu      sync.Mutex // held for a whole kill or revive
-	state   string
-	cancel  context.CancelFunc
-	done    chan struct{}
-	agent   *agent.Agent
-	storm   func() error // starts a log storm on the drone's kernel; nil until it runs
-	revives int
+	mu       sync.Mutex // held for a whole kill or revive
+	state    string
+	cancel   context.CancelFunc
+	done     chan struct{}
+	agent    *agent.Agent
+	kernel   KernelControl // the drone's kernel controls; zero until it runs
+	revives  int
+	scenario string
+	sensors  *modelSensors // the drone model, which lives as long as the fleet
 }
 
 // DroneInfo is a drone's state as the control API lists it.
@@ -154,22 +161,79 @@ func NewFleet(cfg FleetConfig, logger *slog.Logger) (*Fleet, error) {
 	if cfg.CKernelDrones != nil && *cfg.CKernelDrones < 0 {
 		return nil, fmt.Errorf("simulator: C kernel drones %d must not be negative", *cfg.CKernelDrones)
 	}
+	if cfg.Scenario != "" {
+		if err := CheckScenario(cfg.Scenario); err != nil {
+			return nil, fmt.Errorf("simulator: %w", err)
+		}
+	}
 	f := &Fleet{cfg: cfg, logger: logger, byID: make(map[string]*fleetDrone, cfg.Count)}
 	client := newFleetClient(cfg.Count)
 	cDrones := cfg.CDrones()
 	ready := newReadyCounter(cfg.Count, cfg.OnReady)
-	for i := range cfg.Count {
+	ids := make([]string, cfg.Count)
+	for i := range ids {
+		ids[i] = DroneID(cfg.IDOffset + i + 1)
+	}
+	mix := cfg.Mix
+	switch {
+	case cfg.Scenario != "":
+		mix = []Share{{cfg.Scenario, 100}}
+	case mix == nil:
+		mix = []Share{{ScenarioNominal, 100}}
+	}
+	scenarios := assignScenarios(ids, mix, cfg.Drone.Seed)
+	for i, id := range ids {
 		d := &fleetDrone{cfg: cfg.Drone, state: StateRunning}
-		d.cfg.Agent.DroneID = DroneID(cfg.IDOffset + i + 1)
+		d.cfg.Agent.DroneID = id
 		d.cfg.Agent.HTTPClient = client
-		d.cfg.Agent.Sensors = newModelSensors(model.New(d.cfg.Agent.DroneID, d.cfg.Seed))
+		d.sensors = newModelSensors(model.New(id, d.cfg.Seed))
+		// Each breach episode brings a burst of kernel ERROR logs.
+		d.sensors.onEpisode = func(model.Episode) {
+			d.mu.Lock()
+			errorEpisode := d.kernel.ErrorEpisode
+			d.mu.Unlock()
+			if errorEpisode != nil {
+				if err := errorEpisode(); err != nil {
+					logger.Debug("no kernel error episode", "drone_id", id, "err", err)
+				}
+			}
+		}
+		d.cfg.Agent.Sensors = d.sensors
 		d.ready = sync.OnceFunc(ready.done)
 		d.cfg.OnReady = d.ready
 		d.cfg.GoKernel = i >= cDrones
+		d.setScenario(scenarios[id])
 		f.drones = append(f.drones, d)
-		f.byID[d.cfg.Agent.DroneID] = d
+		f.byID[id] = d
 	}
 	return f, nil
+}
+
+// setScenario switches d to scenario, under d.mu.
+func (d *fleetDrone) setScenario(scenario string) {
+	d.scenario = scenario
+	d.sensors.setAnomalous(scenario == ScenarioAnomalous)
+}
+
+// SetScenario switches a drone to another scenario, whatever its state; a
+// killed drone runs it once revived. Turned anomalous, its first breach
+// episode starts about 10 s later; turned away from anomalous, an episode
+// under way runs to its end.
+func (f *Fleet) SetScenario(id, scenario string) (DroneInfo, error) {
+	d, ok := f.byID[id]
+	if !ok {
+		return DroneInfo{}, fmt.Errorf("%w: %s", ErrUnknownDrone, id)
+	}
+	if err := CheckScenario(scenario); err != nil {
+		return d.lockedInfo(), err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.scenario != scenario {
+		d.setScenario(scenario)
+		f.logger.Info("scenario switched", "drone_id", id, "scenario", scenario)
+	}
+	return d.info(), nil
 }
 
 // Run runs every drone until ctx is done. Starts are spread evenly over the
@@ -210,7 +274,7 @@ func (f *Fleet) Run(ctx context.Context) error {
 func (f *Fleet) start(fleetCtx context.Context, d *fleetDrone, delay time.Duration) {
 	ctx, cancel := context.WithCancel(fleetCtx)
 	done := make(chan struct{})
-	d.state, d.cancel, d.done, d.agent, d.storm = StateRunning, cancel, done, nil, nil
+	d.state, d.cancel, d.done, d.agent, d.kernel = StateRunning, cancel, done, nil, KernelControl{}
 	fail := f.fail
 	cfg := d.cfg
 	f.wg.Go(func() {
@@ -226,9 +290,9 @@ func (f *Fleet) start(fleetCtx context.Context, d *fleetDrone, delay time.Durati
 			d.agent = a
 			d.mu.Unlock()
 		}
-		cfg.OnKernel = func(storm func() error) {
+		cfg.OnKernel = func(k KernelControl) {
 			d.mu.Lock()
-			d.storm = storm
+			d.kernel = k
 			d.mu.Unlock()
 		}
 		if err := RunDrone(ctx, cfg, f.logger); err != nil && ctx.Err() == nil {
@@ -301,7 +365,7 @@ func (f *Fleet) Burst(id string) (DroneInfo, error) {
 	running := f.running()
 	d.mu.Lock()
 	f.mu.Unlock()
-	storm, state := d.storm, d.state
+	storm, state := d.kernel.Storm, d.state
 	d.mu.Unlock()
 	switch {
 	case !running:
@@ -343,7 +407,7 @@ func (d *fleetDrone) lockedInfo() DroneInfo {
 // info describes d, under d.mu.
 func (d *fleetDrone) info() DroneInfo {
 	i := DroneInfo{
-		DroneID: d.cfg.Agent.DroneID, State: d.state, Scenario: "nominal", Kernel: "c",
+		DroneID: d.cfg.Agent.DroneID, State: d.state, Scenario: d.scenario, Kernel: "c",
 		Counters: DroneCounters{Revives: d.revives},
 	}
 	if d.cfg.GoKernel {

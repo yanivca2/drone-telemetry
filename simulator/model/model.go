@@ -67,6 +67,83 @@ const (
 	baseJitter   = 0.08 // ± degrees around a base city
 )
 
+// Anomaly constants (edge layer design, "Scenarios"): an anomalous drone has
+// one breach episode every 2–4 min, the first soon after it turns
+// anomalous. They shape the episodes and are not settings.
+const (
+	minEpisodeGap     = 2 * time.Minute // from one episode's start to the next
+	maxEpisodeGap     = 4 * time.Minute
+	firstEpisodeDelay = 10 * time.Second // after the drone turns anomalous
+
+	overheatTargetC = 95.0 // motor temperature at the episode's height
+	overheatRise    = 30 * time.Second
+	overheatHold    = 60 * time.Second
+	overheatFall    = 30 * time.Second
+
+	sagTargetPct = 12.0 // the battery reading during a sag
+	sagMinPct    = 40.0 // a sag needs this much real charge, so it can clear
+	sagRise      = 10 * time.Second
+	sagHold      = 60 * time.Second
+	sagFall      = 20 * time.Second
+
+	weakTargetDBm = -110.0 // the signal at the episode's height
+	weakRise      = 10 * time.Second
+	weakHold      = 60 * time.Second
+	weakFall      = 20 * time.Second
+
+	// episodeStream keeps the episodes' randomness apart from the flight's,
+	// so a drone flies the same whatever its scenario.
+	episodeStream = 0x65706973 // "epis"
+)
+
+// Episode kinds.
+const (
+	EpisodeOverheat   = "overheat"    // motor temperature
+	EpisodeBatterySag = "battery_sag" // the battery reading
+	EpisodeWeakSignal = "weak_signal" // signal strength
+)
+
+// Episode is a breach episode: a reading pulled toward a target, rising,
+// holding and falling back.
+type Episode struct {
+	Kind  string
+	Start time.Duration // model time since New
+}
+
+// shape returns the episode's rise, hold and fall.
+func (e Episode) shape() (rise, hold, fall time.Duration) {
+	switch e.Kind {
+	case EpisodeOverheat:
+		return overheatRise, overheatHold, overheatFall
+	case EpisodeBatterySag:
+		return sagRise, sagHold, sagFall
+	default:
+		return weakRise, weakHold, weakFall
+	}
+}
+
+// End returns when the episode is over.
+func (e Episode) End() time.Duration {
+	rise, hold, fall := e.shape()
+	return e.Start + rise + hold + fall
+}
+
+// weight is how far the reading is pulled toward the target at model time
+// t: 0 outside the episode, rising to 1, holding, falling back to 0.
+func (e Episode) weight(t time.Duration) float64 {
+	rise, hold, fall := e.shape()
+	switch since := t - e.Start; {
+	case since < 0 || since >= rise+hold+fall:
+		return 0
+	case since < rise:
+		return float64(since) / float64(rise)
+	case since < rise+hold:
+		return 1
+	default:
+		return 1 - float64(since-rise-hold)/float64(fall)
+	}
+}
+
 // baseCities spread the home bases around the Netherlands.
 var baseCities = [...]struct{ lat, lon float64 }{
 	{52.370, 4.895}, // Amsterdam
@@ -122,6 +199,14 @@ type Drone struct {
 	elapsed    time.Duration // model time at prev
 	// transitions are those not yet taken by TakeTransitions.
 	transitions []Transition
+
+	// Anomalies: episodes come from their own generator.
+	episodeRng  *rand.Rand
+	anomalous   bool
+	nextEpisode time.Duration // model time the next episode starts, while anomalous
+	episode     *Episode      // the latest episode; it may be over
+	// episodes are those started and not yet taken by TakeEpisodes.
+	episodes []Episode
 }
 
 // state is the drone's changing state at one grid point.
@@ -155,6 +240,7 @@ func New(droneID string, seed uint64) *Drone {
 		ambient: ambientC + uniform(rng, -ambientJit, ambientJit),
 	}
 	d.route = newRoute(rng)
+	d.episodeRng = rand.New(rand.NewPCG(seed, h.Sum64()^episodeStream)) //nolint:gosec // G404: as above.
 	d.prev = state{
 		status:    contract.StatusIdle,
 		idleLeft:  time.Duration(uniform(rng, 0, float64(maxIdle))),
@@ -185,6 +271,24 @@ func uniform(rng *rand.Rand, lo, hi float64) float64 { return lo + rng.Float64()
 // Home returns the drone's home base.
 func (d *Drone) Home() (lat, lon float64) { return d.homeLat, d.homeLon }
 
+// SetAnomalous turns the anomalous scenario on or off from now. Turned on,
+// the first episode starts firstEpisodeDelay later, on the model's grid,
+// but never before an episode under way has ended; then one every 2–4 min. Turned off, no new episode starts; one under way
+// runs to its end.
+func (d *Drone) SetAnomalous(on bool) {
+	if on && !d.anomalous {
+		d.nextEpisode = (d.elapsed + d.sincePrev + firstEpisodeDelay).Truncate(gridStep)
+		if d.episode != nil {
+			// An episode under way runs to its end first.
+			d.nextEpisode = max(d.nextEpisode, d.episode.End())
+		}
+	}
+	d.anomalous = on
+}
+
+// Anomalous reports whether the drone runs the anomalous scenario.
+func (d *Drone) Anomalous() bool { return d.anomalous }
+
 // Step advances the model by dt. A non-positive dt does nothing.
 func (d *Drone) Step(dt time.Duration) {
 	if dt <= 0 {
@@ -199,7 +303,35 @@ func (d *Drone) Step(dt time.Duration) {
 		if d.prev.status != from {
 			d.transitions = append(d.transitions, Transition{At: d.elapsed, From: from, To: d.prev.status, BatteryPct: d.prev.battery})
 		}
+		if d.anomalous && d.elapsed >= d.nextEpisode {
+			d.startEpisode()
+		}
 	}
+}
+
+// startEpisode starts an episode now, at a grid point, of a kind the drone's
+// state allows: an overheat only in the air, a battery sag only with enough
+// real charge to clear it afterwards. The next starts 2–4 min later.
+func (d *Drone) startEpisode() {
+	kinds := []string{EpisodeWeakSignal}
+	if d.prev.status == contract.StatusFlying || d.prev.status == contract.StatusReturning {
+		kinds = append(kinds, EpisodeOverheat)
+	}
+	if d.prev.battery >= sagMinPct {
+		kinds = append(kinds, EpisodeBatterySag)
+	}
+	e := Episode{Kind: kinds[d.episodeRng.IntN(len(kinds))], Start: d.elapsed}
+	d.episode = &e
+	d.episodes = append(d.episodes, e)
+	d.nextEpisode = d.elapsed + time.Duration(uniform(d.episodeRng, float64(minEpisodeGap), float64(maxEpisodeGap))).Truncate(gridStep)
+}
+
+// TakeEpisodes returns the episodes started since the last call, oldest
+// first, and forgets them.
+func (d *Drone) TakeEpisodes() []Episode {
+	e := d.episodes
+	d.episodes = nil
+	return e
 }
 
 // TakeTransitions returns the status changes since the last call (or since
@@ -279,7 +411,7 @@ func (d *Drone) Snapshot() Snapshot {
 	a, b := d.prev, d.next
 	pos := d.pos()
 	dist := max(math.Hypot(pos.x, pos.y), refDistance)
-	return Snapshot{
+	s := Snapshot{
 		Status:     a.status,
 		Lat:        d.homeLat + pos.y/metersPerDeg,
 		Lon:        d.homeLon + pos.x/(metersPerDeg*math.Cos(d.homeLat*math.Pi/180)),
@@ -287,6 +419,20 @@ func (d *Drone) Snapshot() Snapshot {
 		SignalDBm:  signalAtRef - 10*pathLossExp*math.Log10(dist/refDistance) + lerp(a.sigNoise, b.sigNoise, f),
 		MotorTempC: lerp(a.motorTemp, b.motorTemp, f),
 	}
+	// An episode pulls one reading toward its target, and only ever makes it
+	// worse: a reading already past the target stays as it is.
+	if e := d.episode; e != nil {
+		w := e.weight(d.elapsed + d.sincePrev)
+		switch e.Kind {
+		case EpisodeOverheat:
+			s.MotorTempC = max(s.MotorTempC, lerp(s.MotorTempC, overheatTargetC, w))
+		case EpisodeBatterySag:
+			s.BatteryPct = min(s.BatteryPct, lerp(s.BatteryPct, sagTargetPct, w))
+		default:
+			s.SignalDBm = min(s.SignalDBm, lerp(s.SignalDBm, weakTargetDBm, w))
+		}
+	}
+	return s
 }
 
 // pos returns the interpolated position, in meters east and north of home.

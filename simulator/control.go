@@ -12,9 +12,11 @@ import (
 //	POST /control/drones/{id}/kill    stop a drone (its traffic stops)
 //	POST /control/drones/{id}/revive  restart a killed drone, with a new boot_id
 //	POST /control/drones/{id}/burst   start a 10 s log storm on its kernel
+//	POST /control/drones/{id}/scenario  {"scenario": "anomalous"}: switch its scenario
 //
-// Kill, revive and burst answer with the drone's new state; an unknown drone is
-// 404, a drone in the wrong state 409, and a stopped fleet 503. Errors are
+// Kill, revive, burst and scenario answer with the drone's new state; an
+// unknown drone is 404, a drone in the wrong state 409, a stopped fleet 503,
+// and an unknown scenario or a body that is not one 400. Errors are
 // {"error": "..."}.
 func ControlHandler(f *Fleet) http.Handler {
 	mux := http.NewServeMux()
@@ -36,6 +38,17 @@ func ControlHandler(f *Fleet) http.Handler {
 		info, err := f.Burst(r.PathValue("id"))
 		answer(w, info, err)
 	})
+	mux.HandleFunc("POST /control/drones/{id}/scenario", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Scenario string `json:"scenario"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, errorBody{`want {"scenario": "nominal" | "anomalous" | "flaky"}`})
+			return
+		}
+		info, err := f.SetScenario(r.PathValue("id"), body.Scenario)
+		answer(w, info, err)
+	})
 	return mux
 }
 
@@ -47,6 +60,8 @@ func answer(w http.ResponseWriter, info DroneInfo, err error) {
 		writeJSON(w, http.StatusNotFound, errorBody{err.Error()})
 	case errors.Is(err, ErrDroneState):
 		writeJSON(w, http.StatusConflict, errorBody{err.Error()})
+	case errors.Is(err, ErrUnknownScenario):
+		writeJSON(w, http.StatusBadRequest, errorBody{err.Error()})
 	default:
 		writeJSON(w, http.StatusServiceUnavailable, errorBody{err.Error()})
 	}

@@ -4,7 +4,8 @@
 // the agent connects to, or the Go emitter (package kernelgen), which writes
 // byte-identical records into an in-memory pipe the agent reads.
 //
-// Scenarios and chaos come later.
+// Each drone runs a scenario: nominal, or anomalous, with breach episodes
+// (see Fleet.SetScenario). The flaky scenario's chaos comes later.
 package simulator
 
 import (
@@ -62,11 +63,9 @@ type DroneConfig struct {
 	// OnAgent, if set, is called with the drone's agent once it is created,
 	// before it runs.
 	OnAgent func(*agent.Agent)
-	// OnKernel, if set, is called once with a function that starts a log
-	// storm on the drone's kernel: the C generator gets "s" on its control
-	// channel (stdin), the Go emitter switches to storm mode. The function
-	// fails with ErrNoGenerator while a C generator is not running.
-	OnKernel func(storm func() error)
+	// OnKernel, if set, is called once with the controls of the drone's
+	// kernel.
+	OnKernel func(k KernelControl)
 	// OnGeneratorStart, if set, is called with each generator process's ID (for tests).
 	OnGeneratorStart func(pid int)
 	// OnGeneratorStop, if set, is called when a generator could not start or
@@ -82,11 +81,14 @@ func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 		cfg.KernelRate = kernelgen.DefaultRate
 	}
 	control := &generatorControl{}
-	storm := control.storm
+	kernel := KernelControl{Storm: control.send('s'), ErrorEpisode: control.send('e')}
 	if cfg.GoKernel {
 		src := kernelgen.NewSource(kernelSeed(cfg.Seed, cfg.Agent.DroneID), cfg.KernelRate, clock.Real())
 		cfg.Agent.SocketPath, cfg.Agent.KernelSource = "", src.Open
-		storm = func() error { src.SetMode(kernelgen.ModeStorm); return nil }
+		kernel = KernelControl{
+			Storm:        func() error { src.SetMode(kernelgen.ModeStorm); return nil },
+			ErrorEpisode: func() error { src.SetMode(kernelgen.ModeError); return nil },
+		}
 	} else {
 		if err := cfg.GeneratorCmd.Check(); err != nil {
 			return fmt.Errorf("simulator: %w", err)
@@ -121,7 +123,7 @@ func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 		cfg.OnAgent(a)
 	}
 	if cfg.OnKernel != nil {
-		cfg.OnKernel(storm)
+		cfg.OnKernel(kernel)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -156,9 +158,20 @@ func retryJitter(seed uint64, droneID string) func() float64 {
 // retryJitterStream keeps retry jitter apart from other seeded randomness.
 const retryJitterStream = 0x7265747279 // "retry"
 
-// ErrNoGenerator reports a storm asked of a C generator that is not running
-// (it is starting or restarting).
+// ErrNoGenerator reports a storm or an error episode asked of a C generator
+// that is not running (it is starting or restarting).
 var ErrNoGenerator = errors.New("kernel generator is not running")
+
+// KernelControl drives a drone's kernel: the C generator gets a control
+// character on its stdin ("s", "e"), the Go emitter switches mode. Each
+// fails with ErrNoGenerator while a C generator is not running.
+type KernelControl struct {
+	// Storm starts a 10 s log storm: the log rate goes up 50 times.
+	Storm func() error
+	// ErrorEpisode starts a 5 s burst of ERROR and CRITICAL logs in one
+	// flow, as a breach episode brings.
+	ErrorEpisode func() error
+}
 
 // generatorControl writes to the running C generator's control channel.
 type generatorControl struct {
@@ -172,17 +185,20 @@ func (c *generatorControl) set(w io.WriteCloser) {
 	c.stdin = w
 }
 
-// storm starts a log storm on the running generator.
-func (c *generatorControl) storm() error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.stdin == nil {
-		return ErrNoGenerator
+// send returns a function that writes cmd to the running generator's
+// control channel.
+func (c *generatorControl) send(cmd byte) func() error {
+	return func() error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.stdin == nil {
+			return ErrNoGenerator
+		}
+		if _, err := c.stdin.Write([]byte{cmd}); err != nil {
+			return fmt.Errorf("%w: %w", ErrNoGenerator, err)
+		}
+		return nil
 	}
-	if _, err := c.stdin.Write([]byte("s")); err != nil {
-		return fmt.Errorf("%w: %w", ErrNoGenerator, err)
-	}
-	return nil
 }
 
 // superviseGenerator runs the generator and restarts it after RestartDelay

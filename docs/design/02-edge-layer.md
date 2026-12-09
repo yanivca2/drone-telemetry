@@ -177,7 +177,7 @@ Every drone runs one of three scenarios, and any drone can switch scenario at ru
 | Scenario | Behaviour | Shows on the server and dashboard |
 | --- | --- | --- |
 | Nominal | Healthy values, clean network | A steady baseline; no alerts |
-| Anomalous | Every 2–4 min, one breach episode: motor temperature climbs to \~95 °C over 30 s, holds for 60 s, then cools. Other episodes: battery sag or weak signal. Each episode adds a burst of kernel ERROR logs | An alert opens, keeps updating instead of duplicating, can be acknowledged, then resolves by itself |
+| Anomalous | Every 2–4 min (start to start), one breach episode, the first about 10 s after the drone turns anomalous: motor temperature climbs to \~95 °C over 30 s, holds for 60 s, then cools over 30 s (only in the air). Other episodes: battery sag (the reading dips to \~12 % for a minute; only with at least 40 % real charge, so it clears) or weak signal (\~-110 dBm for a minute). Each episode adds a burst of kernel ERROR logs (the generator's `e`). Episodes come from their own seeded stream, so a drone flies the same whatever its scenario | An alert opens, keeps updating instead of duplicating, can be acknowledged, then resolves by itself |
 | Flaky network | A chaos layer around the HTTP client: drops 20% of sends, sends 10% of batches twice, holds 15% back and sends them after the next batch, and delays command collection by 0–40 s. Every 3–6 min it goes silent for 20–40 s, then reconnects with its backlog | Duplicates ignored; out-of-order frames stored but not applied; drone goes Offline, then back Online; some commands Time Out |
 
 **Log storm.** Separately from scenarios, a burst toggle multiplies one drone's kernel log rate by 50 for 10 s. It shows the backpressure rule at work: DEBUG is shed while every `ERROR` and `CRITICAL` arrives.
@@ -186,7 +186,7 @@ All randomness comes from a seeded generator (`SIM_SEED`), so a test run can rep
 
 **Control.** Scenarios are set at startup and changed live:
 
-- At startup: `--scenario=flaky` for all drones, or `FLEET_MIX=nominal=85,anomalous=10,flaky=5` for a mixed fleet.
+- At startup: `--scenario=flaky` for all drones, or `FLEET_MIX=nominal=85,anomalous=10,flaky=5` for a mixed fleet, dealt out exactly (by largest remainder) in a seeded order over the drone IDs.
 - At runtime, through the control API on `:9090`:
 
 | Call | Effect |
