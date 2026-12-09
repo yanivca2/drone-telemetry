@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -178,5 +179,62 @@ func TestAlertWriterRetriesAnInsertThatMetNothing(t *testing.T) {
 	w.Add(alerts.Change{Event: alerts.Opened, Alert: hot(idA, alerts.StatusActive, 91, 2)})
 	if w.flush(t.Context()) || w.Stats().Pending != 1 || w.Stats().Written != 1 {
 		t.Fatalf("stats %+v", w.Stats())
+	}
+}
+
+// Resolved alerts page newest opened first, ties broken by ID, without
+// skipping or repeating one; AlertStatus tells a resolved alert from a
+// missing one.
+func TestReadResolvedAlertsAndStatus(t *testing.T) {
+	t.Parallel()
+	pool, _ := migrated(t)
+	mustExec(t, pool, `INSERT INTO drones (drone_id, firmware_ver, home_location) VALUES ('drn-0001', '1.0', point(4.8, 52.3))`)
+	w := NewAlertWriter(pool, time.Hour, nil)
+	// Five resolved alerts, two opened at the same time, and an open one.
+	ids := []string{idA, idB, idC, "6f1c1f5e-0000-4000-8000-0000000000a4", "6f1c1f5e-0000-4000-8000-0000000000a5"}
+	for i, id := range ids {
+		a := hot(id, alerts.StatusResolved, 90, 1)
+		a.OpenedAt = at0.Add(time.Duration(min(i, 3)) * time.Minute) // a4 and a5 opened together
+		w.Add(alerts.Change{Event: alerts.Opened, Alert: a})
+	}
+	w.Add(alerts.Change{Event: alerts.Opened, Alert: hot("6f1c1f5e-0000-4000-8000-0000000000a6", alerts.StatusActive, 90, 1)})
+	if !w.flush(t.Context()) {
+		t.Fatal("flush failed")
+	}
+	var got []string
+	// One a page, so a cursor falls between the two opened together.
+	q := AlertPage{Limit: 1}
+	for range 6 {
+		page, err := ReadResolvedAlerts(t.Context(), pool, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range page {
+			if a.Status != alerts.StatusResolved || a.ResolvedAt.IsZero() || a.ResolvedAt.Location() != time.UTC {
+				t.Fatalf("not a resolved alert: %+v", a)
+			}
+			got = append(got, a.ID[len(a.ID)-2:])
+		}
+		if len(page) < q.Limit {
+			break
+		}
+		q.After, q.AfterID = page[len(page)-1].OpenedAt, page[len(page)-1].ID
+	}
+	if want := []string{"a5", "a4", "a3", "a2", "a1"}; !slices.Equal(got, want) {
+		t.Fatalf("pages = %v, want %v", got, want)
+	}
+
+	if s, ok, err := AlertStatus(t.Context(), pool, idA); err != nil || !ok || s != alerts.StatusResolved {
+		t.Fatalf("status of a resolved alert: %q %v %v", s, ok, err)
+	}
+	if _, ok, err := AlertStatus(t.Context(), pool, "6f1c1f5e-0000-4000-8000-0000000000ff"); err != nil || ok {
+		t.Fatalf("status of a missing alert: %v %v", ok, err)
+	}
+	pool.Close()
+	if _, _, err := AlertStatus(t.Context(), pool, idA); err == nil {
+		t.Fatal("status on a closed pool")
+	}
+	if _, err := ReadResolvedAlerts(t.Context(), pool, AlertPage{Limit: 1}); err == nil {
+		t.Fatal("read on a closed pool")
 	}
 }

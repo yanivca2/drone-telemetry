@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -64,7 +65,7 @@ func testHandler(t *testing.T) (http.Handler, *stream.Broker) {
 	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins})
 	shards := shard.New(shard.Config{Count: 2, Inbox: 8, StaleAfter: cfg.StaleAfter, Sink: discardSink{}, Publisher: broker})
 	t.Cleanup(func() { _ = shards.Close(context.Background()) })
-	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil, apiDB{}, nil)
+	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil, apiDB{}, nil, func() bool { return true })
 	return handler, broker
 }
 
@@ -199,5 +200,67 @@ func TestRunFailsWhenTheDatabaseIsUnreachable(t *testing.T) {
 	cfg.DatabaseURL = "postgres://u:p@127.0.0.1:1/db?sslmode=disable"
 	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil || !strings.Contains(err.Error(), "connect to database") {
 		t.Fatalf("run = %v, want a database connect error", err)
+	}
+}
+
+// /readyz answers 200 only while the server is ready.
+func TestReadyz(t *testing.T) {
+	cfg := testConfig()
+	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer})
+	shards := shard.New(shard.Config{Count: 1, Inbox: 1, Sink: discardSink{}, Publisher: broker})
+	t.Cleanup(func() { _ = shards.Close(context.Background()) })
+	var ready bool
+	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil, apiDB{}, nil, func() bool { return ready })
+	get := func() (int, string) {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
+		return rec.Code, rec.Body.String()
+	}
+	if code, body := get(); code != http.StatusServiceUnavailable || !strings.Contains(body, "not ready") {
+		t.Fatalf("not ready: %d %s", code, body)
+	}
+	ready = true
+	if code, body := get(); code != http.StatusOK || !strings.Contains(body, `"ready"`) {
+		t.Fatalf("ready: %d %s", code, body)
+	}
+}
+
+// Right after an acknowledge answers, the alert feed and the summary's
+// counts agree on it.
+func TestAcknowledgeAgreesWithTheFeedAndTheSummary(t *testing.T) {
+	cfg := testConfig()
+	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer})
+	open := func(id, drone, rule string) alerts.Alert {
+		return alerts.Alert{ID: id, DroneID: drone, Rule: rule, Severity: alerts.SeverityWarn, Status: alerts.StatusActive,
+			OpenedAt: time.Now().Add(-time.Minute), FirstValue: 1, LastValue: 1, PeakValue: 1, BreachCount: 1, LastBreachAt: time.Now()}
+	}
+	shards := shard.New(shard.Config{Count: 4, Inbox: 8, Sink: discardSink{}, Publisher: broker, Known: []shard.KnownDrone{
+		{DroneID: "drn-0001", OpenAlerts: []alerts.Alert{open("6f1c1f5e-0000-4000-8000-0000000000a1", "drn-0001", "low_battery")}},
+		{DroneID: "drn-0002", OpenAlerts: []alerts.Alert{open("6f1c1f5e-0000-4000-8000-0000000000a2", "drn-0002", "weak_signal")}},
+	}})
+	t.Cleanup(func() { _ = shards.Close(context.Background()) })
+	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil, apiDB{}, nil, func() bool { return true })
+	do := func(method, path string, v any) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, path, nil))
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), v) != nil {
+			t.Fatalf("%s %s: %d %s", method, path, rec.Code, rec.Body)
+		}
+	}
+	var acked shard.AlertState
+	do(http.MethodPost, "/api/alerts/6f1c1f5e-0000-4000-8000-0000000000a2/ack", &acked)
+	var feed struct{ Alerts []shard.AlertState }
+	do(http.MethodGet, "/api/alerts", &feed)
+	var sum shard.FleetSummary
+	do(http.MethodGet, "/api/fleet/summary", &sum)
+	unacked := 0
+	for _, a := range feed.Alerts {
+		if a.Status == alerts.StatusActive {
+			unacked++
+		}
+	}
+	if acked.Status != alerts.StatusAcknowledged || len(feed.Alerts) != 2 || sum.OpenAlerts != 2 || sum.UnacknowledgedAlerts != 1 || unacked != 1 {
+		t.Fatalf("acked %+v, feed %+v, summary %+v", acked, feed.Alerts, sum)
 	}
 }

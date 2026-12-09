@@ -44,12 +44,28 @@ const DefaultPageSize = 100
 // DefaultDBTimeout bounds a request's database query (API_DB_TIMEOUT).
 const DefaultDBTimeout = 5 * time.Second
 
-// Fleet is what the shards know of the drones.
+// Fleet is what the shards know of the drones and their open alerts.
 type Fleet interface {
 	Summary() shard.FleetSummary
 	View(droneID string) (*fleet.DroneView, bool)
 	Views() []*fleet.DroneView // in drone ID order
+	// OpenAlerts returns every open alert, from the shards' snapshots,
+	// without waiting on a worker.
+	OpenAlerts() []alerts.Alert
+	// Acknowledge acknowledges an open alert through its drone's worker
+	// (see shard.Shards.Acknowledge).
+	Acknowledge(ctx context.Context, droneID, alertID string) (alerts.Alert, error)
+	// RecentlyResolved reports whether alertID is a drone's last resolved
+	// alert of its rule, whose row may not be written yet.
+	RecentlyResolved(alertID string) bool
 }
+
+// ResolvedAlerts returns a page of resolved alerts from the database.
+type ResolvedAlerts func(ctx context.Context, q store.AlertPage) ([]alerts.Alert, error)
+
+// AlertStatus returns an alert's stored status, and false if there is no
+// such alert.
+type AlertStatus func(ctx context.Context, id string) (alerts.Status, bool, error)
 
 // AreaSearch returns the drones whose latest position is inside a box.
 type AreaSearch func(ctx context.Context, b store.Box) ([]string, error)
@@ -69,13 +85,17 @@ type Config struct {
 	Fleet Fleet
 	Area  AreaSearch
 	Logs  LogSearch
+	// Resolved and Status ask the database about alerts no longer open.
+	Resolved ResolvedAlerts
+	Status   AlertStatus
 	// Rules are the loaded alert rules, served at /api/alert-rules.
 	Rules []alerts.Rule
 	// LogLimitMax is the largest limit GET /api/logs takes. Default 1000.
 	LogLimitMax int
 	// PageSize is how many drones a list page holds. Default 100.
 	PageSize int
-	// DBTimeout bounds a database query a request makes (API_DB_TIMEOUT):
+	// DBTimeout bounds a database query a request makes, and an
+	// acknowledgement's wait for its drone's shard worker (API_DB_TIMEOUT):
 	// past it the request gets a 503 problem. Default 5 s.
 	DBTimeout time.Duration
 	// AllowedOrigins are the browser origins (host patterns such as
@@ -111,13 +131,21 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /api/drones/{id}", a.drone)
 	mux.HandleFunc("GET /api/logs", a.logs)
 	mux.HandleFunc("GET /api/alert-rules", a.alertRules)
+	mux.HandleFunc("GET /api/alerts", a.alerts)
+	mux.HandleFunc("POST /api/alerts/{id}/ack", a.acknowledge)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		// Every route is a GET: a path one of them serves wants another method.
-		get := r.Clone(r.Context())
-		get.Method = http.MethodGet
-		if _, pattern := mux.Handler(get); pattern != "/api/" {
-			w.Header().Set("Allow", "GET")
-			problem(w, http.StatusMethodNotAllowed, "method-not-allowed", "Method not allowed", r.Method+" "+r.URL.Path+": use GET")
+		// A path a route serves with another method wants that method.
+		var allow []string
+		for _, m := range []string{http.MethodGet, http.MethodPost} {
+			other := r.Clone(r.Context())
+			other.Method = m
+			if _, pattern := mux.Handler(other); pattern != "/api/" {
+				allow = append(allow, m)
+			}
+		}
+		if len(allow) > 0 {
+			w.Header().Set("Allow", strings.Join(allow, ", "))
+			problem(w, http.StatusMethodNotAllowed, "method-not-allowed", "Method not allowed", r.Method+" "+r.URL.Path+": use "+strings.Join(allow, " or "))
 			return
 		}
 		problem(w, http.StatusNotFound, "not-found", "Not found", "no such endpoint: "+r.Method+" "+r.URL.Path)
@@ -165,6 +193,138 @@ func (a *api) alertRules(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, struct {
 		Rules []alerts.Rule `json:"rules"`
 	}{rules})
+}
+
+// alertPage is a page of the alert feed.
+type alertPage struct {
+	Alerts     []shard.AlertState `json:"alerts"`
+	NextCursor *string            `json:"next_cursor"`
+}
+
+// alerts lists alerts by status (default active and acknowledged). Open
+// alerts come from the shards' snapshots, all of them in one answer, most
+// severe then newest first, so the feed always agrees with the summary's
+// counts. Resolved alerts come from the database a page at a time, newest
+// opened first, after the open ones; a cursor continues them.
+func (a *api) alerts(w http.ResponseWriter, r *http.Request) {
+	want := map[alerts.Status]bool{alerts.StatusActive: true, alerts.StatusAcknowledged: true}
+	if raw := r.URL.Query().Get("status"); raw != "" {
+		want = map[alerts.Status]bool{}
+		for part := range strings.SplitSeq(raw, ",") {
+			st := alerts.Status(strings.ToUpper(strings.TrimSpace(part)))
+			if st != alerts.StatusActive && st != alerts.StatusAcknowledged && st != alerts.StatusResolved {
+				badParam(w, fmt.Sprintf("status %q: want active, acknowledged or resolved", part))
+				return
+			}
+			want[st] = true
+		}
+	}
+	var after *store.AlertPage
+	if raw := r.URL.Query().Get("cursor"); raw != "" {
+		c, err := parseAlertCursor(raw)
+		if err != nil || !want[alerts.StatusResolved] {
+			badParam(w, "cursor: not one this API gave out")
+			return
+		}
+		after = &c
+	}
+
+	page := alertPage{Alerts: []shard.AlertState{}}
+	if after == nil {
+		open := slices.DeleteFunc(a.cfg.Fleet.OpenAlerts(), func(x alerts.Alert) bool { return !want[x.Status] })
+		slices.SortFunc(open, func(x, y alerts.Alert) int {
+			if c := alerts.SeverityRank(y.Severity) - alerts.SeverityRank(x.Severity); c != 0 {
+				return c
+			}
+			if c := y.OpenedAt.Compare(x.OpenedAt); c != 0 {
+				return c
+			}
+			return strings.Compare(x.ID, y.ID)
+		})
+		for i := range open {
+			page.Alerts = append(page.Alerts, shard.AlertStateOf(&open[i]))
+		}
+	}
+	if want[alerts.StatusResolved] {
+		q := store.AlertPage{Limit: a.cfg.PageSize}
+		if after != nil {
+			q = *after
+			q.Limit = a.cfg.PageSize
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), a.cfg.DBTimeout)
+		defer cancel()
+		resolved, err := a.cfg.Resolved(ctx, q)
+		if err != nil {
+			a.cfg.Logger.Warn("api: resolved alerts unavailable", "err", err)
+			problem(w, http.StatusServiceUnavailable, "unavailable", "Resolved alerts unavailable", "the database did not answer; try again")
+			return
+		}
+		for i := range resolved {
+			page.Alerts = append(page.Alerts, shard.AlertStateOf(&resolved[i]))
+		}
+		if len(resolved) == a.cfg.PageSize {
+			last := resolved[len(resolved)-1]
+			next := base64.RawURLEncoding.EncodeToString([]byte(last.OpenedAt.UTC().Format(time.RFC3339Nano) + "|" + last.ID))
+			page.NextCursor = &next
+		}
+	}
+	writeJSON(w, page)
+}
+
+func parseAlertCursor(raw string) (store.AlertPage, error) {
+	b, err := base64.RawURLEncoding.DecodeString(raw)
+	if err != nil {
+		return store.AlertPage{}, err
+	}
+	at, id, ok := strings.Cut(string(b), "|")
+	t, err := time.Parse(time.RFC3339Nano, at)
+	if _, uerr := uuid.Parse(id); !ok || err != nil || uerr != nil {
+		return store.AlertPage{}, errors.New("bad cursor")
+	}
+	return store.AlertPage{After: t, AfterID: id}, nil
+}
+
+// acknowledge acknowledges an open alert through its drone's shard worker:
+// 200 with the alert, also when it was acknowledged already; 409 if it is
+// resolved; 404 if there is no such alert.
+func (a *api) acknowledge(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := uuid.Parse(id); err != nil {
+		badParam(w, fmt.Sprintf("alert ID %q: want a UUID", id))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), a.cfg.DBTimeout)
+	defer cancel()
+	open := a.cfg.Fleet.OpenAlerts()
+	if i := slices.IndexFunc(open, func(x alerts.Alert) bool { return x.ID == id }); i >= 0 {
+		acked, err := a.cfg.Fleet.Acknowledge(ctx, open[i].DroneID, id)
+		switch {
+		case err == nil:
+			writeJSON(w, shard.AlertStateOf(&acked))
+			return
+		case !errors.Is(err, alerts.ErrNotOpen):
+			a.cfg.Logger.Warn("api: acknowledge failed", "alert_id", id, "err", err)
+			problem(w, http.StatusServiceUnavailable, "unavailable", "Acknowledge unavailable", "the server is busy or stopping; try again")
+			return
+		}
+		// Resolved meanwhile: as below.
+	}
+	// Not open: the shards hold every open alert, so it resolved, or never
+	// was. One that resolved just now may not have its row yet.
+	if a.cfg.Fleet.RecentlyResolved(id) {
+		problem(w, http.StatusConflict, "alert-resolved", "Alert resolved", fmt.Sprintf("alert %s is resolved: there is nothing to acknowledge", id))
+		return
+	}
+	_, found, err := a.cfg.Status(ctx, id)
+	switch {
+	case err != nil:
+		a.cfg.Logger.Warn("api: alert status unavailable", "alert_id", id, "err", err)
+		problem(w, http.StatusServiceUnavailable, "unavailable", "Alert status unavailable", "the database did not answer; try again")
+	case !found:
+		problem(w, http.StatusNotFound, "alert-not-found", "Alert not found", fmt.Sprintf("no alert %s", id))
+	default:
+		problem(w, http.StatusConflict, "alert-resolved", "Alert resolved", fmt.Sprintf("alert %s is resolved: there is nothing to acknowledge", id))
+	}
 }
 
 // dronePage is a page of the drone list.

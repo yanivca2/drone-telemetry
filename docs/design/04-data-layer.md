@@ -180,7 +180,7 @@ The busiest reads (fleet counts, the drone list, latest values) come from server
 | Older logs for one drone | Live log view backfill | `logs (drone_id, timestamp DESC)` |
 | Older WARN+ logs across the fleet | Live log view backfill, severity Warn or Critical | Partial `logs (timestamp DESC) WHERE level >= 2` |
 | Older logs across the fleet, INFO included | Live log view backfill, severity All or Info | `logs (timestamp DESC)` |
-| Active and acknowledged alerts | Alert feed | `alerts (status, opened_at DESC)` |
+| Resolved alerts | Alert feed, `status=resolved` (Active and Acknowledged come from the shards' memory, loaded at start-up) | `alerts (status, opened_at DESC)` |
 | Open commands for a drone | Agent long-poll | Partial `commands_open` |
 | Commands past their deadline | Timeout sweeper | Partial `commands_expiry` |
 | Last state, open alerts, boots | Server restart | `drones` primary key; `alerts_one_open` |

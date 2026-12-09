@@ -2,7 +2,9 @@ package shard
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -285,5 +287,98 @@ func TestAlertEventFilterFields(t *testing.T) {
 	}
 	if got := alertKind(fleet.HistoryOnly); got != alerts.Ignored {
 		t.Fatalf("history = %v", got)
+	}
+}
+
+// openIDs returns the fleet's open alerts as sorted "id status" strings.
+func openIDs(s *Shards) []string {
+	var out []string
+	for _, a := range s.OpenAlerts() {
+		out = append(out, a.ID+" "+string(a.Status))
+	}
+	slices.Sort(out)
+	return out
+}
+
+// Open alerts are readable from the workers' snapshots, known ones from the
+// start; acknowledging goes through the drone's worker, and when it returns
+// the snapshot, the view and the summary all show it.
+func TestAcknowledgeThroughTheWorker(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{}
+	low := alerts.Alert{ID: "db1", DroneID: "drn-0002", Rule: "low_battery", Severity: alerts.SeverityWarn, Status: alerts.StatusActive,
+		OpenedAt: t0.Add(-time.Hour), FirstValue: 19, LastValue: 18, PeakValue: 17, BreachCount: 3, LastBreachAt: t0.Add(-time.Minute)}
+	s, clk := alertShards(t, rec, KnownDrone{DroneID: "drn-0002", OpenAlerts: []alerts.Alert{low}})
+	if got := openIDs(s); !slices.Equal(got, []string{"db1 ACTIVE"}) {
+		t.Fatalf("at start: %v", got)
+	}
+	route(t, s, readings("drn-0001", bootA, 0, 0, reading{at: 0, temp: 90}))
+	drain(t, s, 1)
+	testutil.Eventually(t, 5*time.Second, func() bool { return len(s.OpenAlerts()) == 2 })
+
+	clk.Advance(time.Second)
+	a, err := s.Acknowledge(t.Context(), "drn-0001", "a1")
+	if err != nil || a.Status != alerts.StatusAcknowledged || !a.AcknowledgedAt.Equal(t0.Add(time.Second)) {
+		t.Fatalf("acknowledge: %+v, %v", a, err)
+	}
+	// Already true when Acknowledge returns, no waiting.
+	if got := openIDs(s); !slices.Equal(got, []string{"a1 ACKNOWLEDGED", "db1 ACTIVE"}) || counts(s) != "2/1" {
+		t.Fatalf("after: %v, counts %s", got, counts(s))
+	}
+	if v, _ := s.View("drn-0001"); v.Alerts[0].Status != alerts.StatusAcknowledged {
+		t.Fatalf("view: %+v", v.Alerts)
+	}
+	waitFor(t, "published", func() []string { return publishedAlerts(rec) },
+		"opened a1 motor_overheat 90/90/1", "acknowledged a1 motor_overheat 90/90/1")
+	if got := alertLog(rec.alertChanges()); !slices.Equal(got, []string{"opened a1 motor_overheat 90/90/1", "acknowledged a1 motor_overheat 90/90/1"}) {
+		t.Fatalf("written: %v", got)
+	}
+	// Again: the same alert, unchanged, nothing written or published.
+	again, err := s.Acknowledge(t.Context(), "drn-0001", "a1")
+	if err != nil || again.AcknowledgedAt != a.AcknowledgedAt || len(rec.alertChanges()) != 2 {
+		t.Fatalf("again: %+v, %v", again, err)
+	}
+	// Not open: resolved, never opened, or a drone the shards do not know.
+	route(t, s, readings("drn-0001", bootA, 1, 1, reading{at: time.Second, temp: 70}))
+	drain(t, s, 2)
+	if !s.RecentlyResolved("a1") || s.RecentlyResolved("db1") || s.RecentlyResolved("nope") {
+		t.Fatal("recently resolved")
+	}
+	for _, c := range [][2]string{{"drn-0001", "a1"}, {"drn-0002", "nope"}, {"drn-0404", "a1"}} {
+		if _, err := s.Acknowledge(t.Context(), c[0], c[1]); !errors.Is(err, alerts.ErrNotOpen) {
+			t.Errorf("%v: %v, want ErrNotOpen", c, err)
+		}
+	}
+}
+
+// Acknowledge gives up when its context ends, waiting for room in a full
+// inbox or for the worker's answer, and once the shards are closing.
+func TestAcknowledgeGivesUp(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{gate: make(chan struct{})}
+	s := newShards(t, rec, testutil.NewFakeClock(t0), 1, 1)
+	// The worker is stuck storing a frame; the next batch fills the inbox.
+	route(t, s, readings("drn-0001", bootA, 0, 0, reading{}))
+	testutil.Eventually(t, 5*time.Second, func() bool { return len(s.workers[0].inbox) == 0 })
+	route(t, s, readings("drn-0001", bootA, 1, 1, reading{}))
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := s.Acknowledge(ctx, "drn-0001", "a1"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("full inbox: %v", err)
+	}
+	// Room in the inbox, but the worker never gets to it.
+	s2 := newShards(t, &recorder{gate: make(chan struct{})}, testutil.NewFakeClock(t0), 1, 4)
+	route(t, s2, readings("drn-0001", bootA, 0, 0, reading{}))
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel2()
+	if _, err := s2.Acknowledge(ctx2, "drn-0001", "a1"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("busy worker: %v", err)
+	}
+	s3 := New(Config{Count: 1, Inbox: 1, Sink: &recorder{}, Publisher: &recorder{}})
+	if err := s3.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s3.Acknowledge(t.Context(), "drn-0001", "a1"); !errors.Is(err, ErrClosed) {
+		t.Fatalf("closed: %v", err)
 	}
 }

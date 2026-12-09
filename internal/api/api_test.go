@@ -30,8 +30,22 @@ import (
 
 var t0 = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 
-// fakeFleet is the shards' views, in drone ID order.
-type fakeFleet struct{ views []*fleet.DroneView }
+// fakeFleet is the shards' views, in drone ID order, and open alerts;
+// ack answers Acknowledge.
+type fakeFleet struct {
+	views    []*fleet.DroneView
+	open     []alerts.Alert
+	resolved []string
+	ack      func(droneID, alertID string) (alerts.Alert, error)
+}
+
+func (f *fakeFleet) RecentlyResolved(id string) bool { return slices.Contains(f.resolved, id) }
+
+func (f *fakeFleet) OpenAlerts() []alerts.Alert { return slices.Clone(f.open) }
+
+func (f *fakeFleet) Acknowledge(_ context.Context, droneID, alertID string) (alerts.Alert, error) {
+	return f.ack(droneID, alertID)
+}
 
 func (f *fakeFleet) Summary() shard.FleetSummary {
 	return shard.FleetSummary{Kind: shard.KindSummary, Total: len(f.views), Online: 1, At: t0}
@@ -96,7 +110,13 @@ func TestTheSpecIsValid(t *testing.T) {
 // call serves a GET of target and checks the response against the spec.
 func call(t *testing.T, h http.Handler, target string) (int, []byte) {
 	t.Helper()
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+	return callMethod(t, h, http.MethodGet, target)
+}
+
+// callMethod serves a request and checks the response against the spec.
+func callMethod(t *testing.T, h http.Handler, method, target string) (int, []byte) {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), method, target, nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	body := rec.Body.Bytes()
@@ -460,6 +480,8 @@ func TestUnknownEndpointsAndMethodsAreProblems(t *testing.T) {
 		{http.MethodPost, "/api/nothing", http.StatusNotFound, "not-found", ""},
 		{http.MethodPost, "/api/drones", http.StatusMethodNotAllowed, "method-not-allowed", "GET"},
 		{http.MethodDelete, "/api/drones/drn-0001", http.StatusMethodNotAllowed, "method-not-allowed", "GET"},
+		{http.MethodGet, "/api/alerts/6f1c1f5e-0000-4000-8000-0000000000aa/ack", http.StatusMethodNotAllowed, "method-not-allowed", "POST"},
+		{http.MethodPost, "/api/alerts", http.StatusMethodNotAllowed, "method-not-allowed", "GET"},
 	} {
 		rec := httptest.NewRecorder()
 		newAPI(testFleet(), nil).ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, nil))
@@ -631,5 +653,169 @@ func TestLogBackfillWithoutTheDatabase(t *testing.T) {
 	h := New(Config{Fleet: testFleet(), Logs: (&fakeLogs{err: errors.New("connection refused")}).search})
 	if status, body := call(t, h, "/api/logs"); status != http.StatusServiceUnavailable || !strings.Contains(string(body), "problem:unavailable") {
 		t.Fatalf("%d %s", status, body)
+	}
+}
+
+// feedAlert is an alert for the feed tests: id's last two characters name it.
+func feedAlert(id, drone, sev string, status alerts.Status, opened time.Duration) alerts.Alert {
+	a := openAlert(drone, "motor_overheat", sev, status)
+	a.ID, a.OpenedAt = "6f1c1f5e-0000-4000-8000-0000000000"+id, t0.Add(opened)
+	if status == alerts.StatusAcknowledged {
+		a.AcknowledgedAt = t0.Add(opened + time.Minute)
+	}
+	if status == alerts.StatusResolved {
+		a.ResolvedAt = t0.Add(opened + 2*time.Minute)
+	}
+	return a
+}
+
+// feedIDs returns an alert page's alerts by their short names, and its cursor.
+func feedIDs(t *testing.T, h http.Handler, query string) ([]string, *string) {
+	t.Helper()
+	status, body := call(t, h, "/api/alerts"+query)
+	var p struct {
+		Alerts     []shard.AlertState `json:"alerts"`
+		NextCursor *string            `json:"next_cursor"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &p) != nil {
+		t.Fatalf("%s: %d %s", query, status, body)
+	}
+	var out []string
+	for _, a := range p.Alerts {
+		out = append(out, a.AlertID[len(a.AlertID)-2:])
+	}
+	return out, p.NextCursor
+}
+
+// The feed: open alerts from the shards, most severe then newest first;
+// resolved ones from the database after them, a page at a time.
+func TestAlertFeed(t *testing.T) {
+	f := testFleet()
+	f.open = []alerts.Alert{
+		feedAlert("a1", "drn-0001", alerts.SeverityWarn, alerts.StatusActive, time.Minute),
+		feedAlert("c1", "drn-0002", alerts.SeverityCritical, alerts.StatusAcknowledged, time.Minute),
+		feedAlert("c2", "drn-0003", alerts.SeverityCritical, alerts.StatusActive, 2*time.Minute),
+		feedAlert("a2", "drn-0004", alerts.SeverityWarn, alerts.StatusAcknowledged, 3*time.Minute),
+		feedAlert("a3", "drn-0005", alerts.SeverityWarn, alerts.StatusActive, 3*time.Minute),
+	}
+	resolved := []alerts.Alert{
+		feedAlert("e3", "drn-0001", alerts.SeverityWarn, alerts.StatusResolved, -time.Hour),
+		feedAlert("e2", "drn-0001", alerts.SeverityWarn, alerts.StatusResolved, -2*time.Hour),
+		feedAlert("e1", "drn-0001", alerts.SeverityWarn, alerts.StatusResolved, -3*time.Hour),
+	}
+	var asked []store.AlertPage
+	h := New(Config{Fleet: f, PageSize: 2, Resolved: func(_ context.Context, q store.AlertPage) ([]alerts.Alert, error) {
+		asked = append(asked, q)
+		i := 0
+		if !q.After.IsZero() {
+			i = slices.IndexFunc(resolved, func(a alerts.Alert) bool { return a.ID == q.AfterID }) + 1
+		}
+		return resolved[i:min(i+q.Limit, len(resolved))], nil
+	}})
+	check := func(query string, want []string, more bool) *string {
+		t.Helper()
+		got, next := feedIDs(t, h, query)
+		if !slices.Equal(got, want) || (next != nil) != more {
+			t.Fatalf("%s: %v (cursor %v), want %v", query, got, next != nil, want)
+		}
+		return next
+	}
+	check("", []string{"c2", "c1", "a2", "a3", "a1"}, false)
+	check("?status=ACTIVE", []string{"c2", "a3", "a1"}, false)
+	check("?status=acknowledged", []string{"c1", "a2"}, false)
+	if len(asked) != 0 {
+		t.Fatal("asked the database for open alerts")
+	}
+	next := check("?status=active,resolved", []string{"c2", "a3", "a1", "e3", "e2"}, true)
+	next = check("?status=active,resolved&cursor="+*next, []string{"e1"}, false)
+	if next != nil || len(asked) != 2 || asked[1].AfterID != resolved[1].ID || !asked[1].After.Equal(resolved[1].OpenedAt) || asked[1].Limit != 2 {
+		t.Fatalf("asked %+v", asked)
+	}
+
+	// Bad parameters, and the database down.
+	for query, detail := range map[string]string{
+		"?status=open":                                                "want active, acknowledged or resolved",
+		"?status=resolved&cursor=!!":                                  "cursor",
+		"?status=resolved&cursor=" + b64("x"):                         "cursor",
+		"?status=resolved&cursor=" + b64("2026-12-09T10:00:00Z|nope"): "cursor",
+		"?status=resolved&cursor=" + b64("soon|6f1c1f5e-0000-4000-8000-0000000000aa"): "cursor",
+		"?cursor=" + b64("2026-12-09T10:00:00Z|6f1c1f5e-0000-4000-8000-0000000000aa"): "cursor", // no resolved asked for
+	} {
+		status, body := call(t, h, "/api/alerts"+query)
+		if status != http.StatusBadRequest || !strings.Contains(string(body), detail) {
+			t.Errorf("%s: %d %s", query, status, body)
+		}
+	}
+	down := New(Config{Fleet: f, Resolved: func(context.Context, store.AlertPage) ([]alerts.Alert, error) { return nil, errors.New("down") }})
+	if status, _ := call(t, down, "/api/alerts?status=resolved"); status != http.StatusServiceUnavailable {
+		t.Fatalf("database down: %d", status)
+	}
+}
+
+func b64(s string) string { return base64.RawURLEncoding.EncodeToString([]byte(s)) }
+
+// Acknowledge: 200 with the alert, also when it was acknowledged already;
+// 409 once resolved (also when it resolves on its way); 404 if no such
+// alert; 503 if the shard or the database does not answer.
+func TestAcknowledge(t *testing.T) {
+	open := feedAlert("c1", "drn-0002", alerts.SeverityCritical, alerts.StatusActive, time.Minute)
+	f := testFleet()
+	f.open = []alerts.Alert{open}
+	var ackErr error
+	f.ack = func(droneID, alertID string) (alerts.Alert, error) {
+		if droneID != "drn-0002" || alertID != open.ID {
+			t.Fatalf("acknowledge %s %s", droneID, alertID)
+		}
+		a := open
+		a.Status, a.AcknowledgedAt, a.Version = alerts.StatusAcknowledged, t0.Add(time.Hour), t0.Add(time.Hour)
+		return a, ackErr
+	}
+	stored := map[string]alerts.Status{"6f1c1f5e-0000-4000-8000-0000000000e1": alerts.StatusResolved}
+	var statusErr error
+	h := New(Config{Fleet: f, Status: func(_ context.Context, id string) (alerts.Status, bool, error) {
+		st, ok := stored[id]
+		return st, ok, statusErr
+	}})
+	ack := func(id string) (int, string) {
+		t.Helper()
+		status, body := callMethod(t, h, http.MethodPost, "/api/alerts/"+id+"/ack")
+		return status, string(body)
+	}
+
+	status, body := ack(open.ID)
+	var got shard.AlertState
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &got) != nil || got.Status != alerts.StatusAcknowledged || got.AcknowledgedAt == nil {
+		t.Fatalf("acknowledge: %d %s", status, body)
+	}
+	for _, c := range []struct {
+		name   string
+		id     string
+		ackErr error
+		stErr  error
+		status int
+		kind   string
+	}{
+		{"resolved on its way", open.ID, alerts.ErrNotOpen, nil, http.StatusNotFound, "alert-not-found"},
+		{"the shard does not answer", open.ID, context.DeadlineExceeded, nil, http.StatusServiceUnavailable, "unavailable"},
+		{"resolved", "6f1c1f5e-0000-4000-8000-0000000000e1", nil, nil, http.StatusConflict, "alert-resolved"},
+		{"no such alert", "6f1c1f5e-0000-4000-8000-0000000000ff", nil, nil, http.StatusNotFound, "alert-not-found"},
+		{"the database does not answer", "6f1c1f5e-0000-4000-8000-0000000000ff", nil, errors.New("down"), http.StatusServiceUnavailable, "unavailable"},
+		{"not a UUID", "drn-0001", nil, nil, http.StatusBadRequest, "invalid-parameter"},
+	} {
+		ackErr, statusErr = c.ackErr, c.stErr
+		if status, body := ack(c.id); status != c.status || !strings.Contains(body, "urn:drone-telemetry:problem:"+c.kind) {
+			t.Errorf("%s: %d %s", c.name, status, body)
+		}
+	}
+	// Resolved just now, its row not written yet: the shards know.
+	f.resolved = []string{"6f1c1f5e-0000-4000-8000-0000000000ee"}
+	if status, body := ack("6f1c1f5e-0000-4000-8000-0000000000ee"); status != http.StatusConflict {
+		t.Errorf("resolved, row not written: %d %s", status, body)
+	}
+	// Resolved on its way, as the database tells.
+	ackErr, statusErr = alerts.ErrNotOpen, nil
+	stored[open.ID] = alerts.StatusResolved
+	if status, body := ack(open.ID); status != http.StatusConflict {
+		t.Errorf("resolved on its way: %d %s", status, body)
 	}
 }

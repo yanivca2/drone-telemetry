@@ -382,3 +382,62 @@ func LoadOpenAlerts(ctx context.Context, pool *pgxpool.Pool) (map[string][]alert
 	}
 	return out, nil
 }
+
+// AlertPage asks for resolved alerts: those opened before After (with
+// AfterID breaking a tie), newest first, at most Limit.
+type AlertPage struct {
+	After   time.Time // zero: from the newest
+	AfterID string
+	Limit   int
+}
+
+// ReadResolvedAlerts returns a page of resolved alerts, newest opened first,
+// through alerts (status, opened_at DESC).
+func ReadResolvedAlerts(ctx context.Context, pool *pgxpool.Pool, q AlertPage) ([]alerts.Alert, error) {
+	var after *time.Time
+	if !q.After.IsZero() {
+		after = &q.After
+	}
+	// A failed query reports its error through the rows.
+	rows, _ := pool.Query(ctx, `SELECT `+openAlertColumns+`, resolved_at FROM alerts
+		WHERE status = 'RESOLVED' AND ($1::timestamptz IS NULL OR (opened_at, alert_id) < ($1, $2::uuid))
+		ORDER BY opened_at DESC, alert_id DESC LIMIT $3`, after, orZeroUUID(q.AfterID), q.Limit)
+	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (alerts.Alert, error) {
+		var a alerts.Alert
+		var acked *time.Time
+		var first, last, peak float32
+		err := row.Scan(&a.ID, &a.DroneID, &a.Rule, &a.Severity, &a.Status, &a.OpenedAt, &acked,
+			&first, &last, &peak, &a.BreachCount, &a.LastBreachAt, &a.ResolvedAt)
+		a.OpenedAt, a.LastBreachAt, a.ResolvedAt = a.OpenedAt.UTC(), a.LastBreachAt.UTC(), a.ResolvedAt.UTC()
+		if acked != nil {
+			a.AcknowledgedAt = acked.UTC()
+		}
+		a.FirstValue, a.LastValue, a.PeakValue = float64(first), float64(last), float64(peak)
+		return a, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("store: read resolved alerts: %w", err)
+	}
+	return found, nil
+}
+
+func orZeroUUID(id string) string {
+	if id == "" {
+		return "00000000-0000-0000-0000-000000000000"
+	}
+	return id
+}
+
+// AlertStatus returns the stored status of alert id, and false if the
+// database has no such alert.
+func AlertStatus(ctx context.Context, pool *pgxpool.Pool, id string) (alerts.Status, bool, error) {
+	var status alerts.Status
+	err := pool.QueryRow(ctx, `SELECT status FROM alerts WHERE alert_id = $1::uuid`, id).Scan(&status)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", false, nil
+	case err != nil:
+		return "", false, fmt.Errorf("store: alert status: %w", err)
+	}
+	return status, true, nil
+}

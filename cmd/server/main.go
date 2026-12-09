@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -29,8 +30,10 @@ import (
 
 // apiDB is what the dashboard API asks the database.
 type apiDB struct {
-	area api.AreaSearch
-	logs api.LogSearch
+	area     api.AreaSearch
+	logs     api.LogSearch
+	resolved api.ResolvedAlerts
+	status   api.AlertStatus
 }
 
 // Config holds the server's settings (central server design, "Configuration").
@@ -168,8 +171,12 @@ func runUntilSignal(logger *slog.Logger, cfg Config) error {
 // newHandler wires the server's routes: ingest hands batches to shards,
 // and writesBackedUp tells it when the database writer is full; the
 // dashboard API reads the shards' views and the alert rules, and asks the
-// database (db) for area searches and log backfill.
-func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *shard.Shards, rules []alerts.Rule, db apiDB, writesBackedUp func() bool) (http.Handler, *ingest.Handler) {
+// database (db) for area searches, log backfill and alerts no longer open.
+// /readyz answers 200 while ready reports true: once the shards hold every
+// drone and open alert the database had, until shutdown begins.
+func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *shard.Shards, rules []alerts.Rule, db apiDB,
+	writesBackedUp func() bool, ready func() bool,
+) (http.Handler, *ingest.Handler) {
 	ingester := &ingest.Handler{
 		MaxBody: cfg.IngestMaxBody, MaxDecompressed: cfg.IngestMaxInflated, ReadTimeout: cfg.IngestReadTimeout,
 		Router: shards, WritesBackedUp: writesBackedUp, Logger: logger,
@@ -179,12 +186,21 @@ func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *
 	mux.Handle("POST /v1/ingest", ingester)
 	mux.Handle("GET /ws", broker)
 	mux.Handle("/api/", api.New(api.Config{
-		Fleet: shards, Rules: rules, Area: db.area, Logs: db.logs, PageSize: cfg.APIPageSize, DBTimeout: cfg.APIDBTimeout, LogLimitMax: cfg.APILogLimitMax,
+		Fleet: shards, Rules: rules, Area: db.area, Resolved: db.resolved, Status: db.status, Logs: db.logs, PageSize: cfg.APIPageSize, DBTimeout: cfg.APIDBTimeout, LogLimitMax: cfg.APILogLimitMax,
 		AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger,
 	}))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if !ready() {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"not ready"}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"ready"}`))
 	})
 	return mux, ingester
 }
@@ -316,8 +332,18 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		logs: func(ctx context.Context, q store.LogQuery) ([]store.StoredLog, error) {
 			return store.ReadLogs(ctx, pool, q)
 		},
+		resolved: func(ctx context.Context, q store.AlertPage) ([]alerts.Alert, error) {
+			return store.ReadResolvedAlerts(ctx, pool, q)
+		},
+		status: func(ctx context.Context, id string) (alerts.Status, bool, error) {
+			return store.AlertStatus(ctx, pool, id)
+		},
 	}
-	handler, ingester := newHandler(cfg, logger, broker, shards, rules, db, writer.Full)
+	// The shards loaded every drone and open alert before they were made:
+	// ready from the start of serving until shutdown begins.
+	var ready atomic.Bool
+	ready.Store(true)
+	handler, ingester := newHandler(cfg, logger, broker, shards, rules, db, writer.Full, ready.Load)
 	// No ReadTimeout or WriteTimeout: they would cut off WebSockets. The ingest
 	// handler bounds its own body read instead.
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: cfg.IdleTimeout}
@@ -332,6 +358,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	case <-ctx.Done():
 	}
 	logger.Info("shutting down", "reason", context.Cause(ctx).Error())
+	ready.Store(false)
 	// Agents keep what they have not had accepted and resend it later.
 	ingester.Drain()
 

@@ -260,8 +260,8 @@ REST serves snapshots, history and operator actions; WebSocket only carries what
 | `GET /api/drones/{id}` | One drone's latest state and open alerts |  |
 | `GET /api/drones/{id}/telemetry?metric=&from=&to=&bucket=` | History for charts | Averaged into time buckets server-side; at most 500 points |
 | `GET /api/logs?drone_id=&severity=&source=&before=&limit=` | Older log lines (INFO and up; DEBUG is never stored), to backfill the live view | Newest first; `severity` is a list of levels; `limit` 200 by default, at most `API_LOG_LIMIT_MAX` (1000); a full page carries `next_before`, which continues after its last line without skipping or repeating lines that share a timestamp; a plain RFC 3339 time also works as `before` |
-| `GET /api/alerts?status=active,acknowledged` | The alert feed |  |
-| `POST /api/alerts/{id}/ack` | Acknowledge an alert | `200` with the alert, including when already acknowledged; `409` if already resolved |
+| `GET /api/alerts?status=active,acknowledged&cursor=` | The alert feed; `status` takes `active`, `acknowledged` and `resolved` (default the first two) | Open alerts come from snapshots each shard publishes of its drones' open alerts (an immutable copy swapped atomically, like a drone's view): no SQL, no message to a worker, with versions, and always in agreement with the summary's counts. All of them come in one answer, most severe then newest first, with no cursor (at most a few hundred). Resolved alerts come from the database through `alerts (status, opened_at DESC)` after them, newest opened first, `API_PAGE_SIZE` at a time; `next_cursor` continues them |
+| `POST /api/alerts/{id}/ack` | Acknowledge an alert | `200` with the alert, including when already acknowledged; `409` if already resolved; `404` if there is no such alert. It goes through the drone's shard worker as a message, waiting at most `API_DB_TIMEOUT` (else `503`); when it answers, the feed and the summary already show it |
 | `POST /api/drones/{id}/commands` | Send a command: `{"type": "RETURN_TO_BASE"}` or `{"type": "SET_REPORTING_INTERVAL", "params": {"interval_ms": 5000}}` | `202` with the Pending command; `Idempotency-Key` header respected |
 | `GET /api/drones/{id}/commands?limit=20` | Recent commands for the Inspector |  |
 
@@ -317,7 +317,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 - WebSocket: `ws_clients`, `ws_skipped_total{stream}`, `ws_resyncs_total`
 - Edge (reported in batches): `agent_logs_dropped_total{level}`
 
-**Health.** `/healthz` reports that the process is alive. `/readyz` checks the database, shard workers and writer lag, and drives the Compose health check. Logs are structured JSON (`log/slog`). `pprof` runs on a separate debug port, `:6060`.
+**Health.** `/healthz` reports that the process is alive. `/readyz` checks the database, shard workers and writer lag, and drives the Compose health check. It is never ready before the shards hold every drone and open alert the database had at start-up, so the alert feed is never served empty after a restart, and it turns not ready when shutdown begins. Logs are structured JSON (`log/slog`). `pprof` runs on a separate debug port, `:6060`.
 
 ## Testing
 

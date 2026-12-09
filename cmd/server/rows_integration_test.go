@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -710,4 +711,74 @@ func TestABreachAcrossARestartIsOneAlert(t *testing.T) {
 	hot(addr, 3, 3, 70)
 	stored(fmt.Sprintf("[{%s RESOLVED 95 3}]", id))
 	testutil.Eventually(t, 10*time.Second, func() bool { return apiAlerts(addr) == "0 " })
+}
+
+// After a restart, the open alerts the database holds are in the feed on the
+// first request /readyz calls ready. Acknowledging one goes to the database;
+// a resolved alert answers 409, an unknown one 404.
+func TestOpenAlertsAreServedOnceReady(t *testing.T) {
+	cfg := dbConfig(t)
+	if err := store.MigrateUp(t.Context(), cfg.DatabaseURL); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(t.Context(), cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	const (
+		open     = "6f1c1f5e-0000-4000-8000-0000000000a1"
+		resolved = "6f1c1f5e-0000-4000-8000-0000000000a2"
+	)
+	if _, err = conn.Exec(t.Context(), `INSERT INTO drones (drone_id, firmware_ver, home_location) VALUES ('drn-0007', '0.9', point(5.1, 52.1));
+		INSERT INTO alerts (alert_id, drone_id, rule, severity, status, opened_at, first_value, last_value, peak_value, breach_count, last_breach_at)
+		VALUES ('`+open+`', 'drn-0007', 'motor_overheat', 'CRITICAL', 'ACTIVE', now() - interval '5 minutes', 86, 88, 91, 4, now() - interval '1 minute');
+		INSERT INTO alerts (alert_id, drone_id, rule, severity, status, opened_at, resolved_at, first_value, last_value, peak_value, breach_count, last_breach_at)
+		VALUES ('`+resolved+`', 'drn-0007', 'low_battery', 'WARN', 'RESOLVED', now() - interval '1 hour', now() - interval '50 minutes', 19, 18, 17, 3, now() - interval '55 minutes')`); err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: 5 * time.Second}
+	request := func(method, url string) (int, []byte) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), method, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, body
+	}
+
+	addr := startRun(t, cfg)
+	testutil.Eventually(t, 10*time.Second, func() bool {
+		code, _ := request(http.MethodGet, "http://"+addr+"/readyz")
+		return code == http.StatusOK
+	})
+	_, body := request(http.MethodGet, "http://"+addr+"/api/alerts")
+	var feed struct{ Alerts []shard.AlertState }
+	if err := json.Unmarshal(body, &feed); err != nil || len(feed.Alerts) != 1 || feed.Alerts[0].AlertID != open || feed.Alerts[0].PeakValue != 91 {
+		t.Fatalf("feed on the first ready request: %s", body)
+	}
+
+	if code, ackBody := request(http.MethodPost, "http://"+addr+"/api/alerts/"+open+"/ack"); code != http.StatusOK {
+		t.Fatalf("acknowledge: %d %s", code, ackBody)
+	}
+	testutil.Eventually(t, 10*time.Second, func() bool {
+		var status string
+		return conn.QueryRow(t.Context(), `SELECT status FROM alerts WHERE alert_id = $1`, open).Scan(&status) == nil && status == "ACKNOWLEDGED"
+	})
+	if code, _ := request(http.MethodPost, "http://"+addr+"/api/alerts/"+resolved+"/ack"); code != http.StatusConflict {
+		t.Fatalf("acknowledge a resolved alert: %d", code)
+	}
+	if code, _ := request(http.MethodPost, "http://"+addr+"/api/alerts/6f1c1f5e-0000-4000-8000-0000000000ff/ack"); code != http.StatusNotFound {
+		t.Fatalf("acknowledge an unknown alert: %d", code)
+	}
+	_, body = request(http.MethodGet, "http://"+addr+"/api/alerts?status=resolved")
+	if err := json.Unmarshal(body, &feed); err != nil || len(feed.Alerts) != 1 || feed.Alerts[0].AlertID != resolved {
+		t.Fatalf("resolved: %s", body)
+	}
 }

@@ -3,6 +3,7 @@ package alerts
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -435,5 +436,31 @@ func TestVersion(t *testing.T) {
 	c, _ = d.Adopt(alert("db1", "motor_overheat", StatusActive, 0, 0, 86, 86, 86, 1), now)
 	if c.Event != Resolved || c.Alert.Version != now {
 		t.Fatalf("resolved on adopt: %+v", c)
+	}
+}
+
+// A drone remembers the last alert each rule resolved, adopted ones too.
+func TestResolvedRemembersTheLastPerRule(t *testing.T) {
+	d := NewDrone("drn-0001", testRules, ids())
+	d.Observe(Fresh, frame(0, reading{temp: 90}), at(0))
+	d.Observe(Fresh, frame(1, reading{temp: 70}), at(1)) // a1 resolves
+	d.Observe(Fresh, frame(2, reading{temp: 90}), at(2))
+	d.Observe(Fresh, frame(3, reading{temp: 70}), at(3))                           // a2 resolves: a1 is forgotten
+	d.Adopt(alert("db1", "low_battery", StatusActive, 0, 0, 10, 10, 10, 1), at(4)) // nothing open: resolves
+	if got := d.Resolved(); !slices.Equal(got, []string{"a2", "db1"}) {
+		t.Fatalf("resolved = %v", got)
+	}
+}
+
+// Adopting keeps an operator's acknowledgement of the memory alert.
+func TestAdoptKeepsTheAcknowledgement(t *testing.T) {
+	d := NewDrone("drn-0001", testRules, ids())
+	d.Observe(Fresh, frame(0, reading{temp: 90}), at(0))
+	if _, _, err := d.Acknowledge("a1", at(1)); err != nil {
+		t.Fatal(err)
+	}
+	c, ok := d.Adopt(alert("db1", "motor_overheat", StatusActive, 0, 0, 86, 86, 86, 1), at(2))
+	if !ok || c.Alert.Status != StatusAcknowledged || !c.Alert.AcknowledgedAt.Equal(at(1)) || c.Alert.ID != "db1" {
+		t.Fatalf("adopted: %+v", c.Alert)
 	}
 }

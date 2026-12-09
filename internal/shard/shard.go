@@ -330,6 +330,32 @@ type worker struct {
 	s      *Shards
 	inbox  chan message
 	drones map[string]*drone
+	// open is an immutable snapshot of the worker's drones' open alerts,
+	// for readers outside it; rebuilt when alertsChanged is set.
+	open          atomic.Pointer[[]alerts.Alert]
+	alertsChanged bool
+	// resolved holds the IDs of each drone's last resolved alert per rule,
+	// published with open, so an acknowledgement that comes just after an
+	// alert resolved is answered as such even before its row is written.
+	resolved atomic.Pointer[map[string]bool]
+}
+
+// refreshOpen rebuilds the worker's snapshot of open alerts if they changed.
+func (w *worker) refreshOpen() {
+	if !w.alertsChanged {
+		return
+	}
+	w.alertsChanged = false
+	var open []alerts.Alert
+	resolved := map[string]bool{}
+	for _, d := range w.drones {
+		open = append(open, d.alerts.Open()...)
+		for _, id := range d.alerts.Resolved() {
+			resolved[id] = true
+		}
+	}
+	w.resolved.Store(&resolved)
+	w.open.Store(&open)
 }
 
 // drone is a worker's record of one drone: its state, and what its row in
@@ -407,13 +433,19 @@ func New(cfg Config) *Shards {
 		for _, a := range k.OpenAlerts {
 			d.alerts.Restore(a)
 		}
-		s.workers[shardOf(k.DroneID, cfg.Count)].drones[k.DroneID] = d
+		w := s.workers[shardOf(k.DroneID, cfg.Count)]
+		w.drones[k.DroneID] = d
+		w.alertsChanged = w.alertsChanged || len(k.OpenAlerts) > 0
 		v := state.View()
 		v.UpdatedAt, v.FirmwareVer, v.Alerts = started, k.FirmwareVer, d.alerts.Open()
 		s.storeView(v)
 	}
 	s.cfg.Known = nil // loaded; let the rows go
 	for _, w := range s.workers {
+		// Every worker's open alerts are in place before New returns.
+		w.open.Store(&[]alerts.Alert{})
+		w.resolved.Store(&map[string]bool{})
+		w.refreshOpen()
 		s.wg.Go(w.run)
 	}
 	return s
@@ -479,12 +511,86 @@ func (s *Shards) Adopt(existing alerts.Alert) {
 // send queues an operation for droneID's worker, waiting for room; after
 // Close it does nothing.
 func (s *Shards) send(droneID string, do func(w *worker)) {
+	_ = s.sendCtx(context.Background(), droneID, do)
+}
+
+// sendCtx queues an operation for droneID's worker, waiting for room until
+// ctx ends: ErrClosed once Close has begun.
+func (s *Shards) sendCtx(ctx context.Context, droneID string, do func(w *worker)) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed {
-		return
+		return ErrClosed
 	}
-	s.workers[shardOf(droneID, len(s.workers))].inbox <- message{do: do}
+	select {
+	case s.workers[shardOf(droneID, len(s.workers))].inbox <- message{do: do}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// OpenAlerts returns every open alert (Active or Acknowledged) of the fleet,
+// merged from the workers' snapshots, in no particular order. It never waits
+// on a worker.
+func (s *Shards) OpenAlerts() []alerts.Alert {
+	var open []alerts.Alert
+	for _, w := range s.workers {
+		open = append(open, *w.open.Load()...)
+	}
+	return open
+}
+
+// RecentlyResolved reports whether alertID is a drone's last resolved alert
+// of its rule, without waiting on a worker.
+func (s *Shards) RecentlyResolved(alertID string) bool {
+	for _, w := range s.workers {
+		if (*w.resolved.Load())[alertID] {
+			return true
+		}
+	}
+	return false
+}
+
+// Acknowledge acknowledges droneID's open alert alertID through the drone's
+// worker, so it never races with the drone's telemetry, and returns the
+// alert. Acknowledging it again returns it unchanged. alerts.ErrNotOpen
+// means the drone has no such open alert; ErrClosed that the shards are
+// stopping; ctx's error that it ended first. When it returns, the drone's
+// view, the summary and OpenAlerts all show the acknowledgement.
+func (s *Shards) Acknowledge(ctx context.Context, droneID, alertID string) (alerts.Alert, error) {
+	type result struct {
+		a   alerts.Alert
+		err error
+	}
+	reply := make(chan result, 1)
+	err := s.sendCtx(ctx, droneID, func(w *worker) {
+		if ctx.Err() != nil {
+			return // the caller gave up: answered unavailable, so never applied
+		}
+		d := w.drones[droneID]
+		if d == nil {
+			reply <- result{err: alerts.ErrNotOpen}
+			return
+		}
+		now := w.s.cfg.Clock.Now()
+		a, changed, err := d.alerts.Acknowledge(alertID, wallUTC(now))
+		if changed {
+			w.alertChanged(d, alerts.Change{Event: alerts.Acknowledged, Alert: a}, now)
+			w.s.cfg.Publisher.Publish(StreamFleet, DeltaOf(w.publishView(d, now)))
+			w.refreshOpen()
+		}
+		reply <- result{a, err}
+	})
+	if err != nil {
+		return alerts.Alert{}, err
+	}
+	select {
+	case r := <-reply:
+		return r.a, r.err
+	case <-ctx.Done():
+		return alerts.Alert{}, ctx.Err()
+	}
 }
 
 // View returns the newest view of a drone, or false if it has not been seen.
@@ -578,9 +684,10 @@ func (w *worker) run() {
 			}
 			if m.do != nil {
 				m.do(w)
-				continue
+			} else {
+				w.process(m)
 			}
-			w.process(m)
+			w.refreshOpen()
 		case <-ticker.C():
 			now := w.s.cfg.Clock.Now()
 			w.writeLatest(now)
@@ -720,6 +827,7 @@ func alertKind(c fleet.Class) alerts.Kind {
 // AlertPublishInterval per alert (the newest held back is published by the
 // worker's ticker once due).
 func (w *worker) alertChanged(d *drone, c alerts.Change, now time.Time) {
+	w.alertsChanged = true
 	w.s.cfg.Sink.Alert(c)
 	h := d.held[c.Alert.ID]
 	if c.Event == alerts.Updated && h != nil && now.Sub(h.publishedAt) < w.s.cfg.AlertPublishInterval {

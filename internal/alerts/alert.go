@@ -138,13 +138,16 @@ type Drone struct {
 	rules   []Rule
 	open    map[string]*Alert     // by rule ID
 	pending map[string]*breachRun // by rule ID: breaches waiting out `for`
-	newID   func() string
+	// resolved is the last alert resolved per rule, so an acknowledgement
+	// that comes just after can be told apart from one of an unknown alert.
+	resolved map[string]string
+	newID    func() string
 }
 
 // NewDrone returns the alert state of a drone with no open alert. newID
 // names each alert it opens (a UUID in production).
 func NewDrone(droneID string, rules []Rule, newID func() string) *Drone {
-	return &Drone{id: droneID, rules: rules, open: map[string]*Alert{}, pending: map[string]*breachRun{}, newID: newID}
+	return &Drone{id: droneID, rules: rules, open: map[string]*Alert{}, pending: map[string]*breachRun{}, resolved: map[string]string{}, newID: newID}
 }
 
 // Restore adds an open alert loaded from the database at start-up; later
@@ -182,6 +185,7 @@ func (d *Drone) Adopt(existing Alert, now time.Time) (Change, bool) {
 	case !ok:
 		existing.Status, existing.ResolvedAt = StatusResolved, now
 		existing.stamp(now)
+		d.resolved[existing.Rule] = existing.ID
 		return Change{Resolved, existing}, true
 	case mine.ID == existing.ID:
 		return Change{}, false
@@ -189,6 +193,10 @@ func (d *Drone) Adopt(existing Alert, now time.Time) (Change, bool) {
 	merged := existing
 	merged.LastValue, merged.LastBreachAt = mine.LastValue, later(mine.LastBreachAt, existing.LastBreachAt)
 	merged.BreachCount += mine.BreachCount
+	// An operator's acknowledgement of the memory alert stands.
+	if mine.Status == StatusAcknowledged && existing.Status == StatusActive {
+		merged.Status, merged.AcknowledgedAt = StatusAcknowledged, mine.AcknowledgedAt
+	}
 	if r := d.rule(existing.Rule); r != nil && r.worse(mine.PeakValue, existing.PeakValue) {
 		merged.PeakValue = mine.PeakValue
 	}
@@ -269,6 +277,7 @@ func (d *Drone) observeOpen(r *Rule, a *Alert, v float64, at, now time.Time) (Ch
 		a.Status, a.ResolvedAt = StatusResolved, at
 		a.stamp(now)
 		delete(d.open, r.ID)
+		d.resolved[r.ID] = a.ID
 		return Change{Resolved, *a}, true
 	case r.Breach.Holds(v):
 		a.LastValue, a.LastBreachAt = v, at
@@ -313,6 +322,11 @@ func (d *Drone) observeClosed(r *Rule, v float64, at, now time.Time) (Change, bo
 	}
 	d.open[r.ID] = a
 	return Change{Opened, *a}, true
+}
+
+// Resolved returns the IDs of the last alert each rule resolved.
+func (d *Drone) Resolved() []string {
+	return slices.Sorted(maps.Values(d.resolved))
 }
 
 // Acknowledge moves the drone's open alert alertID to Acknowledged at now

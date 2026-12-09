@@ -64,6 +64,41 @@
         }
       }
     },
+    "/api/alerts": {
+      "get": {
+        "operationId": "listAlerts",
+        "summary": "The alert feed. Open alerts (Active, Acknowledged) come from the shards' memory, all in one answer, most severe then newest first, and always agree with the fleet summary's counts. Resolved alerts come from the database after them, newest opened first, API_PAGE_SIZE at a time; next_cursor continues them.",
+        "parameters": [
+          { "name": "status", "in": "query", "description": "Comma-separated statuses to list (active, acknowledged, resolved; any case); default active,acknowledged", "schema": { "type": "string" } },
+          { "name": "cursor", "in": "query", "description": "next_cursor from the previous page; it continues the resolved alerts only", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Alerts",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AlertPage" } } }
+          },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "503": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
+    "/api/alerts/{id}/ack": {
+      "post": {
+        "operationId": "acknowledgeAlert",
+        "summary": "Acknowledge an open alert, through its drone's shard worker so it never races with the drone's telemetry",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "The alert, acknowledged (also when it was already)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Alert" } } }
+          },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "404": { "$ref": "#/components/responses/Problem" },
+          "409": { "$ref": "#/components/responses/Problem" },
+          "503": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
     "/api/alert-rules": {
       "get": {
         "operationId": "listAlertRules",
@@ -123,6 +158,15 @@
     },
     "schemas": {
       "Presence": { "type": "string", "enum": ["ONLINE", "OFFLINE", "UNKNOWN"] },
+      "AlertPage": {
+        "type": "object",
+        "required": ["alerts", "next_cursor"],
+        "properties": {
+          "alerts": { "type": "array", "items": { "$ref": "#/components/schemas/Alert" } },
+          "next_cursor": { "type": "string", "nullable": true, "description": "null when there are no more resolved alerts to list" }
+        },
+        "additionalProperties": false
+      },
       "AlertRules": {
         "type": "object",
         "required": ["rules"],
