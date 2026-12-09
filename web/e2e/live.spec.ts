@@ -25,20 +25,41 @@ test("telemetry card shows the drone model's values changing every second", asyn
   const value = (term: string) => card.locator(`dt:text-is("${term}") + dd`);
   await expect(value("Updated")).toBeVisible({ timeout: 30_000 });
 
-  // A new frame every second: consecutive frame times (HH:MM:SS.mmm) are at
-  // most about a second apart. With a fleet (E3.3) the card shows whichever
-  // drone reported last, so steps can be shorter, but never longer.
-  const millis = (s: string | null) => {
-    const [h, m, sec] = (s ?? "").split(":").map(Number);
+  // A new frame from each drone every second. The card shows whichever drone
+  // of the fleet (E3.3) reported last, and agents send in batches (E4.3), so
+  // frames of different drones arrive in no set order; sample the card for a
+  // while and check each drone's own frames instead: they are whole telemetry
+  // intervals (1 s) apart, and some come one interval apart. A frame
+  // delivered twice (a retried batch) counts once.
+  const day = 86_400_000;
+  const millis = (s: string) => {
+    const [h, m, sec] = s.split(":").map(Number);
     return ((h * 60 + m) * 60 + sec) * 1000;
   };
-  for (let i = 0; i < 3; i++) {
-    const before = await value("Updated").textContent();
-    await expect(value("Updated")).not.toHaveText(before ?? "", { timeout: 2_500 });
-    const step = millis(await value("Updated").textContent()) - millis(before);
-    expect(step).toBeGreaterThan(0);
-    expect(step).toBeLessThanOrEqual(1_500);
+  // The card's drone and frame time, read together so they belong to one frame.
+  const shown = () =>
+    card.evaluate((el) => {
+      const updated = [...el.querySelectorAll("dt")].find((dt) => dt.textContent === "Updated");
+      const id = [...el.querySelectorAll("*")].find((n) => n.children.length === 0 && /^drn-\d{4}$/.test(n.textContent ?? ""));
+      return [id?.textContent ?? "", updated?.nextElementSibling?.textContent ?? ""] as const;
+    });
+  const frames = new Map<string, Set<number>>(); // each drone's distinct frame times
+  for (const end = Date.now() + 5_000; Date.now() < end; await page.waitForTimeout(50)) {
+    const [id, updated] = await shown();
+    if (!frames.has(id)) frames.set(id, new Set());
+    frames.get(id)!.add(millis(updated));
   }
+  const gaps = [...frames.values()].flatMap((times) => {
+    const sorted = [...times].sort((a, b) => a - b);
+    // Modulo a day, so a run across midnight still steps forward.
+    return sorted.slice(1).map((t, i) => (t - sorted[i] + day) % day);
+  });
+  expect(gaps.length).toBeGreaterThan(0);
+  for (const gap of gaps) {
+    const off = gap % 1000;
+    expect(Math.min(off, 1000 - off), `gap of ${gap} ms`).toBeLessThanOrEqual(200);
+  }
+  expect(Math.min(...gaps)).toBeLessThanOrEqual(1_200);
 
   // Measured values move too, and are plausible: a battery percentage and a
   // position in the Netherlands.

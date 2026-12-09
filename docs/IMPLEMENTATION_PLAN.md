@@ -268,7 +268,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   One request in flight per drone, 10 s timeout, exponential backoff with full jitter (250 ms up to 30 s), and `Retry-After` honoured. Items are committed only on `2xx`. A malformed-batch `4xx` is dropped and logged as CRITICAL. A retry resends identical bytes and `batch_seq`.
 
   *Done when:* `httptest` tests cover `202`, `429` with `Retry-After`, `503`, timeouts and `400`. *Commit:* `feat(agent): retries with backoff and jitter`
-- [ ] **E4.6 Log storm and outage drill \[E2E\]**
+- [x] **E4.6 Log storm and outage drill \[E2E\]**
 
   Add `POST /control/drones/{id}/burst`, which sends `s` to the C generator or switches the Go source to storm mode. Add `tests/e2e/backpressure.sh`: storm one drone (by default every drone runs the C generator, so this covers the C → agent path under burst) and check that DEBUG drops are counted while every ERROR arrives; stop the server for 60 s, start it again, and check the backlog arrives.
 

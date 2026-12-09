@@ -46,7 +46,7 @@ Docker Compose runs four containers from `deploy/docker-compose.yml`: PostgreSQL
 
 ```sh
 make up       # build and start everything; returns once every service is healthy
-make e2e      # end-to-end drills: the smoke test and the browser tests
+make e2e      # end-to-end drills: smoke, control (kill/revive), backpressure (storm + 60 s server outage), browser tests
 make logs     # follow the logs
 make down     # stop, keeping the data
 make reset    # stop and delete the data volume
@@ -60,6 +60,7 @@ The simulator's control API listens on http://localhost:9090 (reachable from thi
 curl localhost:9090/control/drones                      # every drone's state, boot_id and counters
 curl -X POST localhost:9090/control/drones/drn-0005/kill    # stop a drone: its traffic stops
 curl -X POST localhost:9090/control/drones/drn-0005/revive  # restart it, with a new boot_id
+curl -X POST localhost:9090/control/drones/drn-0005/burst   # a 10 s log storm: its kernel logs 50 times faster
 ```
 
 Shared settings live in `deploy/.env`. To override one on your machine, put it in `deploy/.env.local`, which git ignores; `make up` reads it after `deploy/.env`. A setting reaches a container only once `deploy/docker-compose.yml` passes it to that service under `environment:`; each task wires in the settings its service starts reading. For example, `POSTGRES_PORT=55432` moves PostgreSQL off port 5432 if that port is taken. Connect with `psql postgres://fleet:fleet@localhost:5432/fleet`.

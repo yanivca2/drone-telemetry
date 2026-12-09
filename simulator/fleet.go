@@ -109,6 +109,7 @@ type fleetDrone struct {
 	cancel  context.CancelFunc
 	done    chan struct{}
 	agent   *agent.Agent
+	storm   func() error // starts a log storm on the drone's kernel; nil until it runs
 	revives int
 }
 
@@ -130,6 +131,13 @@ type DroneCounters struct {
 	Dropped       int64 `json:"dropped"`
 	UnknownLevels int64 `json:"unknown_levels"`
 	Revives       int   `json:"revives"`
+	// Buffered is how many logs and frames wait to be sent; BufferedHigh,
+	// how many of them are high-priority logs (ERROR, CRITICAL, UNKNOWN).
+	Buffered     int `json:"buffered"`
+	BufferedHigh int `json:"buffered_high"`
+	// Levels says, per log level, how many logs were logged, sent (the
+	// server answered 2xx) and dropped.
+	Levels map[string]agent.LevelCount `json:"levels,omitempty"`
 }
 
 // NewFleet checks cfg and prepares its drones.
@@ -199,7 +207,7 @@ func (f *Fleet) Run(ctx context.Context) error {
 func (f *Fleet) start(fleetCtx context.Context, d *fleetDrone, delay time.Duration) {
 	ctx, cancel := context.WithCancel(fleetCtx)
 	done := make(chan struct{})
-	d.state, d.cancel, d.done, d.agent = StateRunning, cancel, done, nil
+	d.state, d.cancel, d.done, d.agent, d.storm = StateRunning, cancel, done, nil, nil
 	fail := f.fail
 	cfg := d.cfg
 	f.wg.Go(func() {
@@ -213,6 +221,11 @@ func (f *Fleet) start(fleetCtx context.Context, d *fleetDrone, delay time.Durati
 		cfg.OnAgent = func(a *agent.Agent) {
 			d.mu.Lock()
 			d.agent = a
+			d.mu.Unlock()
+		}
+		cfg.OnKernel = func(storm func() error) {
+			d.mu.Lock()
+			d.storm = storm
 			d.mu.Unlock()
 		}
 		if err := RunDrone(ctx, cfg, f.logger); err != nil && ctx.Err() == nil {
@@ -273,6 +286,35 @@ func (f *Fleet) Revive(id string) (DroneInfo, error) {
 	return d.info(), nil
 }
 
+// Burst starts a 10 s log storm on a running drone's kernel: its kernel log
+// rate goes up 50 times. A drone that is not running, or whose kernel is not
+// up yet, is ErrDroneState.
+func (f *Fleet) Burst(id string) (DroneInfo, error) {
+	d, ok := f.byID[id]
+	if !ok {
+		return DroneInfo{}, fmt.Errorf("%w: %s", ErrUnknownDrone, id)
+	}
+	f.mu.Lock()
+	running := f.running()
+	d.mu.Lock()
+	f.mu.Unlock()
+	storm, state := d.storm, d.state
+	d.mu.Unlock()
+	switch {
+	case !running:
+		return d.lockedInfo(), ErrFleetStopped
+	case state != StateRunning || storm == nil:
+		return d.lockedInfo(), fmt.Errorf("%w: %s is %s, or its kernel is not up yet", ErrDroneState, id, state)
+	}
+	// Outside d.mu: the write to a C generator's stdin could block, and must
+	// not hold up listing or killing the drone.
+	if err := storm(); err != nil {
+		return d.lockedInfo(), fmt.Errorf("%w: %s: %w", ErrDroneState, id, err)
+	}
+	f.logger.Info("log storm started", "drone_id", id)
+	return d.lockedInfo(), nil
+}
+
 // running reports, under f.mu, whether Run has started the drones and the
 // fleet has not stopped.
 func (f *Fleet) running() bool { return f.ctx != nil && f.ctx.Err() == nil }
@@ -288,6 +330,13 @@ func (f *Fleet) Drones() []DroneInfo {
 	return out
 }
 
+// lockedInfo describes d, taking d.mu.
+func (d *fleetDrone) lockedInfo() DroneInfo {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.info()
+}
+
 // info describes d, under d.mu.
 func (d *fleetDrone) info() DroneInfo {
 	i := DroneInfo{
@@ -301,6 +350,7 @@ func (d *fleetDrone) info() DroneInfo {
 		i.BootID = a.BootID()
 		i.Counters.LogsSent, i.Counters.FramesSent = a.LogsSent(), a.FramesSent()
 		i.Counters.Dropped, i.Counters.UnknownLevels = a.Dropped(), a.UnknownLevels()
+		i.Counters.Buffered, i.Counters.BufferedHigh, i.Counters.Levels = a.Buffered(), a.BufferedHigh(), a.LevelCounts()
 	}
 	return i
 }

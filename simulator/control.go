@@ -11,8 +11,9 @@ import (
 //	GET  /control/drones              every drone's state and counters
 //	POST /control/drones/{id}/kill    stop a drone (its traffic stops)
 //	POST /control/drones/{id}/revive  restart a killed drone, with a new boot_id
+//	POST /control/drones/{id}/burst   start a 10 s log storm on its kernel
 //
-// Kill and revive answer with the drone's new state; an unknown drone is
+// Kill, revive and burst answer with the drone's new state; an unknown drone is
 // 404, a drone in the wrong state 409, and a stopped fleet 503. Errors are
 // {"error": "..."}.
 func ControlHandler(f *Fleet) http.Handler {
@@ -29,6 +30,10 @@ func ControlHandler(f *Fleet) http.Handler {
 	mux.HandleFunc("POST /control/drones/{id}/revive", func(w http.ResponseWriter, r *http.Request) {
 		// The revived drone runs under the fleet's context, not the request's.
 		info, err := f.Revive(r.PathValue("id")) //nolint:contextcheck // it must outlive the request
+		answer(w, info, err)
+	})
+	mux.HandleFunc("POST /control/drones/{id}/burst", func(w http.ResponseWriter, r *http.Request) {
+		info, err := f.Burst(r.PathValue("id"))
 		answer(w, info, err)
 	})
 	return mux

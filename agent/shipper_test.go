@@ -324,3 +324,36 @@ func TestGzipBodyRoundTrips(t *testing.T) {
 		}
 	}
 }
+
+// Every log is counted as logged, then as sent, dropped or still buffered.
+func TestLevelCountsAddUp(t *testing.T) {
+	r := startShipper(t, func(c *Config) { c.BatchMaxItems, c.RingLow, c.RingLowDebugPct = 1, 1, 1 })
+	r.server.hold()
+	r.log(contract.LevelError, "kept")
+	r.server.waitHeld(t)
+	if r.agent.BufferedHigh() != 1 {
+		t.Fatalf("buffered high = %d while the ERROR is in flight", r.agent.BufferedHigh())
+	}
+	r.server.release()
+	testutil.Eventually(t, 2*time.Second, func() bool { return r.agent.LevelCounts()[contract.LevelError].Sent == 1 })
+	r.server.hold()
+	r.log(contract.LevelInfo, "in flight")
+	r.server.waitHeld(t)
+	r.log(contract.LevelDebug, "refused") // the low ring holds the INFO: refused
+	r.server.release()
+	testutil.Eventually(t, 2*time.Second, func() bool { return r.agent.Buffered() == 0 && r.agent.LogsSent() == 2 })
+	if r.agent.BufferedHigh() != 0 {
+		t.Fatalf("high-priority logs still buffered: %d", r.agent.BufferedHigh())
+	}
+	got := r.agent.LevelCounts()
+	want := map[string]LevelCount{
+		contract.LevelError: {Logged: 1, Sent: 1},
+		contract.LevelInfo:  {Logged: 1, Sent: 1},
+		contract.LevelDebug: {Logged: 1, Dropped: 1},
+	}
+	for level, w := range want {
+		if got[level] != w {
+			t.Errorf("%s: %+v, want %+v", level, got[level], w)
+		}
+	}
+}

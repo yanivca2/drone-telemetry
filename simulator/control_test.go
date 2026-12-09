@@ -3,14 +3,18 @@ package simulator
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/testutil"
 )
 
@@ -25,9 +29,15 @@ type controlHarness struct {
 
 func startControl(t *testing.T, count int, interval time.Duration) *controlHarness {
 	t.Helper()
+	return startControlWith(t, count, interval, 0)
+}
+
+// startControlWith runs the first cDrones drones on the C generator.
+func startControlWith(t *testing.T, count int, interval time.Duration, cDrones int) *controlHarness {
+	t.Helper()
 	h := &controlHarness{collector: newLogCollector(t), done: make(chan error, 1)}
 	cfg := fleetConfig(t, h.collector.url, count, 0, interval)
-	cfg.CKernelDrones = new(0)
+	cfg.CKernelDrones = new(cDrones)
 	f, err := NewFleet(cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
@@ -273,4 +283,115 @@ func TestReadinessCountsEachDroneOnce(t *testing.T) {
 	if n := readies.Load(); n != 1 {
 		t.Fatalf("OnReady called %d times, want once", n)
 	}
+}
+
+// logged returns how many logs a drone has logged, over every level.
+func logged(d DroneInfo) int64 {
+	var n int64
+	for _, c := range d.Counters.Levels {
+		n += c.Logged
+	}
+	return n
+}
+
+// expectStorm checks that a burst makes the drone's kernel log many times faster.
+func expectStorm(t *testing.T, h *controlHarness, id string) {
+	t.Helper()
+	testutil.Eventually(t, 10*time.Second, func() bool { return logged(h.list(t)[id]) > 0 })
+	start := logged(h.list(t)[id])
+	time.Sleep(time.Second)
+	calm := logged(h.list(t)[id]) - start // about 5 at 5/s
+
+	var info DroneInfo
+	if code := h.call(t, http.MethodPost, "/control/drones/"+id+"/burst", &info); code != http.StatusOK || info.State != StateRunning {
+		t.Fatalf("burst: %d %+v", code, info)
+	}
+	start = logged(h.list(t)[id])
+	time.Sleep(time.Second)
+	if storm := logged(h.list(t)[id]) - start; storm < 50 || storm < 5*calm { // about 250 at 250/s
+		t.Fatalf("%d logs in 1 s of storm, %d in the second before it", storm, calm)
+	}
+	if c := h.list(t)[id].Counters; c.Levels[contract.LevelDebug].Logged == 0 {
+		t.Fatalf("no DEBUG counted: %+v", c)
+	}
+}
+
+func TestBurstStormsAGoKernel(t *testing.T) {
+	expectStorm(t, startControl(t, 2, 50*time.Millisecond), "drn-0001")
+}
+
+func TestBurstStormsTheCGenerator(t *testing.T) {
+	h := startControlWith(t, 1, 50*time.Millisecond, 1)
+	if h.list(t)["drn-0001"].Kernel != "c" {
+		t.Fatal("drn-0001 does not run the C generator")
+	}
+	expectStorm(t, h, "drn-0001")
+}
+
+func TestControlRefusesBurstsItCannotStart(t *testing.T) {
+	h := startControl(t, 3, time.Hour) // drn-0002 and drn-0003 wait to start
+	if code := h.callNoBody(t, http.MethodPost, "/control/drones/drn-0003/kill"); code != http.StatusOK {
+		t.Fatalf("kill: %d", code)
+	}
+	var e errorBody
+	for path, want := range map[string]int{
+		"/control/drones/drn-0009/burst": http.StatusNotFound,
+		"/control/drones/drn-0002/burst": http.StatusConflict, // its kernel is not up yet
+		"/control/drones/drn-0003/burst": http.StatusConflict, // killed
+	} {
+		e = errorBody{}
+		if code := h.call(t, http.MethodPost, path, &e); code != want || e.Error == "" {
+			t.Errorf("POST %s: %d %+v, want %d", path, code, e, want)
+		}
+	}
+	h.stop(t)
+	if code := h.call(t, http.MethodPost, "/control/drones/drn-0001/burst", &e); code != http.StatusServiceUnavailable {
+		t.Errorf("burst after stop: %d %+v", code, e)
+	}
+}
+
+func TestGeneratorControlNeedsARunningGenerator(t *testing.T) {
+	var c generatorControl
+	if err := c.storm(); !errors.Is(err, ErrNoGenerator) {
+		t.Fatalf("no generator: %v", err)
+	}
+	r, w := io.Pipe()
+	c.set(w)
+	go func() { buf := make([]byte, 1); _, _ = r.Read(buf); _ = r.Close() }()
+	if err := c.storm(); err != nil {
+		t.Fatalf("running generator: %v", err)
+	}
+	if err := c.storm(); !errors.Is(err, ErrNoGenerator) { // its stdin is closed: it exited
+		t.Fatalf("exited generator: %v", err)
+	}
+}
+
+// A C drone whose generator cannot start has no kernel to storm: 409.
+func TestBurstNeedsARunningGenerator(t *testing.T) {
+	collector := newLogCollector(t)
+	cfg := fleetConfig(t, collector.url, 1, 0, 50*time.Millisecond)
+	cfg.Drone.GeneratorCmd = GeneratorCommand{"/nonexistent/mockgen", SocketPlaceholder}
+	f, err := NewFleet(cfg, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := httptest.NewServer(ControlHandler(f))
+	defer api.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- f.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("fleet: %v", err)
+		}
+	}()
+	h := &controlHarness{fleet: f, api: api}
+	testutil.Eventually(t, 5*time.Second, func() bool { return h.list(t)["drn-0001"].BootID != "" }) // the agent runs
+	var e errorBody
+	testutil.Eventually(t, 5*time.Second, func() bool { // the kernel hook is set once the agent is made
+		e = errorBody{}
+		return h.call(t, http.MethodPost, "/control/drones/drn-0001/burst", &e) == http.StatusConflict &&
+			strings.Contains(e.Error, ErrNoGenerator.Error())
+	})
 }

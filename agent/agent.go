@@ -213,6 +213,22 @@ func (a *Agent) Dropped() int64 { return a.bufs.droppedTotal() }
 // DroppedLogs is the number of logs the rings have dropped, per level.
 func (a *Agent) DroppedLogs() map[string]int64 { return a.bufs.droppedLogs() }
 
+// LevelCounts says, per level, how many logs were logged, sent and dropped.
+func (a *Agent) LevelCounts() map[string]LevelCount { return a.bufs.levelCounts() }
+
+// Buffered is the number of logs and frames waiting to be sent.
+func (a *Agent) Buffered() int {
+	n, _ := a.bufs.pending()
+	return n
+}
+
+// BufferedHigh is the number of high-priority logs (ERROR, CRITICAL,
+// UNKNOWN) waiting to be sent.
+func (a *Agent) BufferedHigh() int {
+	n, _ := a.bufs.high.len()
+	return n
+}
+
 // LogsSent is the number of logs the server has accepted.
 func (a *Agent) LogsSent() int64 { return a.logsSent.Load() }
 

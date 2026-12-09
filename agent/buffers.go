@@ -55,6 +55,8 @@ type buffers struct {
 	ready chan struct{}
 
 	mu              sync.Mutex
+	logged          map[string]int64 // logs offered to the rings per level, since the agent started
+	sent            map[string]int64 // logs the server took (2xx) per level
 	dropped         map[string]int64 // logs per level, since the agent started
 	framesDropped   int64
 	highOverwritten int64 // high-priority logs overwritten since takeHighOverwritten
@@ -69,6 +71,8 @@ func newBuffers(high, low, frames, lowDebugPct int) *buffers {
 			return n*100 > capacity*uint64(lowDebugPct) //nolint:gosec // G115: checked to be 1–100.
 		},
 		ready:   make(chan struct{}, 1),
+		logged:  make(map[string]int64),
+		sent:    make(map[string]int64),
 		dropped: make(map[string]int64),
 	}
 }
@@ -93,6 +97,9 @@ func (b *buffers) pushLog(l contract.LogEntry) bool { return b.push(l, true) }
 func (b *buffers) pushReport(l contract.LogEntry) bool { return b.push(l, false) }
 
 func (b *buffers) push(l contract.LogEntry, report bool) bool {
+	b.mu.Lock()
+	b.logged[l.Level]++
+	b.mu.Unlock()
 	data, err := json.Marshal(l)
 	if err != nil { // a value JSON cannot hold, such as a NaN location
 		b.countLog(l.Level, false)
@@ -207,6 +214,35 @@ type taken struct {
 	levels       []string // each log's level
 	logsDropped  int64    // the frames' logs_dropped, summed
 	commit       func()   // removes the items from their rings
+}
+
+// countSent records that the server took a batch's logs.
+func (b *buffers) countSent(t taken) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, level := range t.levels {
+		b.sent[level]++
+	}
+}
+
+// LevelCount is what became of one level's logs since the agent started:
+// every log is logged, then sent (the server answered 2xx), dropped, or still
+// buffered.
+type LevelCount struct {
+	Logged  int64 `json:"logged"`
+	Sent    int64 `json:"sent"`
+	Dropped int64 `json:"dropped"`
+}
+
+// levelCounts returns each level's counts.
+func (b *buffers) levelCounts() map[string]LevelCount {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make(map[string]LevelCount, len(b.logged))
+	for level, n := range b.logged {
+		out[level] = LevelCount{Logged: n, Sent: b.sent[level], Dropped: b.dropped[level]}
+	}
+	return out
 }
 
 // countRejected counts the items of a batch the server refused as dropped;

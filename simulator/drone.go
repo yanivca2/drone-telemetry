@@ -62,6 +62,11 @@ type DroneConfig struct {
 	// OnAgent, if set, is called with the drone's agent once it is created,
 	// before it runs.
 	OnAgent func(*agent.Agent)
+	// OnKernel, if set, is called once with a function that starts a log
+	// storm on the drone's kernel: the C generator gets "s" on its control
+	// channel (stdin), the Go emitter switches to storm mode. The function
+	// fails with ErrNoGenerator while a C generator is not running.
+	OnKernel func(storm func() error)
 	// OnGeneratorStart, if set, is called with each generator process's ID (for tests).
 	OnGeneratorStart func(pid int)
 	// OnGeneratorStop, if set, is called when a generator could not start or
@@ -76,9 +81,12 @@ func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 	if cfg.KernelRate == 0 {
 		cfg.KernelRate = kernelgen.DefaultRate
 	}
+	control := &generatorControl{}
+	storm := control.storm
 	if cfg.GoKernel {
 		src := kernelgen.NewSource(kernelSeed(cfg.Seed, cfg.Agent.DroneID), cfg.KernelRate, clock.Real())
 		cfg.Agent.SocketPath, cfg.Agent.KernelSource = "", src.Open
+		storm = func() error { src.SetMode(kernelgen.ModeStorm); return nil }
 	} else {
 		if err := cfg.GeneratorCmd.Check(); err != nil {
 			return fmt.Errorf("simulator: %w", err)
@@ -112,6 +120,9 @@ func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 	if cfg.OnAgent != nil {
 		cfg.OnAgent(a)
 	}
+	if cfg.OnKernel != nil {
+		cfg.OnKernel(storm)
+	}
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -122,7 +133,7 @@ func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 		cancel() // if the agent stops, stop the generator too
 	})
 	if !cfg.GoKernel {
-		superviseGenerator(ctx, cfg, logger.With("drone_id", cfg.Agent.DroneID))
+		superviseGenerator(ctx, cfg, control, logger.With("drone_id", cfg.Agent.DroneID))
 	}
 	wg.Wait()
 	return runErr
@@ -145,9 +156,39 @@ func retryJitter(seed uint64, droneID string) func() float64 {
 // retryJitterStream keeps retry jitter apart from other seeded randomness.
 const retryJitterStream = 0x7265747279 // "retry"
 
+// ErrNoGenerator reports a storm asked of a C generator that is not running
+// (it is starting or restarting).
+var ErrNoGenerator = errors.New("kernel generator is not running")
+
+// generatorControl writes to the running C generator's control channel.
+type generatorControl struct {
+	mu    sync.Mutex
+	stdin io.WriteCloser // nil while no generator runs
+}
+
+func (c *generatorControl) set(w io.WriteCloser) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stdin = w
+}
+
+// storm starts a log storm on the running generator.
+func (c *generatorControl) storm() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stdin == nil {
+		return ErrNoGenerator
+	}
+	if _, err := c.stdin.Write([]byte("s")); err != nil {
+		return fmt.Errorf("%w: %w", ErrNoGenerator, err)
+	}
+	return nil
+}
+
 // superviseGenerator runs the generator and restarts it after RestartDelay
-// whenever it exits, until ctx is done.
-func superviseGenerator(ctx context.Context, cfg DroneConfig, logger *slog.Logger) {
+// whenever it exits, until ctx is done. While a generator runs, control
+// writes to its stdin, its control channel.
+func superviseGenerator(ctx context.Context, cfg DroneConfig, control *generatorControl, logger *slog.Logger) {
 	for ctx.Err() == nil {
 		args := cfg.GeneratorCmd.For(cfg.Agent.SocketPath, cfg.KernelRate)
 		cmd := exec.CommandContext(ctx, args[0], args[1:]...) //nolint:gosec // G204: the command comes from our own configuration.
@@ -159,17 +200,23 @@ func superviseGenerator(ctx context.Context, cfg DroneConfig, logger *slog.Logge
 		cmd.Stdout = io.Discard
 		cmd.Stderr = &logWriter{logger: logger}
 
+		var stdin io.WriteCloser
 		err := clearStaleSocket(ctx, cfg.Agent.SocketPath)
+		if err == nil { // Start or Wait closes the pipe, so make it only just before Start
+			stdin, err = cmd.StdinPipe()
+		}
 		if err == nil {
 			err = cmd.Start()
 		}
 		if err != nil {
 			logger.Error("cannot start kernel generator", "command", args, "err", err)
 		} else {
+			control.set(stdin)
 			if cfg.OnGeneratorStart != nil {
 				cfg.OnGeneratorStart(cmd.Process.Pid)
 			}
 			err = cmd.Wait()
+			control.set(nil)
 			if ctx.Err() != nil {
 				return
 			}

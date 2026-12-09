@@ -141,6 +141,7 @@ func (a *Agent) flush(ctx context.Context, batchSeq int64, maxItems, itemBytes i
 				a.log.Info("ingest recovered", "batch_seq", batchSeq, "attempts", attempt+1)
 			}
 			a.logsSent.Add(int64(len(t.logs)))
+			a.bufs.countSent(t)
 			a.framesSent.Add(int64(len(t.frames)))
 			t.commit()
 			return true

@@ -129,9 +129,10 @@ images: ## Build the stack's Docker images without starting them
 # ---- Placeholders --------------------------------------------------------
 
 # Every [E2E] task adds its drill here, so one command runs them all.
-e2e: web-deps ## End-to-end drills: start the stack, then the smoke and control drills and browser tests
+e2e: web-deps ## End-to-end drills: start the stack, then the smoke, control and backpressure drills and browser tests
 	tests/e2e/smoke.sh
 	tests/e2e/control.sh
+	COMPOSE="$(COMPOSE)" tests/e2e/backpressure.sh
 	pnpm --dir $(WEB) exec playwright install chromium
 	pnpm --dir $(WEB) e2e
 
