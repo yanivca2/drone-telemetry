@@ -30,6 +30,8 @@ services:
       context: ..
       dockerfile: deploy/docker/server.Dockerfile
     environment:
+      # Built from the postgres service's settings unless DATABASE_URL is set.
+      DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-fleet}:${POSTGRES_PASSWORD:-fleet}@postgres:5432/${POSTGRES_DB:-fleet}?sslmode=disable}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       INGEST_MAX_BODY_BYTES: ${INGEST_MAX_BODY_BYTES:-1MB}
       INGEST_MAX_DECOMPRESSED_BYTES: ${INGEST_MAX_DECOMPRESSED_BYTES:-16MB}

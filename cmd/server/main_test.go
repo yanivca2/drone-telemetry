@@ -1,19 +1,13 @@
 package main
 
 import (
-	"bytes"
-	"context"
-	"encoding/json"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/coder/websocket"
 
 	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/stream"
@@ -23,7 +17,8 @@ import (
 
 func TestMain(m *testing.M) {
 	testutil.RunAsHelperProcess(main)
-	os.Exit(m.Run())
+	// With the integration tag, runTests first starts PostgreSQL.
+	os.Exit(runTests(m))
 }
 
 func testConfig() Config {
@@ -85,7 +80,7 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.HTTPAddr != ":8080" || cfg.IngestMaxBody != 1<<20 || cfg.IngestMaxInflated != 16<<20 || cfg.WSClientBuffer != 1024 ||
+	if cfg.DatabaseURL != "postgres://fleet:fleet@postgres:5432/fleet?sslmode=disable" || cfg.HTTPAddr != ":8080" || cfg.IngestMaxBody != 1<<20 || cfg.IngestMaxInflated != 16<<20 || cfg.WSClientBuffer != 1024 ||
 		cfg.ShutdownTimeout != 10*time.Second || len(cfg.WSAllowedOrigins) != 2 ||
 		cfg.IngestReadTimeout != 10*time.Second || cfg.IdleTimeout != time.Minute {
 		t.Fatalf("defaults = %+v", cfg)
@@ -99,79 +94,10 @@ func TestLoadConfig(t *testing.T) {
 	}
 }
 
-func TestRunServesAndShutsDownClosingWebSockets(t *testing.T) {
-	var logs testutil.SyncBuffer
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), testConfig()) }()
-
-	var addr string
-	testutil.Eventually(t, 2*time.Second, func() bool {
-		for line := range strings.SplitSeq(logs.String(), "\n") {
-			var entry struct{ Msg, Addr string }
-			if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "ready" {
-				addr = entry.Addr
-				return true
-			}
-		}
-		return false
-	})
-
-	ws := wstest.Dial(t, "ws://"+addr+"/ws")
-	// Dial returns before the server registers the client, so keep posting
-	// until one batch reaches it.
-	stopPosting := make(chan struct{})
-	go func() {
-		for {
-			select {
-			case <-stopPosting:
-				return
-			case <-time.After(20 * time.Millisecond):
-			}
-			if resp, err := http.Post("http://"+addr+"/v1/ingest", "application/json", bytes.NewBufferString(exampleBatch)); err == nil { //nolint:noctx // test
-				_ = resp.Body.Close()
-			}
-		}
-	}()
-	ws.Read()
-	close(stopPosting)
-
-	cancel()
-	if code := ws.ExpectClose(); code != websocket.StatusGoingAway {
-		t.Fatalf("close code = %v, want 1001 going away", code)
-	}
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("run returned %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("run did not return after cancel")
-	}
-	if !strings.Contains(logs.String(), `"msg":"shutting down"`) {
-		t.Errorf("log does not record the shutdown:\n%s", logs.String())
-	}
-}
-
-func TestRunFailsWhenTheAddressIsTaken(t *testing.T) {
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
+func TestRunFailsWhenTheDatabaseIsUnreachable(t *testing.T) {
 	cfg := testConfig()
-	cfg.HTTPAddr = ln.Addr().String()
-	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil {
-		t.Fatal("run succeeded on a taken address")
-	}
-}
-
-func TestMainExitsCleanlyOnSIGTERM(t *testing.T) {
-	t.Setenv("HTTP_ADDR", "127.0.0.1:0")
-	out := testutil.RunUntilSIGTERM(t, "TestMainExitsCleanlyOnSIGTERM", `"msg":"ready"`, 5*time.Second)
-	for _, want := range []string{`"service":"server"`, `"msg":"shutting down"`} {
-		if !strings.Contains(out, want) {
-			t.Errorf("output lacks %s:\n%s", want, out)
-		}
+	cfg.DatabaseURL = "postgres://u:p@127.0.0.1:1/db?sslmode=disable"
+	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil || !strings.Contains(err.Error(), "connect to database") {
+		t.Fatalf("run = %v, want a database connect error", err)
 	}
 }

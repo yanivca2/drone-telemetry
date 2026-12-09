@@ -280,7 +280,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As a reviewer, I can send the server duplicated, reordered and restarted streams from 1,000 drones, and the database ends up with exactly one copy of each item and a correct latest state per drone.
 
-- [ ] **E5.1 Schema and migrations**
+- [x] **E5.1 Schema and migrations**
 
   Plain SQL migrations under `internal/store/migrations`, applied at startup with `golang-migrate`. They contain the data layer doc's schema: tables, `point` locations, the GiST index, unique keys, partial indexes, and hourly partitioning for `telemetry` and `logs`.
 

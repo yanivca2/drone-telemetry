@@ -54,7 +54,7 @@ make down     # stop, keeping the data
 make reset    # stop and delete the data volume
 ```
 
-Then open the dashboard at http://localhost:3000: kernel log lines from the simulated drones `drn-0001` … `drn-0010` arrive live (`DRONE_COUNT` and `DRONE_ID_OFFSET` in `deploy/.env` set how many and from which number). The server listens on http://localhost:8080 (`/healthz`, `/v1/ingest`, `/ws`).
+Then open the dashboard at http://localhost:3000: kernel log lines from the simulated drones `drn-0001` … `drn-0010` arrive live (`DRONE_COUNT` and `DRONE_ID_OFFSET` in `deploy/.env` set how many and from which number). The server listens on http://localhost:8080 (`/healthz`, `/v1/ingest`, `/ws`). On every start it first brings the database schema up to date: plain SQL migrations in `internal/store/migrations`, built into the server binary and applied with `golang-migrate` (an already up-to-date database is left as it is).
 
 The simulator's control API listens on http://localhost:9090 (reachable from this machine only):
 
@@ -74,15 +74,17 @@ The Go code is one module, `drone-telemetry`, at the repository root. To work on
 ```sh
 go build ./...            # build everything
 go test -race ./...       # run the Go unit tests with the race detector
-go run ./cmd/server       # start the central server (stop with Ctrl-C)
+go run ./cmd/server       # start the central server (needs PostgreSQL, see below; stop with Ctrl-C)
 go run ./cmd/simulator    # start the drone simulator
 ```
 
-To run the server and one simulated drone locally without Docker, build the mock kernel first and start each in its own terminal:
+The server needs PostgreSQL. To run the server and one simulated drone locally, start only the database in Docker, build the mock kernel, and start each in its own terminal:
 
 ```sh
+docker compose --file deploy/docker-compose.yml --env-file deploy/.env up --detach postgres
 make -C kernel
-LOG_LEVEL=debug go run ./cmd/server                      # debug logs each batch received
+DATABASE_URL="postgres://fleet:fleet@localhost:${POSTGRES_PORT:-5432}/fleet?sslmode=disable" \
+  LOG_LEVEL=debug go run ./cmd/server                    # debug logs each batch received
 SERVER_URL=http://localhost:8080 \
   MOCKGEN_PATH=$PWD/kernel/build/$(uname -s)/mockgen \
   go run ./cmd/simulator

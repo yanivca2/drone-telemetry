@@ -18,11 +18,13 @@ import (
 	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/ingest"
 	"drone-telemetry/internal/obs"
+	"drone-telemetry/internal/store"
 	"drone-telemetry/internal/stream"
 )
 
 // Config holds the server's settings (central server design, "Configuration").
 type Config struct {
+	DatabaseURL       string        // DATABASE_URL: PostgreSQL connection string
 	HTTPAddr          string        // HTTP_ADDR: agent, REST and WebSocket traffic
 	IngestMaxBody     int64         // INGEST_MAX_BODY_BYTES: largest ingest body as sent (compressed)
 	IngestMaxInflated int64         // INGEST_MAX_DECOMPRESSED_BYTES: largest a gzipped body may decompress to
@@ -36,6 +38,7 @@ type Config struct {
 
 func loadConfig(env *config.Env) (Config, error) {
 	cfg := Config{
+		DatabaseURL:       env.String("DATABASE_URL", "postgres://fleet:fleet@postgres:5432/fleet?sslmode=disable"),
 		HTTPAddr:          env.String("HTTP_ADDR", ":8080"),
 		IngestMaxBody:     int64(env.Bytes("INGEST_MAX_BODY_BYTES", 1<<20)),
 		IngestMaxInflated: int64(env.Bytes("INGEST_MAX_DECOMPRESSED_BYTES", 16<<20)),
@@ -90,8 +93,14 @@ func newHandler(cfg Config, logger *slog.Logger) (http.Handler, *stream.Broker) 
 	return mux, broker
 }
 
-// run serves until ctx is canceled, then shuts down within cfg.ShutdownTimeout.
+// run brings the database schema up to date, then serves until ctx is
+// canceled and shuts down within cfg.ShutdownTimeout.
 func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
+	if err := store.MigrateUp(ctx, cfg.DatabaseURL); err != nil {
+		return err
+	}
+	logger.Info("database schema up to date")
+
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", cfg.HTTPAddr)
 	if err != nil {

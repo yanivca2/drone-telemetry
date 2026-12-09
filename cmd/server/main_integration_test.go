@@ -1,0 +1,143 @@
+//go:build integration
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/jackc/pgx/v5"
+
+	"drone-telemetry/internal/testutil"
+	"drone-telemetry/internal/testutil/pgtest"
+	"drone-telemetry/internal/testutil/wstest"
+)
+
+func runTests(m *testing.M) int { return pgtest.Run(m) }
+
+// startTimeout covers migrating a fresh database before "ready", with room
+// for a busy machine running every package's tests at once.
+const startTimeout = 10 * time.Second
+
+// dbConfig is testConfig with a fresh, empty database.
+func dbConfig(t *testing.T) Config {
+	t.Helper()
+	cfg := testConfig()
+	cfg.DatabaseURL = pgtest.NewDatabase(t)
+	return cfg
+}
+
+// The schema is migrated at startup (E5.1): run creates the tables before it serves.
+func TestRunMigratesTheDatabase(t *testing.T) {
+	cfg := dbConfig(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	var logs testutil.SyncBuffer
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), cfg) }()
+	testutil.Eventually(t, startTimeout, func() bool { return strings.Contains(logs.String(), `"msg":"ready"`) })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run = %v", err)
+	}
+
+	conn, err := pgx.Connect(t.Context(), cfg.DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(t.Context()) }()
+	var tables int
+	if err := conn.QueryRow(t.Context(), `SELECT count(*) FROM pg_tables WHERE schemaname = 'public'
+		AND tablename IN ('drones', 'telemetry', 'telemetry_1m', 'logs', 'alerts', 'commands')`).Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+	if tables != 6 {
+		t.Fatalf("tables after startup = %d, want 6", tables)
+	}
+}
+
+func TestRunServesAndShutsDownClosingWebSockets(t *testing.T) {
+	var logs testutil.SyncBuffer
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	cfg := dbConfig(t)
+	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), cfg) }()
+
+	var addr string
+	testutil.Eventually(t, startTimeout, func() bool {
+		for line := range strings.SplitSeq(logs.String(), "\n") {
+			var entry struct{ Msg, Addr string }
+			if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "ready" {
+				addr = entry.Addr
+				return true
+			}
+		}
+		return false
+	})
+
+	ws := wstest.Dial(t, "ws://"+addr+"/ws")
+	// Dial returns before the server registers the client, so keep posting
+	// until one batch reaches it.
+	stopPosting := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-stopPosting:
+				return
+			case <-time.After(20 * time.Millisecond):
+			}
+			if resp, err := http.Post("http://"+addr+"/v1/ingest", "application/json", bytes.NewBufferString(exampleBatch)); err == nil { //nolint:noctx // test
+				_ = resp.Body.Close()
+			}
+		}
+	}()
+	ws.Read()
+	close(stopPosting)
+
+	cancel()
+	if code := ws.ExpectClose(); code != websocket.StatusGoingAway {
+		t.Fatalf("close code = %v, want 1001 going away", code)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("run returned %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not return after cancel")
+	}
+	if !strings.Contains(logs.String(), `"msg":"shutting down"`) {
+		t.Errorf("log does not record the shutdown:\n%s", logs.String())
+	}
+}
+
+func TestRunFailsWhenTheAddressIsTaken(t *testing.T) {
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	cfg := dbConfig(t)
+	cfg.HTTPAddr = ln.Addr().String()
+	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil {
+		t.Fatal("run succeeded on a taken address")
+	}
+}
+
+func TestMainExitsCleanlyOnSIGTERM(t *testing.T) {
+	t.Setenv("HTTP_ADDR", "127.0.0.1:0")
+	t.Setenv("DATABASE_URL", pgtest.NewDatabase(t))
+	out := testutil.RunUntilSIGTERM(t, "TestMainExitsCleanlyOnSIGTERM", `"msg":"ready"`, startTimeout)
+	for _, want := range []string{`"service":"server"`, `"msg":"database schema up to date"`, `"msg":"shutting down"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %s:\n%s", want, out)
+		}
+	}
+}
