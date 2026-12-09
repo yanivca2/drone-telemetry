@@ -342,7 +342,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Replace the v0 broadcast with `github.com/coder/websocket`. Add the subscribe/unsubscribe protocol with filters, a per-connection `seq`, a 1,024-message buffer per client with non-blocking sends, a ping every 15 s with a close after two misses, and `resync` for state streams when a client falls behind.
 
   *Done when:* tests show a client that never reads gets `resync` while a fast client on the same stream receives everything. *Commit:* `feat(stream): subscription broker with per-client buffers`
-- [ ] **E6.3 Fleet stream**
+- [x] **E6.3 Fleet stream**
 
   Drone deltas (status, battery, open-alert count) coalesced every 250 ms to the newest change per drone, plus a `summary` message with the counts every 1 s.
 

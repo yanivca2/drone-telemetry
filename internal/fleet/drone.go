@@ -228,6 +228,10 @@ type DroneView struct {
 	Latest     *Frame
 	LastSeenAt time.Time // when the last batch arrived; zero if never
 	Presence   Presence
+	// UpdatedAt is the view's version: the server time its shard worker
+	// published it, strictly increasing per drone. Clients compare it to
+	// keep an older snapshot or event from overwriting a newer one.
+	UpdatedAt time.Time
 	// Dropped is the agent's drop totals for the current boot: the boot of
 	// the latest frame, or before the first frame the newest boot seen. Nil
 	// before the first batch.

@@ -51,6 +51,8 @@ type Config struct {
 	WSPingInterval    time.Duration   // WS_PING_INTERVAL: how often dashboard clients are pinged; two missed pongs close one
 	WSWriteTimeout    time.Duration   // WS_WRITE_TIMEOUT: time allowed for one write to a dashboard client
 	WSMaxSubs         int             // WS_MAX_SUBSCRIPTIONS: subscriptions one dashboard connection may hold
+	FleetDeltas       time.Duration   // FLEET_DELTA_INTERVAL: how often each changed drone's newest state goes to the fleet stream
+	FleetSummary      time.Duration   // FLEET_SUMMARY_INTERVAL: how often the fleet's counts go to the fleet stream
 	WSAllowedOrigins  []string        // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
 	ShutdownTimeout   time.Duration   // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
 	LogLevel          string          // LOG_LEVEL: debug, info, warn or error; debug logs every batch
@@ -90,6 +92,8 @@ func loadConfig(env *config.Env) (Config, error) {
 		WSPingInterval:    env.Duration("WS_PING_INTERVAL", stream.DefaultPingInterval),
 		WSWriteTimeout:    env.Duration("WS_WRITE_TIMEOUT", stream.DefaultWriteTimeout),
 		WSMaxSubs:         env.Int("WS_MAX_SUBSCRIPTIONS", stream.DefaultMaxSubscriptions, 1),
+		FleetDeltas:       env.Duration("FLEET_DELTA_INTERVAL", stream.DefaultDeltaInterval),
+		FleetSummary:      env.Duration("FLEET_SUMMARY_INTERVAL", stream.DefaultSummaryInterval),
 		WSAllowedOrigins:  env.List("WS_ALLOWED_ORIGINS", []string{"localhost:3000", "127.0.0.1:3000"}),
 		ShutdownTimeout:   env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
@@ -216,12 +220,26 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, PingInterval: cfg.WSPingInterval,
 		WriteTimeout: cfg.WSWriteTimeout, MaxSubscriptions: cfg.WSMaxSubs, Logger: logger,
 	})
-	shards := shard.New(shard.Config{
+	// The fleet feed coalesces the shards' drone deltas and adds the
+	// summary, which it reads from the shards it feeds.
+	var shards *shard.Shards
+	feed := stream.NewFleetFeed(broker, stream.FleetConfig{
+		DeltaInterval: cfg.FleetDeltas, SummaryInterval: cfg.FleetSummary, Summary: func() any { return shards.Summary() },
+	})
+	shards = shard.New(shard.Config{
 		Count: cfg.ShardCount, Inbox: cfg.ShardInbox, StaleAfter: cfg.StaleAfter, DedupKeys: cfg.DedupKeys,
 		RowInterval: cfg.DroneRowInterval, ClockSkewLogInterval: cfg.ClockSkewLog, OfflineAfter: cfg.OfflineAfter, SweepInterval: cfg.PresenceSweep,
-		Known: knownDrones(stored), Sink: storeSink{rows: writer, drones: drones}, Publisher: broker,
+		Known: knownDrones(stored), Sink: storeSink{rows: writer, drones: drones}, Publisher: feed,
 		Clock: clock.Real(), Logger: logger,
 	})
+	// The feed outlives ctx: it stops after the shards (deferred first, so
+	// it runs last). Its final flush may find the clients already closed;
+	// they reload /api/drones when they reconnect.
+	feedCtx, stopFeed := context.WithCancel(context.WithoutCancel(ctx))
+	feedDone := make(chan struct{})
+	go func() { feed.Run(feedCtx); close(feedDone) }()
+	defer func() { stopFeed(); <-feedDone }()
+
 	// Stops the workers when run returns early; after a graceful shutdown
 	// they have stopped already. Deferred after the writer's, so it runs first.
 	defer func() {

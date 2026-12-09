@@ -33,11 +33,18 @@ func statusRows(rec *recorder) []string {
 	return out
 }
 
-// flips returns the published presence events, as "drone STATUS seen".
+// flips returns the presence changes the published deltas show, as
+// "drone STATUS seen": a drone's first delta, and each one whose status
+// differs from that drone's previous delta.
 func flips(rec *recorder) []string {
 	_, _, published := rec.snapshot()
 	var out []string
-	for _, e := range eventsOf[PresenceEvent](published) {
+	last := map[string]fleet.Presence{}
+	for _, e := range eventsOf[DroneDelta](published) {
+		if prev, ok := last[e.DroneID]; ok && prev == e.Status {
+			continue
+		}
+		last[e.DroneID] = e.Status
 		seen := "never"
 		if e.LastSeenAt != nil {
 			seen = e.LastSeenAt.Format("15:04:05")

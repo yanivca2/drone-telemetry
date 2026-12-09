@@ -14,7 +14,7 @@ import (
 var (
 	_ stream.Filterable = shard.LogEvent{}
 	_ stream.Filterable = shard.FrameEvent{}
-	_ stream.Filterable = shard.PresenceEvent{}
+	_ stream.Filterable = shard.DroneDelta{}
 )
 
 // storeSink passes the shards' rows to the database writers, keeping the

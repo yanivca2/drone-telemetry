@@ -199,11 +199,13 @@ One connection per browser tab carries every live stream that tab subscribes to.
 
 | Stream | Content | Rate control | If the client falls behind |
 | --- | --- | --- | --- |
-| `fleet` | Drone status, battery and alert-count deltas, plus a fleet summary (counts) every 1 s | Coalesced: every 250 ms, only the newest change per drone | Send `resync`; the client reloads `/api/drones` |
+| `fleet` | Drone status, battery and alert-count deltas, plus a fleet summary (counts) every `FLEET_SUMMARY_INTERVAL` (1 s) | Coalesced: every `FLEET_DELTA_INTERVAL` (250 ms), only the newest change per drone | Send `resync`; the client reloads `/api/drones` |
 | `alerts` | Alert opened, updated, acknowledged, resolved | None needed (low volume) | Send `resync`; the client reloads `/api/alerts` |
 | `commands` | Command state transitions | None needed (low volume) | Send `resync` |
 | `logs` | Log lines matching the filter | Max 200 per second per subscription | Skip lines; send `skipped` with a count |
 | `telemetry` | Every accepted frame of one drone (Drone Inspector), late ones included, each with `class`: `current`, `stale` or `history` (the shard's classification). Duplicates are never streamed | One drone only | Skip frames |
+
+A drone's state on the `fleet` stream is `{"kind": "drone", "drone_id", "status", "flight_status", "battery_pct", "motor_temp_c", "open_alerts", "last_seen_at", "version"}`, where `version` is its view's `updated_at` (UTC wall time), strictly increasing per drone, for the dashboard's version checks. Each interval's changes go to a fleet subscription without a filter as one event, `{"kind": "drones", "drones": [ … ]}`, in drone order, so a tick in which the whole fleet changed still costs a client one buffer slot; a subscription with a `drone_id` filter gets that drone's state alone. `{"kind": "summary", "total", "online", "offline", "unknown", "active_alerts", "at"}` is the fleet's counts, sent to subscriptions without a filter.
 
 State streams send `resync` instead of silently dropping, because a lost state change would leave the dashboard wrong. Logs and telemetry can safely skip, because the next message carries fresh information.
 
@@ -289,6 +291,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `WS_CLIENT_BUFFER` / `WS_LOG_RATE` | `1024` / `200/s` | Per-client buffer and log rate |
 | `WS_PING_INTERVAL` / `WS_WRITE_TIMEOUT` | `15s` / `10s` | How often each dashboard client is pinged (two missed pongs close it), and how long one write to it may take |
 | `WS_MAX_SUBSCRIPTIONS` | `64` | Subscriptions one connection may hold |
+| `FLEET_DELTA_INTERVAL` / `FLEET_SUMMARY_INTERVAL` | `250ms` / `1s` | How often the fleet stream carries each changed drone's newest state, and the fleet's counts |
 | `SEED` | `true` | Load demo data when the database is empty |
 
 **Metrics** (Prometheus, at `/metrics`)

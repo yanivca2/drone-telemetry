@@ -63,15 +63,54 @@ const (
 	StreamFleet     = "fleet"
 )
 
-// PresenceEvent is a drone's presence flip, published on the fleet stream.
-type PresenceEvent struct {
-	DroneID    string         `json:"drone_id"`
-	Status     fleet.Presence `json:"status"`
-	LastSeenAt *time.Time     `json:"last_seen_at,omitempty"` // nil if never seen
+// Kinds of fleet stream data.
+const (
+	KindDrone   = "drone"
+	KindSummary = "summary"
+)
+
+// DroneDelta is a drone's newest state as the fleet stream carries it,
+// published after each batch and each presence flip. Consumers keep only
+// the newest per drone.
+type DroneDelta struct {
+	Kind         string         `json:"kind"` // KindDrone
+	DroneID      string         `json:"drone_id"`
+	Status       fleet.Presence `json:"status"`
+	FlightStatus string         `json:"flight_status,omitempty"` // from the latest frame
+	BatteryPct   *float64       `json:"battery_pct,omitempty"`   // nil before the first frame
+	MotorTempC   *float64       `json:"motor_temp_c,omitempty"`
+	OpenAlerts   int            `json:"open_alerts"`            // always 0 until the alert engine
+	LastSeenAt   *time.Time     `json:"last_seen_at,omitempty"` // nil if never seen
+	Version      time.Time      `json:"version"`                // the view's UpdatedAt
 }
 
-// FilterFields gives the live stream's filters the event's drone.
-func (e PresenceEvent) FilterFields() (droneID, level, source string) { return e.DroneID, "", "" }
+// FilterFields gives the live stream's filters the delta's drone.
+func (e DroneDelta) FilterFields() (droneID, level, source string) { return e.DroneID, "", "" }
+
+// DeltaOf returns v as a fleet stream delta.
+func DeltaOf(v *fleet.DroneView) DroneDelta {
+	d := DroneDelta{Kind: KindDrone, DroneID: v.DroneID, Status: v.Presence, Version: v.UpdatedAt}
+	if !v.LastSeenAt.IsZero() {
+		seen := wallUTC(v.LastSeenAt)
+		d.LastSeenAt = &seen
+	}
+	if f := v.Latest; f != nil {
+		d.FlightStatus, d.BatteryPct, d.MotorTempC = f.Status, &f.BatteryPct, &f.MotorTempC
+	}
+	return d
+}
+
+// FleetSummary is the fleet's counts, as the fleet stream carries them
+// every FLEET_SUMMARY_INTERVAL and the summary endpoint returns them.
+type FleetSummary struct {
+	Kind         string    `json:"kind"` // KindSummary
+	Total        int       `json:"total"`
+	Online       int       `json:"online"`
+	Offline      int       `json:"offline"`
+	Unknown      int       `json:"unknown"`
+	ActiveAlerts int       `json:"active_alerts"` // always 0 until the alert engine
+	At           time.Time `json:"at"`
+}
 
 // LogEvent is a log line as streamed live.
 type LogEvent struct {
@@ -210,6 +249,7 @@ type worker struct {
 // drone is a worker's record of one drone: its state, and what its row in
 // the database last received.
 type drone struct {
+	version  time.Time // UpdatedAt of the last published view
 	state    *fleet.DroneState
 	firmware string
 	rowAt    time.Time // when the latest state was last written
@@ -256,11 +296,14 @@ func New(cfg Config) *Shards {
 	}
 	// Known drones are in place before any batch can arrive. Their rows
 	// exist, so they are never created again.
-	started := cfg.Clock.Now()
+	started := wallUTC(cfg.Clock.Now())
 	for _, k := range cfg.Known {
 		state := fleet.RestoreDroneState(k.DroneID, cfg.DedupKeys, fleet.Restored{Latest: k.Latest, LastSeenAt: k.LastSeenAt}, started)
-		s.workers[shardOf(k.DroneID, cfg.Count)].drones[k.DroneID] = &drone{state: state, firmware: k.FirmwareVer}
-		s.storeView(state.View())
+		d := &drone{state: state, firmware: k.FirmwareVer, version: started}
+		s.workers[shardOf(k.DroneID, cfg.Count)].drones[k.DroneID] = d
+		v := state.View()
+		v.UpdatedAt = started
+		s.storeView(v)
 	}
 	s.cfg.Known = nil // loaded; let the rows go
 	for _, w := range s.workers {
@@ -300,6 +343,25 @@ func (s *Shards) View(droneID string) (*fleet.DroneView, bool) {
 		return nil, false
 	}
 	return p.(*atomic.Pointer[fleet.DroneView]).Load(), true //nolint:forcetypeassert // only these are stored
+}
+
+// Summary counts the fleet from the drones' views.
+func (s *Shards) Summary() FleetSummary {
+	sum := FleetSummary{Kind: KindSummary, At: wallUTC(s.cfg.Clock.Now())}
+	s.views.Range(func(_, p any) bool {
+		v := p.(*atomic.Pointer[fleet.DroneView]).Load() //nolint:forcetypeassert // only these are stored
+		sum.Total++
+		switch v.Presence {
+		case fleet.Online:
+			sum.Online++
+		case fleet.Offline:
+			sum.Offline++
+		default:
+			sum.Unknown++
+		}
+		return true
+	})
+	return sum
 }
 
 // Stats returns the counts so far.
@@ -364,20 +426,11 @@ func (w *worker) run() {
 func (w *worker) sweep(now time.Time) {
 	for id, d := range w.drones {
 		if d.state.Sweep(now, w.s.cfg.OfflineAfter) {
-			v := w.publishView(d.state)
+			v := w.publishView(d, now)
 			w.s.cfg.Sink.Drone(DroneRow{DroneID: id, Status: fleet.Offline, LastSeenAt: v.LastSeenAt})
-			w.publishPresence(v)
+			w.s.cfg.Publisher.Publish(StreamFleet, DeltaOf(v))
 		}
 	}
-}
-
-// publishPresence publishes v's presence on the fleet stream.
-func (w *worker) publishPresence(v *fleet.DroneView) {
-	e := PresenceEvent{DroneID: v.DroneID, Status: v.Presence}
-	if !v.LastSeenAt.IsZero() {
-		e.LastSeenAt = &v.LastSeenAt
-	}
-	w.s.cfg.Publisher.Publish(StreamFleet, e)
 }
 
 // writeLatest writes the newest state of each drone with one not yet
@@ -404,7 +457,10 @@ func (w *worker) process(m message) {
 		d = &drone{state: fleet.NewDroneState(b.DroneID, s.cfg.DedupKeys)}
 		w.drones[b.DroneID] = d
 		// Readers only ever find a published view, never an empty pointer.
-		s.storeView(d.state.View())
+		v := d.state.View()
+		d.version = wallUTC(now)
+		v.UpdatedAt = d.version
+		s.storeView(v)
 		row.Create, row.Home = true, b.HomeLocation
 	}
 	// Counted once done, so Stats shows only batches fully applied.
@@ -414,12 +470,12 @@ func (w *worker) process(m message) {
 	if !wasOnline {
 		// Any batch, a repeat or all backlog included, brings it Online.
 		row.Status = fleet.Online
-		defer func() { w.publishPresence(d.state.View()) }()
 	}
 	if !accepted {
 		s.dupBatches.Add(1)
-		w.publishView(d.state)
+		v := w.publishView(d, now)
 		w.writeRow(row)
+		s.cfg.Publisher.Publish(StreamFleet, DeltaOf(v)) // its last seen time moved
 		return
 	}
 	d.state.NoteDropped(b.BootID, b.Dropped)
@@ -453,7 +509,7 @@ func (w *worker) process(m message) {
 			s.cfg.Publisher.Publish(StreamTelemetry, FrameEvent{DroneID: b.DroneID, BootID: b.BootID, TelemetryFrame: f.TelemetryFrame})
 		}
 	}
-	v := w.publishView(d.state)
+	v := w.publishView(d, now)
 	// Only the boot holding the latest frame speaks for the firmware: a late
 	// batch of a boot left behind carries the old one.
 	if (v.Latest == nil || v.Latest.BootID == b.BootID) && b.FirmwareVer != d.firmware {
@@ -463,6 +519,7 @@ func (w *worker) process(m message) {
 		row.Latest, d.rowAt, d.dirty = v.Latest, now, false
 	}
 	w.writeRow(row)
+	s.cfg.Publisher.Publish(StreamFleet, DeltaOf(v))
 }
 
 // logClockSkew stores and streams a CRITICAL server log for b's drone:
@@ -498,12 +555,26 @@ func (w *worker) writeRow(row DroneRow) {
 	}
 }
 
-func (w *worker) publishView(d *fleet.DroneState) *fleet.DroneView {
-	v := d.View()
+// publishView makes d's current state its readers' view, with a version
+// after the previous one: now, or just past the previous version if the
+// clock has not moved on.
+func (w *worker) publishView(d *drone, now time.Time) *fleet.DroneView {
+	// Compared and sent as wall time in UTC: a version must keep increasing
+	// as clients see it, even if the wall clock steps back.
+	now = wallUTC(now)
+	if !now.After(d.version) {
+		now = d.version.Add(time.Nanosecond)
+	}
+	d.version = now
+	v := d.state.View()
+	v.UpdatedAt = now
 	p, _ := w.s.views.Load(v.DroneID)
 	p.(*atomic.Pointer[fleet.DroneView]).Store(v) //nolint:forcetypeassert // only these are stored
 	return v
 }
+
+// wallUTC returns t's wall time in UTC, without the monotonic reading.
+func wallUTC(t time.Time) time.Time { return t.Round(0).UTC() }
 
 // storeView makes v the first view of its drone.
 func (s *Shards) storeView(v *fleet.DroneView) {

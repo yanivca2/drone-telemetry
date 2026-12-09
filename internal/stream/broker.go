@@ -239,15 +239,22 @@ func (b *Broker) Publish(stream string, data any) {
 	if f, ok := data.(Filterable); ok {
 		droneID, level, source = f.FilterFields()
 	}
+	keys := []string{""}
+	if droneID != "" {
+		keys = append(keys, droneID)
+	}
+	b.publishTo(stream, keys, level, source, data)
+}
+
+// publishTo sends data to the subscriptions on stream indexed under keys
+// (drone IDs, or "" for those taking every drone) that match level and
+// source.
+func (b *Broker) publishTo(stream string, keys []string, level, source string, data any) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	byDrone := b.index[stream]
 	if len(byDrone) == 0 {
 		return
-	}
-	keys := []string{""}
-	if droneID != "" {
-		keys = append(keys, droneID)
 	}
 	var raw json.RawMessage
 	for _, key := range keys {
