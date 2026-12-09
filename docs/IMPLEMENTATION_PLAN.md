@@ -457,7 +457,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   A pure state-machine package for the five states. `POST /api/drones/{id}/commands` validates the type and parameters (interval 200–60,000 ms), honours `Idempotency-Key`, sets `expires_at = now + COMMAND_TIMEOUT` and answers `202`. Add `GET /api/commands/{id}` and `GET /api/drones/{id}/commands?limit=20`.
 
   *Done when:* tests cover validation and a repeated `Idempotency-Key`. *Commit:* `feat(commands): command model and create API`
-- [ ] **E9.2 Long-poll delivery**
+- [x] **E9.2 Long-poll delivery**
 
   `GET /v1/agents/{id}/commands?wait=25s` returns the drone's unexpired `PENDING` commands, oldest first, or an empty list after 25 s. A new command wakes a waiting poll through a per-drone signal channel. Handing out a command does not change its state.
 

@@ -90,10 +90,8 @@ const (
 )
 
 // Params are a command's parameters: interval_ms for Set Reporting
-// Interval, none for Return to Base.
-type Params struct {
-	IntervalMS *int `json:"interval_ms,omitempty"`
-}
+// Interval, none for Return to Base. Agents receive them as they are.
+type Params = contract.CommandParams
 
 // ErrInvalid marks a command the server refuses to create.
 var ErrInvalid = errors.New("invalid command")

@@ -35,7 +35,7 @@ type apiDB struct {
 	logs     api.LogSearch
 	resolved api.ResolvedAlerts
 	status   api.AlertStatus
-	commands api.CommandService
+	commands *commands.Service // also serves the agents' long-polls
 }
 
 // Config holds the server's settings (central server design, "Configuration").
@@ -74,6 +74,8 @@ type Config struct {
 	AlertRulesFile    string          // ALERT_RULES_FILE: the alert rules (alerts.yaml)
 	AlertPublish      time.Duration   // ALERT_PUBLISH_INTERVAL: least time between two published updates of one open alert
 	CommandTimeout    time.Duration   // COMMAND_TIMEOUT: deadline for a command to reach a final state
+	CommandPollWait   time.Duration   // COMMAND_POLL_WAIT: how long an agent's long-poll waits when it names no wait
+	CommandPollMax    time.Duration   // COMMAND_POLL_MAX_WAIT: the longest wait an agent's long-poll may name
 	ShutdownTimeout   time.Duration   // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
 	LogLevel          string          // LOG_LEVEL: debug, info, warn or error; debug logs every batch
 }
@@ -122,6 +124,8 @@ func loadConfig(env *config.Env) (Config, error) {
 		AlertRulesFile:    env.String("ALERT_RULES_FILE", "/config/alerts.yaml"),
 		AlertPublish:      env.Duration("ALERT_PUBLISH_INTERVAL", shard.DefaultAlertPublishInterval),
 		CommandTimeout:    env.Duration("COMMAND_TIMEOUT", commands.DefaultTimeout),
+		CommandPollWait:   env.Duration("COMMAND_POLL_WAIT", commands.DefaultPollWait),
+		CommandPollMax:    env.Duration("COMMAND_POLL_MAX_WAIT", commands.DefaultMaxPollWait),
 		ShutdownTimeout:   env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 	}
@@ -130,6 +134,9 @@ func loadConfig(env *config.Env) (Config, error) {
 		// The writer takes rows up to the start of the PARTITIONS_AHEAD-th
 		// hour ahead; an item ingest lets through must fit before it.
 		err = errors.Join(err, fmt.Errorf("CLOCK_SKEW_MAX=%v: want at most PARTITIONS_AHEAD-1 hours (%v)", cfg.ClockSkewMax, ahead))
+	}
+	if cfg.CommandPollWait > cfg.CommandPollMax {
+		err = errors.Join(err, fmt.Errorf("COMMAND_POLL_WAIT=%v: want at most COMMAND_POLL_MAX_WAIT (%v)", cfg.CommandPollWait, cfg.CommandPollMax))
 	}
 	if cfg.PartitionUpkeep >= time.Hour {
 		// The writer's window counts on partitions made within the last hour.
@@ -188,6 +195,7 @@ func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /v1/ingest", ingester)
+	mux.Handle("/v1/agents/", commands.NewAgentHandler(db.commands, logger))
 	mux.Handle("GET /ws", broker)
 	mux.Handle("/api/", api.New(api.Config{
 		Fleet: shards, Rules: rules, Area: db.area, Resolved: db.resolved, Status: db.status, Logs: db.logs, Commands: db.commands, PageSize: cfg.APIPageSize, DBTimeout: cfg.APIDBTimeout, LogLimitMax: cfg.APILogLimitMax,
@@ -343,7 +351,8 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			return store.AlertStatus(ctx, pool, id)
 		},
 		commands: commands.New(commands.Config{
-			Store: store.Commands{Pool: pool}, Publisher: broker, Timeout: cfg.CommandTimeout, Clock: clock.Real(),
+			Store: store.Commands{Pool: pool}, Publisher: broker, Timeout: cfg.CommandTimeout,
+			PollWait: cfg.CommandPollWait, MaxPollWait: cfg.CommandPollMax, QueryTimeout: cfg.APIDBTimeout, Clock: clock.Real(),
 		}),
 	}
 	// The shards loaded every drone and open alert before they were made:
@@ -368,6 +377,9 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	ready.Store(false)
 	// Agents keep what they have not had accepted and resend it later.
 	ingester.Drain()
+	// Waiting long-polls answer at once with no commands, so they do not
+	// hold the HTTP server's shutdown; the agents ask again.
+	db.commands.Stop()
 
 	// ctx is already canceled; keep its values but not its cancellation.
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)

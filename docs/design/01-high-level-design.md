@@ -241,6 +241,7 @@ Four containers start with one command, `docker compose up --build`. Health chec
 | `TELEMETRY_INTERVAL` | simulator | `1s` | Default reporting interval |
 | `OFFLINE_AFTER` | server | `10s` | Silence after which a drone is Offline |
 | `COMMAND_TIMEOUT` | server | `30s` | Deadline for a command to reach a final state |
+| `COMMAND_POLL_WAIT` / `COMMAND_POLL_MAX_WAIT` | server | `25s` / `60s` | How long an agent's command long-poll waits when it names no `wait`, and the longest `wait` it may name |
 | `ALERT_RULES_FILE` | server | `/config/alerts.yaml` | Thresholds and hysteresis per rule |
 | `ALERT_PUBLISH_INTERVAL` | server | `5s` | Least time between two published updates of one open alert |
 | `SHARD_COUNT` | server | `32` | Shard workers that own drones |

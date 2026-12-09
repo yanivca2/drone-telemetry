@@ -168,7 +168,7 @@ A command stays Pending until the agent confirms receipt, then Delivered until t
 **Lifecycle**
 
 1. **Create.** `POST /api/drones/{id}/commands` validates the type and parameters, inserts a `PENDING` row with `expires_at = now + COMMAND_TIMEOUT`, publishes it, and answers `202`. Commands to an Offline drone are accepted; the dashboard warns that they may time out.
-2. **Deliver.** The agent's long-poll returns the drone's unexpired `PENDING` commands, oldest first. A new command wakes a waiting long-poll through an in-memory signal channel per drone. Handing a command out does *not* change its state: on a flaky network the response can be lost, so only the agent's `received` report counts.
+2. **Deliver.** The agent's long-poll returns the drone's unexpired `PENDING` commands, oldest first, at once if there are any; otherwise it waits up to `wait` (at most `COMMAND_POLL_MAX_WAIT`; `COMMAND_POLL_WAIT` if not given) and answers with an empty list. A new command wakes a waiting long-poll through an in-memory signal channel per drone. When shutdown begins, waiting long-polls answer at once with an empty list, so they never hold it up. Handing a command out does *not* change its state: on a flaky network the response can be lost, so only the agent's `received` report counts.
 3. **Report.** The agent's result posts move the command forward with guarded updates. A repeat or a late result matches zero rows and changes nothing.
 4. **Sweep.** Every 1 s, open commands past `expires_at` become `TIMED_OUT`.
 
@@ -298,6 +298,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `DEDUP_KEYS` | `2048` | `(boot_id, seq)` keys each drone remembers per stream for item dedup |
 | `DRONE_ROW_INTERVAL` | `5s` | Least time between writes of a drone's latest frame and location to its row |
 | `COMMAND_TIMEOUT` | `30s` | Deadline to reach a final state |
+| `COMMAND_POLL_WAIT` / `COMMAND_POLL_MAX_WAIT` | `25s` / `60s` | How long an agent's long-poll waits without a `wait`, and the longest `wait` it may name; each of its database queries takes at most `API_DB_TIMEOUT` |
 | `ALERT_RULES_FILE` | `/config/alerts.yaml` | Alert rules |
 | `ALERT_PUBLISH_INTERVAL` | `5s` | Least time between two published updates of one open alert |
 | `WS_CLIENT_BUFFER` / `WS_LOG_RATE` | `1024` / `200/s` | Per-client buffer, and the log lines one `logs` subscription is sent per second (the first that many of each one-second window; the rest are reported as `skipped`) |

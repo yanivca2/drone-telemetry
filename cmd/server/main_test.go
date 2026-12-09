@@ -146,7 +146,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.WSPingInterval != 15*time.Second || cfg.WSWriteTimeout != 10*time.Second || cfg.WSMaxSubs != 64 ||
 		cfg.FleetDeltas != 250*time.Millisecond || cfg.FleetSummary != time.Second || cfg.APIPageSize != 100 || cfg.APIDBTimeout != 5*time.Second || cfg.WSLogRate != 200 || cfg.APILogLimitMax != 1000 ||
 		cfg.AlertRulesFile != "/config/alerts.yaml" || cfg.AlertPublish != 5*time.Second ||
-		cfg.CommandTimeout != 30*time.Second {
+		cfg.CommandTimeout != 30*time.Second || cfg.CommandPollWait != 25*time.Second || cfg.CommandPollMax != time.Minute {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {
@@ -155,6 +155,10 @@ func TestLoadConfig(t *testing.T) {
 	if _, err = loadConfig(config.FromMap(map[string]string{"PARTITION_UPKEEP_INTERVAL": "1h"})); err == nil ||
 		!strings.Contains(err.Error(), "less than 1h") {
 		t.Fatalf("an hourly upkeep interval: err = %v, want it refused", err)
+	}
+	if _, err = loadConfig(config.FromMap(map[string]string{"COMMAND_POLL_WAIT": "61s"})); err == nil ||
+		!strings.Contains(err.Error(), "COMMAND_POLL_MAX_WAIT") {
+		t.Fatalf("a default wait past the longest: err = %v, want it refused", err)
 	}
 	// An item ingest takes must fit before the last hour made ahead.
 	if _, err = loadConfig(config.FromMap(map[string]string{"PARTITIONS_AHEAD": "1"})); err == nil ||

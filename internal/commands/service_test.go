@@ -16,9 +16,10 @@ import (
 
 // memStore is a Store in memory, keeping idempotency keys per drone.
 type memStore struct {
-	mu   sync.Mutex
-	cmds []Command
-	err  error
+	mu    sync.Mutex
+	cmds  []Command
+	err   error
+	looks int // Pending calls
 }
 
 func (m *memStore) Create(_ context.Context, c Command) (Command, bool, error) {
@@ -59,6 +60,22 @@ func (m *memStore) Recent(_ context.Context, droneID string, limit int) ([]Comma
 		}
 	}
 	return out, m.err
+}
+
+func (m *memStore) Pending(_ context.Context, droneID string, now time.Time) ([]Command, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.looks++
+	if m.err != nil {
+		return nil, m.err
+	}
+	var out []Command
+	for _, c := range m.cmds {
+		if c.DroneID == droneID && c.Status == StatusPending && c.ExpiresAt.After(now) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }
 
 type published struct {
@@ -178,7 +195,8 @@ func TestGetAndRecentReadTheStore(t *testing.T) {
 func TestNewAppliesDefaults(t *testing.T) {
 	t.Parallel()
 	s := New(Config{})
-	if s.cfg.Timeout != DefaultTimeout || s.cfg.Clock != clock.Real() {
+	if s.cfg.Timeout != DefaultTimeout || s.cfg.Clock != clock.Real() || s.cfg.PollWait != DefaultPollWait ||
+		s.cfg.MaxPollWait != DefaultMaxPollWait || s.cfg.QueryTimeout != DefaultQueryTimeout {
 		t.Fatalf("defaults %+v", s.cfg)
 	}
 }

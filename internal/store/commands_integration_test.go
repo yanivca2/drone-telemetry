@@ -163,3 +163,40 @@ func TestCommandsReportDatabaseErrors(t *testing.T) {
 		t.Fatalf("create on a canceled context = %v", err)
 	}
 }
+
+// Pending lists a drone's unexpired Pending commands, oldest first.
+func TestCommandsPending(t *testing.T) {
+	t.Parallel()
+	pool, _ := migrated(t)
+	mustExec(t, pool, `INSERT INTO drones (drone_id, firmware_ver, home_location) VALUES
+		('drn-0001', '1.0', point(4.9, 52.3)), ('drn-0002', '1.0', point(4.9, 52.3))`)
+	s := Commands{Pool: pool}
+	ctx := t.Context()
+	create := func(drone string, at time.Time) string {
+		c := pendingCommand(drone, "", at)
+		if _, _, err := s.Create(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+		return c.ID
+	}
+	expired := create("drn-0001", at0.Add(-31*time.Second)) // expires at at0-1s
+	newer := create("drn-0001", at0.Add(2*time.Second))
+	older := create("drn-0001", at0.Add(time.Second))
+	delivered := create("drn-0001", at0)
+	create("drn-0002", at0)
+	mustExec(t, pool, `UPDATE commands SET status = 'DELIVERED' WHERE command_id = $1`, delivered)
+
+	got, err := s.Pending(ctx, "drn-0001", at0)
+	if err != nil || len(got) != 2 || got[0].ID != older || got[1].ID != newer {
+		t.Fatalf("pending = %+v, %v; want [%s %s], not expired %s or delivered %s", got, err, older, newer, expired, delivered)
+	}
+	// Exactly at its expiry a command is expired.
+	if got, _ := s.Pending(ctx, "drn-0001", at0.Add(31*time.Second)); len(got) != 1 || got[0].ID != newer {
+		t.Fatalf("at older's expiry = %+v", got)
+	}
+	ctx2, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := s.Pending(ctx2, "drn-0001", at0); err == nil {
+		t.Fatal("no error on a canceled context")
+	}
+}

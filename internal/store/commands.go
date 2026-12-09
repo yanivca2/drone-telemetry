@@ -81,6 +81,19 @@ func (s Commands) Recent(ctx context.Context, droneID string, limit int) ([]comm
 	return found, nil
 }
 
+// Pending returns a drone's Pending commands that expire after now, oldest
+// first, through the partial index commands_open.
+func (s Commands) Pending(ctx context.Context, droneID string, now time.Time) ([]commands.Command, error) {
+	rows, _ := s.Pool.Query(ctx, `SELECT `+commandColumns+` FROM commands
+		WHERE drone_id = $1 AND status = 'PENDING' AND expires_at > $2
+		ORDER BY created_at, command_id`, droneID, now)
+	found, err := pgx.CollectRows(rows, scanCommand)
+	if err != nil {
+		return nil, fmt.Errorf("store: pending commands: %w", err)
+	}
+	return found, nil
+}
+
 // scanCommand reads a row of commandColumns.
 func scanCommand(row pgx.CollectableRow) (commands.Command, error) {
 	var c commands.Command

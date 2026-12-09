@@ -75,6 +75,10 @@ func (s *commandStore) Recent(_ context.Context, droneID string, limit int) ([]c
 	return out, s.err
 }
 
+func (s *commandStore) Pending(context.Context, string, time.Time) ([]commands.Command, error) {
+	return nil, nil // the agents' long-poll is not part of this API
+}
+
 func commandAPI(f *fakeCommands) http.Handler {
 	return New(Config{Fleet: testFleet(), Commands: f, PageSize: 100})
 }
