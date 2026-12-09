@@ -10,6 +10,7 @@ but only required by the full run.
 | Drill | What it shows |
 | --- | --- |
 | `smoke.sh` | The stack comes up and a kernel log line reaches a WebSocket client within 30 s |
+| `ingest.sh` | Every drone the simulator runs (1,000 by default) has telemetry in PostgreSQL within 120 s, and no telemetry frame or log line is stored twice (one row per `drone_id`, `boot_id`, `seq`). Settings: `DRONES` (default: the control API's drone count), `LIMIT` (120), `CONTROL_URL`, `COMPOSE` |
 | `control.sh` | Through the simulator's control API, a killed drone stops sending and a revived one sends again under a new `boot_id` |
 | `backpressure.sh` | Under a log storm and a 60 s server outage, a drone sheds DEBUG logs and counts each drop, every ERROR and CRITICAL log of every drone arrives once the server is back, and the simulator's memory stays flat |
 

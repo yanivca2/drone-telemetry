@@ -54,37 +54,70 @@ test("a killed kernel generator shows a WARN line and logs resume within 5 s", a
   test.skip(!!process.env.BASE_URL && !process.env.E2E_DOCKER, "needs the local Compose stack (set E2E_DOCKER=1 to force)");
   test.setTimeout(90_000);
 
+  // With the full fleet, thousands of lines a second pass through the
+  // 200-line list, so a line may stay on the page for well under a second.
+  // Record every drn-0001 line as it is rendered, in arrival order, and check
+  // the record rather than what happens to be on screen.
+  await page.addInitScript(() => {
+    const seen: string[] = [];
+    (window as unknown as { droneLines: string[] }).droneLines = seen;
+    new MutationObserver((records) => {
+      const added: string[] = [];
+      for (const r of records) {
+        for (const node of r.addedNodes) {
+          if (node instanceof HTMLLIElement && node.closest('ol[aria-label="Log lines"]')) {
+            const text = node.textContent ?? "";
+            if (text.includes("drn-0001")) added.push(text);
+          }
+        }
+      }
+      seen.push(...added.reverse()); // the list is newest first
+    }).observe(document, { childList: true, subtree: true });
+  });
+  const recorded = () => page.evaluate(() => (window as unknown as { droneLines: string[] }).droneLines.slice());
+
   await page.goto("/");
   await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
-  const lines = page.getByRole("list", { name: "Log lines" }).getByRole("listitem").filter({ hasText: "drn-0001" });
-  await expect(lines.first()).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => (await recorded()).length, { message: "a drn-0001 line", timeout: 30_000 }).toBeGreaterThan(0);
 
   await expect.poll(generatorRunning, { message: "drn-0001's generator is running", timeout: 10_000 }).toBe(true);
+  const from = (await recorded()).length; // lines before the kill
   const killedAt = Date.now();
   killGenerator();
+  const since = async () => (await recorded()).slice(from);
   try {
-    // The list is newest first.
-    const warn = lines.filter({ hasText: "WARN" }).filter({ hasText: "kernel source disconnected" });
-    await expect(warn.first()).toBeVisible({ timeout: 10_000 });
+    await expect
+      .poll(async () => (await since()).some((t) => t.includes("WARN") && t.includes("kernel source disconnected")), {
+        message: "drn-0001's WARN line",
+        timeout: 10_000,
+      })
+      .toBe(true);
 
-    // The agent reports how long the kernel was gone. Read the line at once:
-    // with many drones, the 200-line cap can soon push it out of the list.
-    const back = lines.filter({ hasText: /kernel source reconnected after \d/ });
-    await expect(back.first()).toBeVisible({ timeout: 10_000 });
-    const text = (await back.first().textContent({ timeout: 1_000 })) ?? "";
+    // The agent reports how long the kernel was gone.
+    await expect
+      .poll(async () => (await since()).some((t) => /kernel source reconnected after \d/.test(t)), {
+        message: "drn-0001's reconnect line",
+        timeout: 10_000,
+      })
+      .toBe(true);
+    const text = (await since()).find((t) => /kernel source reconnected after \d/.test(t)) ?? "";
     const gone = reconnectMillis(text);
     expect(Number.isFinite(gone), `outage parsed from "${text}"`).toBe(true);
     expect(gone, "the agent's own measure of the outage").toBeLessThan(5_000);
 
-    // Then a newer line from drn-0001 that is not the agent's: it sits above
-    // the reconnect line. This relies on v0 shipping one batch at a time in
-    // order, and on the page not showing the source; revisit with E4 and E7.
-    await expect(async () => {
-      const texts = await lines.allTextContents();
-      const at = texts.findIndex((t) => /kernel source reconnected after/.test(t));
-      expect(at, "a line after the reconnect").toBeGreaterThan(0);
-      expect(texts.slice(0, at).some((t) => !/kernel source/.test(t))).toBe(true);
-    }).toPass({ timeout: 5_000 });
+    // Then a newer line from drn-0001 that is not the agent's. This relies on
+    // v0 shipping one batch at a time in order, and on the page not showing
+    // the source; revisit with E4 and E7.
+    await expect
+      .poll(
+        async () => {
+          const texts = await since();
+          const at = texts.findIndex((t) => /kernel source reconnected after/.test(t));
+          return at >= 0 && texts.slice(at + 1).some((t) => !/kernel source/.test(t));
+        },
+        { message: "a kernel line after the reconnect", timeout: 5_000 },
+      )
+      .toBe(true);
     // Done when: logs resume within 5 s of the kill (plus a second for the
     // trip through server and browser).
     expect(Date.now() - killedAt, "ms from the kill to resumed kernel lines on the page").toBeLessThan(6_000);

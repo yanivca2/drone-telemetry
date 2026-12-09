@@ -47,14 +47,14 @@ Docker Compose runs four containers from `deploy/docker-compose.yml`: PostgreSQL
 
 ```sh
 make up       # build and start everything; returns once every service is healthy
-make e2e      # end-to-end drills: smoke, control (kill/revive), backpressure (storm + 60 s server outage), browser tests; see tests/e2e/README.md
+make e2e      # end-to-end drills: smoke, ingest (1,000 drones, no duplicates), control (kill/revive), backpressure (storm + 60 s server outage), browser tests; see tests/e2e/README.md
 make e2e-quick # the same with a 20 s outage, for local iteration (DEBUG shedding reported, not required)
 make logs     # follow the logs
 make down     # stop, keeping the data
 make reset    # stop and delete the data volume
 ```
 
-Then open the dashboard at http://localhost:3000: kernel log lines from the simulated drones `drn-0001` … `drn-0010` arrive live (`DRONE_COUNT` and `DRONE_ID_OFFSET` in `deploy/.env` set how many and from which number). The server listens on http://localhost:8080 (`/healthz`, `/v1/ingest`, `/ws`). On every start it first brings the database schema up to date: plain SQL migrations in `internal/store/migrations`, built into the server binary and applied with `golang-migrate` (an already up-to-date database is left as it is).
+Then open the dashboard at http://localhost:3000: kernel log lines from the simulated drones `drn-0001` … `drn-1000` arrive live (`DRONE_COUNT` and `DRONE_ID_OFFSET` in `deploy/.env` set how many and from which number; set a smaller `DRONE_COUNT` in the untracked `deploy/.env.local` for a lighter run). The server listens on http://localhost:8080 (`/healthz`, `/v1/ingest`, `/ws`). On every start it first brings the database schema up to date: plain SQL migrations in `internal/store/migrations`, built into the server binary and applied with `golang-migrate` (an already up-to-date database is left as it is).
 
 The simulator's control API listens on http://localhost:9090 (reachable from this machine only):
 

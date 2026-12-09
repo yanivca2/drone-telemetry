@@ -82,6 +82,8 @@ The tests for the kernel header and the mock generator live in `kernel/tests`. E
 
 - `tests/e2e/smoke.sh` runs `make up`, checks `/healthz`, and waits until a WebSocket client receives a log line, all within 30 s. The client is `tests/e2e/wswait`, a small Go program you can also run on its own: `go run ./tests/e2e/wswait -stream telemetry`.
 
+- `tests/e2e/ingest.sh` waits until PostgreSQL holds telemetry from every drone the simulator runs (1,000 by default) and checks that no `(drone_id, boot_id, seq)` appears twice in `telemetry` or `logs`.
+
 - `web/e2e/kernel-restart.drill.spec.ts` kills drn-0001's C generator inside the simulator container (`pkill -KILL`, like a crash). The page must show the agent's WARN line ("kernel source disconnected"), then its "reconnected after …" line with an outage under 5 s, then new kernel lines, all within 5 s of the kill.
 
 Browser drills that break part of the stack are named `*.drill.spec.ts`. Playwright runs them in their own `drills` project, after every other browser test and one at a time, so they never disturb the others.

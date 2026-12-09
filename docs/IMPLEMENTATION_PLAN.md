@@ -315,7 +315,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Create a drone's row on first sight. Write its latest frame and `location` at most every 5 s. On `SIGTERM`: answer `503`, drain the inboxes, flush the writer and close WebSockets with code 1001, all within 10 s.
 
   *Done when:* a test sends `SIGTERM` mid-load and finds no accepted batch lost. *Commit:* `feat(server): drone rows and graceful shutdown`
-- [ ] **E5.8 Scale to 1,000 drones \[E2E\]**
+- [x] **E5.8 Scale to 1,000 drones \[E2E\]**
 
   Set `DRONE_COUNT=1000` in `deploy/.env`. Add `tests/e2e/ingest.sh`, which waits until the database holds telemetry from 1,000 distinct drones and checks that no key appears twice. With every drone on the C generator, record the simulator's memory, CPU and process count in `tests/load/RESULTS.md`. If 1,000 generator processes are too heavy for a laptop, switch to the edge layer doc's one-process alternative rather than lowering the default.
 
