@@ -214,6 +214,8 @@ Every setting is an environment variable with a CLI flag of the same name, and t
 | `RING_HIGH` / `RING_LOW` / `RING_TELEMETRY` | `50000` / `10000` / `600` | Ring sizes |
 | `RING_LOW_DEBUG_PCT` | `80` | The low-priority ring refuses DEBUG above this percentage full |
 | `RETRY_BACKOFF_BASE` / `RETRY_BACKOFF_MAX` | `250ms` / `30s` | Retry backoff: full jitter, doubling from the base up to the maximum |
+| `COMMAND_POLL_WAIT` | `25s` | How long each command long-poll waits (the server reads the same setting) |
+| `COMMAND_DEDUP_IDS` / `COMMAND_DEDUP_TTL` | `1000` / `10m` | The recent command IDs each agent remembers, so a command delivered again runs once |
 | `SIM_SEED` | `42` | Seed for all randomness |
 | `CONTROL_ADDR` | `:9090` | Control API address |
 

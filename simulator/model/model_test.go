@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -291,5 +292,79 @@ func TestTransitionsAreRecordedWhateverTheStepSize(t *testing.T) {
 	}
 	if got := coarse.TakeTransitions(); got != nil {
 		t.Fatalf("transitions taken twice: %+v", got)
+	}
+}
+
+// stepUntil steps d one second at a time until its status is want, for at
+// most limit, and reports whether it got there.
+func stepUntil(d *Drone, want string, limit time.Duration) bool {
+	for range int(limit / time.Second) {
+		if d.Snapshot().Status == want {
+			return true
+		}
+		d.Step(time.Second)
+	}
+	return d.Snapshot().Status == want
+}
+
+// Return to Base turns a flying drone home at once, as a recorded status
+// change; it then lands, charges and goes on as after any return.
+func TestReturnToBaseFromFlight(t *testing.T) {
+	d := New("drn-0001", 42)
+	if !stepUntil(d, contract.StatusFlying, time.Hour) {
+		t.Fatal("never took off")
+	}
+	d.Step(30*time.Second + 400*time.Millisecond) // in flight, between grid points
+	d.TakeTransitions()
+	battery := d.Snapshot().BatteryPct
+	if err := d.ReturnToBase(); err != nil {
+		t.Fatal(err)
+	}
+	if s := d.Snapshot(); s.Status != contract.StatusReturning {
+		t.Fatalf("status %s after Return to Base", s.Status)
+	}
+	tr := d.TakeTransitions()
+	if len(tr) != 1 || tr[0].From != contract.StatusFlying || tr[0].To != contract.StatusReturning ||
+		tr[0].At != d.elapsed+d.sincePrev || tr[0].BatteryPct != battery {
+		t.Fatalf("transitions %+v", tr)
+	}
+	// Asking again while returning changes nothing.
+	if err := d.ReturnToBase(); err != nil || len(d.TakeTransitions()) != 0 {
+		t.Fatalf("again: %v", err)
+	}
+	if !stepUntil(d, contract.StatusCharging, time.Hour) {
+		t.Fatal("never got home")
+	}
+	if s := d.Snapshot(); math.Abs(s.Lat-d.homeLat) > 1e-9 || math.Abs(s.Lon-d.homeLon) > 1e-9 {
+		t.Fatalf("charging at %v,%v; home is %v,%v", s.Lat, s.Lon, d.homeLat, d.homeLon)
+	}
+	// While charging it refuses.
+	if err := d.ReturnToBase(); !errors.Is(err, ErrCharging) {
+		t.Fatalf("while charging: %v", err)
+	}
+	// After that it flies on as usual.
+	checkInvariants(t, d, 2*time.Hour, time.Second)
+}
+
+// An idle drone at its base returns at once and starts charging.
+func TestReturnToBaseWhileIdle(t *testing.T) {
+	d := New("drn-0002", 42)
+	if d.Snapshot().Status != contract.StatusIdle {
+		t.Fatalf("starts %s", d.Snapshot().Status)
+	}
+	if err := d.ReturnToBase(); err != nil {
+		t.Fatal(err)
+	}
+	d.Step(2 * time.Second)
+	if s := d.Snapshot().Status; s != contract.StatusCharging {
+		t.Fatalf("status %s two seconds after returning from base", s)
+	}
+}
+
+func TestReturnToBaseRefusesWithAnEmptyBattery(t *testing.T) {
+	d := New("drn-0003", 42)
+	d.prev.battery, d.next.battery = 4, 4
+	if err := d.ReturnToBase(); !errors.Is(err, ErrBatteryLow) || d.Snapshot().Status != contract.StatusIdle {
+		t.Fatalf("err = %v, status %s", err, d.Snapshot().Status)
 	}
 }

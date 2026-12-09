@@ -145,9 +145,9 @@ func TestFleetStopsWhileStaggering(t *testing.T) {
 	}
 }
 
-func TestFleetClientKeepsTwoIdleConnectionsPerDrone(t *testing.T) {
+func TestFleetClientKeepsThreeIdleConnectionsPerDrone(t *testing.T) {
 	tr, ok := newFleetClient(100).Transport.(*http.Transport)
-	if !ok || tr.MaxIdleConns != 200 || tr.MaxIdleConnsPerHost != 200 {
+	if !ok || tr.MaxIdleConns != 300 || tr.MaxIdleConnsPerHost != 300 {
 		t.Fatalf("transport = %+v", tr)
 	}
 }

@@ -467,7 +467,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `POST /v1/agents/{id}/commands/{cid}/result` with guarded updates: `received` moves Pending to Delivered; `completed` or `failed` is accepted from Pending or Delivered. A report that matches zero rows goes to `late_result` and is counted. A 1 s sweeper moves expired commands to Timed Out. Every transition is published on the `commands` stream.
 
   *Done when:* tests show a late result after Timed Out changes nothing. *Commit:* `feat(commands): reports, guarded transitions and sweeper`
-- [ ] **E9.4 Agent command poller**
+- [x] **E9.4 Agent command poller**
 
   A long-poll loop per drone. A recent-ID set (1,000 IDs, 10 minutes) prevents running a command twice. Commands past `expires_at` are refused. Return to Base switches the model to RETURNING; Set Reporting Interval changes the ticker. The agent reports `received`, then `completed` or `failed`, retrying with backoff.
 

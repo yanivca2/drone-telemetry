@@ -105,6 +105,10 @@ func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 	if cfg.Agent.Sensors == nil {
 		cfg.Agent.Sensors = newModelSensors(model.New(cfg.Agent.DroneID, cfg.Seed))
 	}
+	if act, ok := cfg.Agent.Sensors.(agent.Actuator); ok && cfg.Agent.Actuator == nil {
+		// The drone model obeys commands as well as reporting its state.
+		cfg.Agent.Actuator = act
+	}
 	if cfg.OnReady != nil {
 		var once sync.Once
 		next := cfg.Agent.OnKernelConnect

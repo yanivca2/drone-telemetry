@@ -59,6 +59,13 @@ type Config struct {
 	// RETRY_BACKOFF_MAX: a failed batch is resent after a random wait up to
 	// the base, doubling per attempt up to the maximum.
 	RetryBackoffBase, RetryBackoffMax time.Duration
+	// CommandPollWait is COMMAND_POLL_WAIT: how long each drone's command
+	// long-poll waits; CommandDedupIDs and CommandDedupTTL are
+	// COMMAND_DEDUP_IDS and COMMAND_DEDUP_TTL: the recent command IDs each
+	// agent remembers so it runs a command only once.
+	CommandPollWait time.Duration
+	CommandDedupIDs int
+	CommandDedupTTL time.Duration
 	// FleetMix is FLEET_MIX: the scenarios' shares of the fleet, in percent.
 	FleetMix []simulator.Share
 	// Scenario is the --scenario flag: every drone's scenario, in place of
@@ -91,6 +98,9 @@ func loadConfig(env *config.Env) (Config, error) {
 		BatchMaxWait:      env.Duration("BATCH_MAX_WAIT", agent.DefaultBatchMaxWait),
 		RetryBackoffBase:  env.Duration("RETRY_BACKOFF_BASE", agent.DefaultRetryBackoffBase),
 		RetryBackoffMax:   env.Duration("RETRY_BACKOFF_MAX", agent.DefaultRetryBackoffMax),
+		CommandPollWait:   env.Duration("COMMAND_POLL_WAIT", agent.DefaultCommandPollWait),
+		CommandDedupIDs:   env.Int("COMMAND_DEDUP_IDS", agent.DefaultCommandDedupIDs, 1),
+		CommandDedupTTL:   env.Duration("COMMAND_DEDUP_TTL", agent.DefaultCommandDedupTTL),
 		ControlAddr:       env.String("CONTROL_ADDR", ":9090"),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 		ReadyFile:         env.String("READY_FILE", ""),
@@ -211,6 +221,10 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			BatchMaxWait:      cfg.BatchMaxWait,
 			RetryBackoffBase:  cfg.RetryBackoffBase,
 			RetryBackoffMax:   cfg.RetryBackoffMax,
+			Commands:          true,
+			CommandPollWait:   cfg.CommandPollWait,
+			CommandDedupIDs:   cfg.CommandDedupIDs,
+			CommandDedupTTL:   cfg.CommandDedupTTL,
 		},
 		Seed:         cfg.SimSeed,
 		KernelRate:   cfg.KernelLogRate,

@@ -184,6 +184,8 @@ func (a *Agent) backoff(attempt int) time.Duration {
 	if attempt < 63 && base <= ceiling>>attempt { // base << attempt fits under the maximum, without overflow
 		ceiling = base << attempt
 	}
+	a.jitterMu.Lock()
+	defer a.jitterMu.Unlock()
 	return time.Duration(a.cfg.Jitter() * float64(ceiling))
 }
 

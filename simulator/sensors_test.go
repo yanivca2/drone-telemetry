@@ -1,6 +1,7 @@
 package simulator
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -85,5 +86,30 @@ func TestModelSensorsReportTheModelsHome(t *testing.T) {
 	lat, lon := d.Home()
 	if got := newModelSensors(d).Home(); got != (contract.Location{Lat: lat, Lon: lon}) {
 		t.Fatalf("Home = %+v, want (%v, %v)", got, lat, lon)
+	}
+}
+
+// The model's sensors carry out Return to Base on the model, brought up to
+// the moment the command runs: the change is timestamped then, however long
+// ago the last reading was, and the next reading shows it.
+func TestModelSensorsReturnToBase(t *testing.T) {
+	m := newModelSensors(model.New("drn-0002", 42)) // starts idle at base
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	m.Read(t0)
+	var act agent.Actuator = m
+	at := t0.Add(5*time.Second + 300*time.Millisecond)
+	if err := act.ReturnToBase(at); err != nil {
+		t.Fatal(err)
+	}
+	r := m.Read(at.Add(200 * time.Millisecond))
+	if r.Status != contract.StatusReturning || len(r.Changes) != 1 || r.Changes[0].To != contract.StatusReturning || !r.Changes[0].At.Equal(at) {
+		t.Fatalf("reading %+v; want the change at %v", r, at)
+	}
+	r = m.Read(at.Add(3 * time.Second))
+	if r.Status != contract.StatusCharging {
+		t.Fatalf("status %s", r.Status)
+	}
+	if err := act.ReturnToBase(at.Add(4 * time.Second)); !errors.Is(err, model.ErrCharging) {
+		t.Fatalf("while charging: %v", err)
 	}
 }

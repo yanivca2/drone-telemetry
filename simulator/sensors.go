@@ -27,6 +27,27 @@ func (m *modelSensors) setAnomalous(on bool) {
 	m.drone.SetAnomalous(on)
 }
 
+// ReturnToBase implements agent.Actuator: the drone model, brought up to
+// now, turns home from there. The next read reports the change.
+func (m *modelSensors) ReturnToBase(now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stepTo(now)
+	return m.drone.ReturnToBase()
+}
+
+// stepTo advances the model to now; the first call starts its clock. The
+// caller holds mu.
+func (m *modelSensors) stepTo(now time.Time) {
+	if m.start.IsZero() {
+		m.start, m.last = now, now
+	}
+	if now.After(m.last) {
+		m.drone.Step(now.Sub(m.last))
+		m.last = now
+	}
+}
+
 // newModelSensors returns sensors backed by drone.
 func newModelSensors(drone *model.Drone) *modelSensors { return &modelSensors{drone: drone} }
 
@@ -54,13 +75,7 @@ func (m *modelSensors) Read(now time.Time) agent.Reading {
 func (m *modelSensors) read(now time.Time) (agent.Reading, []model.Episode) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.start.IsZero() {
-		m.start, m.last = now, now
-	}
-	if now.After(m.last) {
-		m.drone.Step(now.Sub(m.last))
-		m.last = now
-	}
+	m.stepTo(now)
 	s := m.drone.Snapshot()
 	r := agent.Reading{
 		Location:   contract.Location{Lat: s.Lat, Lon: s.Lon},

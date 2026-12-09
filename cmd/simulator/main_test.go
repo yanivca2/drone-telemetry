@@ -62,6 +62,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.RingHigh != 50000 || cfg.RingLow != 10000 || cfg.RingTelemetry != 600 || cfg.RingLowDebugPct != 80 ||
 		cfg.BatchMaxItems != 500 || cfg.BatchMaxBytes != 256<<10 || cfg.BatchMaxWait != time.Second ||
 		cfg.RetryBackoffBase != 250*time.Millisecond || cfg.RetryBackoffMax != 30*time.Second ||
+		cfg.CommandPollWait != 25*time.Second || cfg.CommandDedupIDs != 1000 || cfg.CommandDedupTTL != 10*time.Minute ||
 		fmt.Sprint(cfg.FleetMix) != "[{nominal 85} {anomalous 10} {flaky 5}]" || cfg.Scenario != "" {
 		t.Fatalf("defaults = %+v", cfg)
 	}

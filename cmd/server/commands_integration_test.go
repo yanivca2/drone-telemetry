@@ -3,16 +3,21 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"drone-telemetry/agent"
 	"drone-telemetry/internal/commands"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/testutil"
@@ -297,5 +302,67 @@ func TestReportsAndTheSweeperThroughTheServer(t *testing.T) {
 	}
 	if code, _ := postReport(t, addr, "drn-0003", "6f1c1f5e-0000-4000-8000-0000000000ff", "received"); code != http.StatusNotFound {
 		t.Fatalf("unknown command = %d", code)
+	}
+}
+
+// obeying is a drone that always turns home.
+type obeying struct{ calls atomic.Int32 }
+
+func (o *obeying) ReturnToBase(time.Time) error { o.calls.Add(1); return nil }
+
+type idle struct{}
+
+func (idle) Read(time.Time) agent.Reading {
+	return agent.Reading{Location: contract.Location{Lat: 52.3, Lon: 4.9}, BatteryPct: 80, SignalDBm: -60, MotorTempC: 30, Status: contract.StatusFlying}
+}
+func (idle) Home() contract.Location { return contract.Location{Lat: 52.3, Lon: 4.9} }
+
+// A real agent against the real server: Return to Base sent through the
+// API is collected by the agent's long-poll, run once, and reaches
+// Completed through Delivered, each step on the commands stream.
+func TestAnAgentRunsACommandSentThroughTheAPI(t *testing.T) {
+	cfg := dbConfig(t)
+	addr := startRun(t, cfg)
+	drone := &obeying{}
+	a, err := agent.New(agent.Config{DroneID: "drn-0004", ServerURL: "http://" + addr, TelemetryInterval: 100 * time.Millisecond,
+		RequestTimeout: 5 * time.Second, Sensors: idle{}, Actuator: drone, Commands: true, CommandPollWait: 5 * time.Second,
+		KernelSource: func(context.Context) (io.ReadCloser, error) { return nil, errors.New("no kernel") },
+		Logger:       slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	ws := wstest.Dial(t, "ws://"+addr+"/ws")
+	ws.Subscribe("c", "commands", map[string]string{"drone_id": "drn-0004"})
+	var sent commands.State
+	testutil.Eventually(t, 10*time.Second, func() bool { // until the agent's first batch made the drone's row
+		code, body := sendCommandTo(t, addr, "drn-0004", "", `{"type": "RETURN_TO_BASE"}`)
+		_ = json.Unmarshal(body, &sent)
+		return code == http.StatusAccepted
+	})
+	var seen []commands.Status
+	for len(seen) < 3 {
+		var ev struct {
+			Data commands.State `json:"data"`
+		}
+		ws.ReadJSON(&ev)
+		if ev.Data.CommandID == sent.CommandID {
+			seen = append(seen, ev.Data.Status)
+		}
+	}
+	if seen[0] != commands.StatusPending || seen[1] != commands.StatusDelivered || seen[2] != commands.StatusCompleted {
+		t.Fatalf("stream %v", seen)
+	}
+	if got := getCommand(t, addr, sent.CommandID); got.Status != commands.StatusCompleted || drone.calls.Load() != 1 {
+		t.Fatalf("command %+v, ran %d times", got, drone.calls.Load())
 	}
 }

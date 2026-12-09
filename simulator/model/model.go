@@ -12,6 +12,7 @@
 package model
 
 import (
+	"errors"
 	"hash/fnv"
 	"math"
 	"math/rand/v2"
@@ -284,6 +285,38 @@ func (d *Drone) SetAnomalous(on bool) {
 		}
 	}
 	d.anomalous = on
+}
+
+// minReturnPct is the battery reading below which a drone refuses to
+// return to base (edge layer design, "Command handling"): the anomalous
+// scenario's battery sag can bring it there.
+const minReturnPct = 5.0
+
+// ErrCharging and ErrBatteryLow are why a drone refuses to return to base.
+var (
+	ErrCharging   = errors.New("already charging at base")
+	ErrBatteryLow = errors.New("battery below 5%")
+)
+
+// ReturnToBase switches the drone to RETURNING from now: it flies home,
+// then charges and goes on as after any return. It refuses while CHARGING,
+// or with a battery reading below 5%; a drone already returning stays so.
+// The switch is a status change like any other. It is the one input that
+// is not seeded, so a drone that obeyed it no longer replays the seed.
+func (d *Drone) ReturnToBase() error {
+	switch s := d.Snapshot(); {
+	case s.Status == contract.StatusCharging:
+		return ErrCharging
+	case s.BatteryPct < minReturnPct:
+		return ErrBatteryLow
+	case s.Status == contract.StatusReturning:
+		return nil
+	}
+	d.transitions = append(d.transitions, Transition{
+		At: d.elapsed + d.sincePrev, From: d.prev.status, To: contract.StatusReturning, BatteryPct: d.Snapshot().BatteryPct,
+	})
+	d.prev.status, d.next.status = contract.StatusReturning, contract.StatusReturning
+	return nil
 }
 
 // Anomalous reports whether the drone runs the anomalous scenario.

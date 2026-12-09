@@ -124,6 +124,9 @@ services:
       BATCH_MAX_WAIT: ${BATCH_MAX_WAIT:-1s}
       RETRY_BACKOFF_BASE: ${RETRY_BACKOFF_BASE:-250ms}
       RETRY_BACKOFF_MAX: ${RETRY_BACKOFF_MAX:-30s}
+      COMMAND_POLL_WAIT: ${COMMAND_POLL_WAIT:-25s}
+      COMMAND_DEDUP_IDS: ${COMMAND_DEDUP_IDS:-1000}
+      COMMAND_DEDUP_TTL: ${COMMAND_DEDUP_TTL:-10m}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       READY_FILE: /tmp/simulator.ready
     # The control API (kill, revive, burst, scenario) for drills on this

@@ -238,7 +238,7 @@ func (f *Fleet) SetScenario(id, scenario string) (DroneInfo, error) {
 
 // Run runs every drone until ctx is done. Starts are spread evenly over the
 // first telemetry interval, so the fleet does not send in lockstep. All
-// drones share one HTTP client whose pool keeps two idle connections per
+// drones share one HTTP client whose pool keeps three idle connections per
 // drone. If a drone stops with an error, the whole fleet stops and Run
 // returns the error. Run a fleet once.
 func (f *Fleet) Run(ctx context.Context) error {
@@ -424,13 +424,13 @@ func (d *fleetDrone) info() DroneInfo {
 }
 
 // newFleetClient returns the HTTP client the fleet shares. Each drone keeps
-// up to two connections to the server (data and, later, the command
-// long-poll), so the pool keeps that many idle per drone and no drone waits
-// for a connection.
+// up to three connections to the server (data, the command long-poll and
+// command reports), so the pool keeps that many idle per drone and no drone
+// waits for a connection.
 func newFleetClient(drones int) *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // the standard library's default
-	t.MaxIdleConns = 2 * drones
-	t.MaxIdleConnsPerHost = 2 * drones
+	t.MaxIdleConns = 3 * drones
+	t.MaxIdleConnsPerHost = 3 * drones
 	return &http.Client{Transport: t}
 }
 

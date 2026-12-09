@@ -66,16 +66,30 @@ type Config struct {
 	// maximum (full jitter). Zero means the default: 250ms and 30s
 	// (RETRY_BACKOFF_BASE, RETRY_BACKOFF_MAX).
 	RetryBackoffBase, RetryBackoffMax time.Duration
+	// Commands turns on the command poller: the agent holds a long-poll
+	// open for the drone's commands, runs each once and reports on it.
+	Commands bool
+	// CommandPollWait is how long each long-poll waits for a command;
+	// CommandDedupIDs and CommandDedupTTL bound the set of recent command
+	// IDs that keeps a command from running twice. Zero means the default:
+	// 25s, 1000 and 10m (COMMAND_POLL_WAIT, COMMAND_DEDUP_IDS,
+	// COMMAND_DEDUP_TTL).
+	CommandPollWait time.Duration
+	CommandDedupIDs int
+	CommandDedupTTL time.Duration
 
 	// Optional.
+	// Actuator carries out Return to Base; without it that command fails.
+	Actuator Actuator
 	// KernelSource, if set, opens the stream of kernel records in place of
 	// dialing SocketPath; the agent reads it like the socket, and opens it
 	// again, with the same backoff, when it ends.
 	KernelSource    func(ctx context.Context) (io.ReadCloser, error)
 	OnKernelConnect func()       // called each time a kernel connection delivers its first record
 	HTTPClient      *http.Client // default: a new client
-	// Jitter returns a random number in [0, 1) for retry backoff; it is
-	// called from one goroutine. Default: math/rand/v2's Float64.
+	// Jitter returns a random number in [0, 1) for retry backoff; the agent
+	// never calls it from two goroutines at once. Default: math/rand/v2's
+	// Float64.
 	Jitter func() float64
 	Clock  clock.Clock  // default: clock.Real()
 	Logger *slog.Logger // default: slog.Default()
@@ -120,6 +134,14 @@ const maxSocketPath = 104
 type Agent struct {
 	cfg       Config
 	ingestURL string
+	// pollURL is the commands long-poll; commandsURL the base of the
+	// report posts.
+	pollURL, commandsURL string
+	recent               *recentCommands
+	reports              *reportQueue
+	// intervals carries Set Reporting Interval to the telemetry loop.
+	intervals chan time.Duration
+	jitterMu  sync.Mutex // Jitter is called from the shipper, poller and reporter
 	bootID    string
 	home      contract.Location // sent in every batch, with firmwareVer
 	bufs      *buffers
@@ -166,6 +188,8 @@ func New(cfg Config) (*Agent, error) {
 		return nil, errors.New("agent: batch limits must not be negative")
 	case cfg.RetryBackoffBase < 0 || cfg.RetryBackoffMax < 0:
 		return nil, errors.New("agent: retry backoff must not be negative")
+	case cfg.CommandPollWait < 0 || cfg.CommandDedupIDs < 0 || cfg.CommandDedupTTL < 0:
+		return nil, errors.New("agent: command settings must not be negative")
 	case cfg.RingLowDebugPct < 0 || cfg.RingLowDebugPct > 100:
 		return nil, fmt.Errorf("agent: RingLowDebugPct %d is outside 0–100", cfg.RingLowDebugPct)
 	}
@@ -203,13 +227,24 @@ func New(cfg Config) (*Agent, error) {
 	if cfg.Jitter == nil {
 		cfg.Jitter = mrand.Float64
 	}
+	cfg.CommandPollWait = cmp.Or(cfg.CommandPollWait, DefaultCommandPollWait)
+	cfg.CommandDedupIDs = cmp.Or(cfg.CommandDedupIDs, DefaultCommandDedupIDs)
+	cfg.CommandDedupTTL = cmp.Or(cfg.CommandDedupTTL, DefaultCommandDedupTTL)
+	commandsURL := base.JoinPath("v1", "agents", cfg.DroneID, "commands")
+	poll := *commandsURL
+	poll.RawQuery = url.Values{"wait": {cfg.CommandPollWait.String()}}.Encode()
 	return &Agent{
-		cfg:       cfg,
-		ingestURL: base.JoinPath("v1", "ingest").String(),
-		bootID:    newUUID(),
-		home:      cfg.Sensors.Home(),
-		bufs:      newBuffers(cfg.RingHigh, cfg.RingLow, cfg.RingTelemetry, cfg.RingLowDebugPct),
-		log:       cfg.Logger.With("drone_id", cfg.DroneID),
+		cfg:         cfg,
+		ingestURL:   base.JoinPath("v1", "ingest").String(),
+		pollURL:     poll.String(),
+		commandsURL: commandsURL.String(),
+		recent:      newRecentCommands(cfg.CommandDedupIDs, cfg.CommandDedupTTL),
+		reports:     newReportQueue(),
+		intervals:   make(chan time.Duration),
+		bootID:      newUUID(),
+		home:        cfg.Sensors.Home(),
+		bufs:        newBuffers(cfg.RingHigh, cfg.RingLow, cfg.RingTelemetry, cfg.RingLowDebugPct),
+		log:         cfg.Logger.With("drone_id", cfg.DroneID),
 	}, nil
 }
 
@@ -253,6 +288,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	wg.Go(func() { a.sendLoop(ctx) })
 	a.logChanges(first.Changes)
 	wg.Go(func() { a.telemetryLoop(ctx) })
+	if a.cfg.Commands {
+		wg.Go(func() { a.commandLoop(ctx) })
+		wg.Go(func() { a.reportLoop(ctx) })
+	}
 	a.log.Info("agent started", "boot_id", a.bootID, "socket", a.cfg.SocketPath)
 	a.kernelLoop(ctx)
 	cancel()
@@ -377,8 +416,9 @@ func (a *Agent) enqueueEntry(l contract.LogEntry) {
 	a.enrich.log(l, a.bufs.pushLog)
 }
 
-// telemetryLoop reads the sensors every TelemetryInterval and ships a
-// telemetry frame, after logging the reading's status changes.
+// telemetryLoop reads the sensors every TelemetryInterval, or the interval
+// a Set Reporting Interval command set since, and ships a telemetry frame,
+// after logging the reading's status changes.
 func (a *Agent) telemetryLoop(ctx context.Context) {
 	ticker := a.cfg.Clock.NewTicker(a.cfg.TelemetryInterval)
 	defer ticker.Stop()
@@ -386,6 +426,9 @@ func (a *Agent) telemetryLoop(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case d := <-a.intervals:
+			ticker.Reset(d)
+			a.agentLog(contract.LevelInfo, "reporting interval set to "+d.String())
 		case now := <-ticker.C():
 			r := a.cfg.Sensors.Read(now)
 			a.enrich.setLocation(r.Location)
