@@ -188,4 +188,93 @@ describe("LiveSocket", () => {
     await vi.waitFor(() => expect(socket.state).toBe("live"));
     await vi.waitFor(() => expect(server.received.filter((m) => (m as { type: string }).type === "subscribe")).toHaveLength(2));
   });
+
+  test("a refused subscription gets the error, is not tried again, and the rest carries on", async () => {
+    const { server, socket } = await start();
+    const states: string[] = [];
+    socket.onState(() => states.push(socket.state));
+    const fleet = handlers();
+    const telemetry = { ...handlers(), onError: vi.fn() };
+    socket.subscribe("fleet", {}, fleet);
+    socket.subscribe("telemetry", {}, telemetry);
+    await vi.waitFor(() => expect(server.received).toHaveLength(2));
+    server.send({ type: "error", sub: "s2", seq: 1, code: "telemetry_requires_drone_id", message: "needs filter.drone_id" });
+    server.send({ type: "event", sub: "s1", stream: "fleet", seq: 2, data: "still here" });
+    await vi.waitFor(() => expect(fleet.onEvent).toHaveBeenCalledWith("still here"));
+    expect(telemetry.onError).toHaveBeenCalledExactlyOnceWith({ code: "telemetry_requires_drone_id", message: "needs filter.drone_id" });
+    expect(states).toEqual([]); // no reconnect
+    expect(server.connections).toBe(1);
+
+    // Another view asking the same is told at once, and nothing is sent.
+    const late = { ...handlers(), onError: vi.fn() };
+    const stopLate = socket.subscribe("telemetry", {}, late);
+    await vi.waitFor(() => expect(late.onError).toHaveBeenCalledOnce());
+
+    // A reconnect subscribes the fleet again, not the refused one.
+    server.disconnectAll();
+    await vi.waitFor(() => expect(server.received).toHaveLength(3));
+    expect(server.received[2]).toEqual({ type: "subscribe", sub: "s1", stream: "fleet" });
+
+    // Ending it sends no unsubscribe: the server has no such subscription.
+    stopLate();
+    socket.subscribe("telemetry", {}, handlers())(); // ends the last view of it
+    await Promise.resolve();
+    expect(server.received).toHaveLength(3);
+  });
+
+  test("an error with no code or message still reaches the view", async () => {
+    const { server, socket } = await start();
+    const h = { ...handlers(), onError: vi.fn() };
+    socket.subscribe("logs", {}, h);
+    await vi.waitFor(() => expect(server.received).toHaveLength(1));
+    server.send({ type: "error", sub: "s1", seq: 1 });
+    await vi.waitFor(() => expect(h.onError).toHaveBeenCalledWith({ code: "error", message: "" }));
+    server.send({ type: "error", sub: "s1", seq: 2 }); // a view without onError is fine too
+  });
+
+  test("heartbeats keep a quiet connection up; silence reconnects at once", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { server } = installFakeLiveServer(URL);
+      socket = new LiveSocket(URL, { minBackoffMs: 10, maxBackoffMs: 10, random: () => 1, idleTimeoutMs: 30_000 });
+      const states: string[] = [];
+      socket.onState(() => states.push(socket!.state));
+      socket.start();
+      await vi.advanceTimersByTimeAsync(50); // the fake server's connect
+      expect(socket.state).toBe("live");
+      socket.subscribe("alerts", {}, handlers()); // a quiet stream
+
+      // A heartbeat every 15 s keeps it up, however long.
+      for (let seq = 1; seq <= 4; seq++) {
+        await vi.advanceTimersByTimeAsync(15_000);
+        server.send({ type: "heartbeat", seq });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(states).toEqual(["live"]);
+
+      // Then silence: just short of the timeout nothing happens; at it, the
+      // socket gives up straight away, not after a closing handshake.
+      await vi.advanceTimersByTimeAsync(29_990);
+      expect(states).toEqual(["live"]);
+      await vi.advanceTimersByTimeAsync(20);
+      expect(states.slice(1, 2)).toEqual(["reconnecting"]);
+      await vi.advanceTimersByTimeAsync(100); // the backoff and the new connect
+      expect(states).toEqual(["live", "reconnecting", "live"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a view that leaves before its refusal is told hears nothing", async () => {
+    const { server, socket } = await start();
+    socket.subscribe("telemetry", {}, handlers());
+    await vi.waitFor(() => expect(server.received).toHaveLength(1));
+    server.send({ type: "error", sub: "s1", seq: 1, code: "telemetry_requires_drone_id", message: "x" });
+    await new Promise((r) => setTimeout(r, 20));
+    const onError = vi.fn();
+    socket.subscribe("telemetry", {}, { onEvent: () => {}, onError })(); // joins and leaves in one tick
+    await Promise.resolve();
+    expect(onError).not.toHaveBeenCalled();
+  });
+
 });

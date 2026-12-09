@@ -8,7 +8,7 @@
  * the server, a gap in seq, or a reconnect.
  */
 
-import { WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS } from "./config";
+import { WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS, WS_IDLE_TIMEOUT_MS } from "./config";
 
 /** The socket's state, as the ConnectionBadge shows it. */
 export type SocketState = "connecting" | "live" | "reconnecting";
@@ -22,6 +22,9 @@ export type StreamFilter = {
   source?: string;
 };
 
+/** Why the server refused a subscription (its error message). */
+export type StreamError = { code: string; message: string };
+
 /** What a view does with its subscription's messages. */
 export type StreamHandlers = {
   /** An event's data. */
@@ -30,6 +33,8 @@ export type StreamHandlers = {
   onSkipped?: (count: number) => void;
   /** Events may have been missed: reload the snapshot. */
   onResync?: () => void;
+  /** The server refused the subscription; it is not tried again. */
+  onError?: (error: StreamError) => void;
 };
 
 /**
@@ -46,10 +51,12 @@ type Subscription = {
   stream: StreamName;
   filter: StreamFilter;
   handlers: Set<StreamHandlers>;
+  /** Set once the server refused it: never sent again. */
+  refused?: StreamError;
 };
 
 /** Message from the server, loosely typed. */
-type ServerMessage = { type?: unknown; sub?: unknown; seq?: unknown; data?: unknown; count?: unknown };
+type ServerMessage = { type?: unknown; sub?: unknown; seq?: unknown; data?: unknown; count?: unknown; code?: unknown; message?: unknown };
 
 /** A key that is the same for equal (stream, filter) pairs. */
 function keyOf(stream: StreamName, filter: StreamFilter): string {
@@ -64,11 +71,14 @@ export type LiveSocketOptions = {
   maxBackoffMs?: number;
   /** Source of the jitter; default Math.random. */
   random?: () => number;
+  /** Silence after which the connection counts as dead; default WS_IDLE_TIMEOUT_MS. */
+  idleTimeoutMs?: number;
 };
 
 export class LiveSocket {
   private ws: WebSocket | null = null;
   private retry: ReturnType<typeof setTimeout> | undefined;
+  private idle: ReturnType<typeof setTimeout> | undefined;
   private running = false;
   private attempt = 0;
   private opened = false; // a connection has been open before: the next open is a reconnect
@@ -109,6 +119,7 @@ export class LiveSocket {
   stop(): void {
     this.running = false;
     clearTimeout(this.retry);
+    clearTimeout(this.idle);
     const ws = this.ws;
     this.ws = null;
     ws?.close();
@@ -133,11 +144,18 @@ export class LiveSocket {
     const added = { ...handlers }; // a distinct entry, even for the same object twice
     sub.handlers.add(added);
     const s = sub;
+    if (s.refused) {
+      const refused = s.refused;
+      // Refused already: tell this view too, unless it has left meanwhile.
+      queueMicrotask(() => {
+        if (s.handlers.has(added)) added.onError?.(refused);
+      });
+    }
     return () => {
       if (!s.handlers.delete(added) || s.handlers.size > 0) return;
       this.byKey.delete(key);
       this.byId.delete(s.id);
-      this.send({ type: "unsubscribe", sub: s.id });
+      if (!s.refused) this.send({ type: "unsubscribe", sub: s.id });
     };
   }
 
@@ -153,18 +171,44 @@ export class LiveSocket {
       this.lastSeq = 0; // seq counts per connection, from 1
       for (const sub of this.byId.values()) this.sendSubscribe(sub);
       this.setState("live");
+      this.armIdle(ws);
       // Whatever happened while disconnected was missed.
       if (reconnect) this.resyncAll();
     });
-    ws.addEventListener("message", (e: MessageEvent) => this.receive(e.data));
-    ws.addEventListener("close", () => {
-      if (this.ws !== ws) return; // closed by stop: no reconnect
-      this.ws = null;
-      this.setState("reconnecting");
-      const { minBackoffMs = WS_BACKOFF_MIN_MS, maxBackoffMs = WS_BACKOFF_MAX_MS, random } = this.options;
-      const delay = backoffDelay(this.attempt++, minBackoffMs, maxBackoffMs, random);
-      this.retry = setTimeout(() => this.connect(), delay);
+    ws.addEventListener("message", (e: MessageEvent) => {
+      if (this.ws !== ws) return; // given up on: its late messages count for nothing
+      this.armIdle(ws);
+      this.receive(e.data);
     });
+    ws.addEventListener("close", () => this.dropped(ws));
+  }
+
+  /**
+   * Gives up on ws, if it is still the current socket, and schedules a
+   * reconnect. Its close event, or a later call, then does nothing.
+   */
+  private dropped(ws: WebSocket): void {
+    if (this.ws !== ws) return; // closed by stop, or given up on already
+    clearTimeout(this.idle);
+    this.ws = null;
+    this.setState("reconnecting");
+    const { minBackoffMs = WS_BACKOFF_MIN_MS, maxBackoffMs = WS_BACKOFF_MAX_MS, random } = this.options;
+    const delay = backoffDelay(this.attempt++, minBackoffMs, maxBackoffMs, random);
+    this.retry = setTimeout(() => this.connect(), delay);
+  }
+
+  /**
+   * (Re)starts the silence timer: the server sends something at least every
+   * heartbeat, so a connection silent for the idle timeout is dead even if
+   * the browser has not noticed. It reconnects at once rather than wait for
+   * the dead connection's closing handshake to time out.
+   */
+  private armIdle(ws: WebSocket): void {
+    clearTimeout(this.idle);
+    this.idle = setTimeout(() => {
+      this.dropped(ws);
+      ws.close();
+    }, this.options.idleTimeoutMs ?? WS_IDLE_TIMEOUT_MS);
   }
 
   private receive(raw: unknown): void {
@@ -182,6 +226,12 @@ export class LiveSocket {
     }
     const sub = typeof m.sub === "string" ? this.byId.get(m.sub) : undefined;
     if (!sub) return; // ended meanwhile, or not ours
+    if (m.type === "error") {
+      const error = { code: String(m.code ?? "error"), message: String(m.message ?? "") };
+      sub.refused = error;
+      for (const h of [...sub.handlers]) h.onError?.(error);
+      return;
+    }
     for (const h of [...sub.handlers]) {
       if (m.type === "event") h.onEvent(m.data);
       else if (m.type === "skipped" && typeof m.count === "number") h.onSkipped?.(m.count);
@@ -194,6 +244,7 @@ export class LiveSocket {
   }
 
   private sendSubscribe(sub: Subscription): void {
+    if (sub.refused) return; // no retry
     const filter = Object.keys(sub.filter).length > 0 ? sub.filter : undefined;
     this.send({ type: "subscribe", sub: sub.id, stream: sub.stream, filter });
   }

@@ -77,7 +77,8 @@ useLiveStream('commands', { droneId }, onCommandUpdate);
 | Gap in `seq` | Treats state streams as stale and refetches their snapshots |
 | `resync` message | Refetches that stream's snapshot |
 | `skipped` message | Inserts a "N lines skipped" marker in the log view |
-| No message for 30 s | Assumes a dead connection and reconnects (the server pings every 15 s) |
+| No message for 30 s (`NEXT_PUBLIC_WS_IDLE_TIMEOUT_MS`) | Assumes a dead connection and reconnects. Every message counts, and the server sends a `heartbeat` every 15 s, so a page subscribed only to quiet streams stays connected |
+| `error` message | The server refused that subscription (for example `telemetry_requires_drone_id`). Its hook gets the error to show; the subscription is not retried, and the connection and other subscriptions carry on |
 | Tab hidden | Pauses the `logs` subscription to save bandwidth; on return it resubscribes and backfills |
 | Component unmounts | Unsubscribes. The socket closes only when the app unloads |
 

@@ -106,4 +106,40 @@ describe("useLiveStream", () => {
     await waitFor(() => expect(onResync).toHaveBeenCalledOnce());
     expect(onSkipped).toHaveBeenCalledExactlyOnceWith(3);
   });
+
+  test("returns the server's refusal, until the subscription changes", async () => {
+    const { server } = installFakeLiveServer(URL);
+    const onError = vi.fn();
+    function Telemetry({ drone }: { drone?: string }) {
+      const { error } = useLiveStream("telemetry", drone ? { drone_id: drone } : undefined, { onEvent: () => {}, onError });
+      return <p>{error ? `${error.code}: ${error.message}` : "no error"}</p>;
+    }
+    const { rerender } = render(
+      <LiveSocketProvider url={URL}>
+        <Telemetry />
+      </LiveSocketProvider>,
+    );
+    await waitFor(() => expect(server.received).toHaveLength(1));
+    expect(screen.getByText("no error")).toBeInTheDocument();
+    server.send({ type: "error", sub: "s1", seq: 1, code: "telemetry_requires_drone_id", message: "one drone" });
+    await screen.findByText("telemetry_requires_drone_id: one drone");
+    expect(onError).toHaveBeenCalledOnce();
+
+    rerender(
+      <LiveSocketProvider url={URL}>
+        <Telemetry drone="drn-0001" />
+      </LiveSocketProvider>,
+    );
+    await screen.findByText("no error");
+    await waitFor(() => expect(server.received.at(-1)).toEqual({ type: "subscribe", sub: "s2", stream: "telemetry", filter: { drone_id: "drn-0001" } }));
+
+    // Back to every drone: a new subscription, with no stale error.
+    rerender(
+      <LiveSocketProvider url={URL}>
+        <Telemetry />
+      </LiveSocketProvider>,
+    );
+    await waitFor(() => expect(server.received.at(-1)).toEqual({ type: "subscribe", sub: "s3", stream: "telemetry" }));
+    expect(screen.getByText("no error")).toBeInTheDocument();
+  });
 });

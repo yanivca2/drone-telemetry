@@ -33,12 +33,17 @@
 // No drop is silent, so a seq gap means an unreported loss, which the client
 // treats as a reason to reload over REST.
 //
-// A client that sends a message the broker cannot use (not JSON, an unknown
-// type, stream or severity, a filter the stream does not support, a telemetry
-// subscription without a drone, or more than
-// MaxSubscriptions subscriptions) is disconnected with status 1008 (policy
-// violation) and the reason. The server pings every PingInterval and
-// disconnects a client that misses two pongs in a row.
+// A subscribe the broker refuses (an unknown stream or severity, a filter
+// the stream does not support, telemetry without a drone, or more than
+// MaxSubscriptions) is answered with
+// {"type":"error","sub":"s1","code":"telemetry_requires_drone_id","message":"…"};
+// the connection and its other subscriptions carry on. Only a protocol
+// violation (not JSON, an unknown message type, a missing or overlong sub)
+// closes the connection, with status 1008 (policy violation) and the reason.
+//
+// Every PingInterval the server pings the client, disconnecting it after two
+// missed pongs, and sends {"type":"heartbeat"}, which a browser (unable to
+// see pings) uses to tell a quiet connection from a dead one.
 package stream
 
 import (
@@ -65,8 +70,20 @@ const (
 	TypeEvent       = "event"
 	TypeSkipped     = "skipped"
 	TypeResync      = "resync"
+	TypeHeartbeat   = "heartbeat"
+	TypeError       = "error"
 	TypeSubscribe   = "subscribe"
 	TypeUnsubscribe = "unsubscribe"
+)
+
+// Codes of an error message: why a subscribe was refused. The connection
+// and its other subscriptions carry on.
+const (
+	CodeUnknownStream            = "unknown_stream"
+	CodeFilterNotSupported       = "filter_not_supported"
+	CodeUnknownSeverity          = "unknown_severity"
+	CodeTelemetryRequiresDroneID = "telemetry_requires_drone_id"
+	CodeTooManySubscriptions     = "too_many_subscriptions"
 )
 
 // Streams.
@@ -107,15 +124,17 @@ var logLevels = map[string]bool{
 const maxSubIDLen = 64
 
 // Message is one frame sent to a client: an event of subscription Sub, a
-// skipped marker that stands for Count dropped events of it, or a resync
-// marker.
+// skipped marker that stands for Count dropped events of it, a resync
+// marker, an error refusing a subscribe (Code, Text), or a heartbeat.
 type Message struct {
 	Type   string          `json:"type"`
 	Sub    string          `json:"sub,omitempty"`
-	Stream string          `json:"stream"`
+	Stream string          `json:"stream,omitempty"`
 	Seq    int64           `json:"seq"`
 	Data   json.RawMessage `json:"data,omitempty"`
 	Count  int64           `json:"count,omitempty"`
+	Code   string          `json:"code,omitempty"`
+	Text   string          `json:"message,omitempty"`
 }
 
 // Filter narrows a subscription; empty fields match everything. Severity
@@ -191,6 +210,7 @@ type client struct {
 	dropped int64
 	skipped map[*subscription]int64 // drops whose skipped marker is not queued yet
 	resync  map[*subscription]bool  // a resync is owed
+	refused []Message               // error messages for refused subscribes, to send at once
 
 	// subs is touched only by the client's reader goroutine, and by remove
 	// once that goroutine has stopped.
@@ -346,21 +366,42 @@ func (c *client) afterTake() []Message {
 	return c.takeResyncs()
 }
 
-// takeResyncs returns the pending resyncs of active subscriptions, in a
-// stable order, and clears them all. The caller holds c.mu.
+// takeResyncs returns the pending error messages, then the pending resyncs
+// of active subscriptions in a stable order, and clears them all. The
+// caller holds c.mu.
 func (c *client) takeResyncs() []Message {
-	var resyncs []Message
+	resyncs := c.refused
+	c.refused = nil
+	errs := len(resyncs)
 	for s := range c.resync {
 		if s.active.Load() {
 			resyncs = append(resyncs, Message{Type: TypeResync, Sub: s.id, Stream: s.stream})
 		}
 	}
 	clear(c.resync)
-	slices.SortFunc(resyncs, func(a, b Message) int { return cmp.Compare(a.Sub, b.Sub) })
+	slices.SortFunc(resyncs[errs:], func(a, b Message) int { return cmp.Compare(a.Sub, b.Sub) })
 	return resyncs
 }
 
-// resyncsNow returns the pending resyncs, for a writer woken by a drop.
+// refuse queues an error message refusing subscribe sub, and wakes the
+// writer to send it before any queued event. It reports false, queuing
+// nothing, if limit refusals are already waiting: a client sending refused
+// subscribes faster than it reads them.
+func (c *client) refuse(sub string, r refusal, limit int) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.refused) >= limit {
+		return false
+	}
+	c.refused = append(c.refused, Message{Type: TypeError, Sub: sub, Code: r.code, Text: r.Error()})
+	select {
+	case c.notify <- struct{}{}:
+	default: // already woken
+	}
+	return true
+}
+
+// resyncsNow returns the pending error messages and resyncs, for a woken writer.
 func (c *client) resyncsNow() []Message {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -419,6 +460,12 @@ type clientMessage struct {
 	Filter Filter `json:"filter"`
 }
 
+// refusal is a subscribe the broker refuses: it answers with an error
+// message for that subscription and keeps the connection.
+type refusal struct{ code, text string }
+
+func (r refusal) Error() string { return r.text }
+
 // policyError is a client message the broker refuses; the connection is
 // closed with its text as the reason.
 type policyError string
@@ -451,13 +498,23 @@ func (b *Broker) handle(c *client, data []byte) error {
 	switch m.Type {
 	case TypeSubscribe:
 		s, err := b.newSubscription(c, m)
+		if err == nil && len(c.subs) >= b.cfg.MaxSubscriptions && c.subs[m.Sub] == nil {
+			err = refusal{CodeTooManySubscriptions, fmt.Sprintf("at most %d subscriptions per connection", b.cfg.MaxSubscriptions)}
+		}
+		if r, ok := errors.AsType[refusal](err); ok {
+			// An error for a sub means it is not subscribed: a refused
+			// resubscribe ends the subscription it would have replaced. The
+			// connection's other subscriptions carry on.
+			b.unsubscribe(c, m.Sub)
+			if !c.refuse(m.Sub, r, b.cfg.MaxSubscriptions) {
+				return policyError("too many refused subscribes waiting to be read")
+			}
+			return nil
+		}
 		if err != nil {
 			return err
 		}
 		b.unsubscribe(c, m.Sub) // the same ID again replaces it
-		if len(c.subs) >= b.cfg.MaxSubscriptions {
-			return policyError(fmt.Sprintf("more than %d subscriptions", b.cfg.MaxSubscriptions))
-		}
 		return b.subscribe(c, s)
 	case TypeUnsubscribe:
 		b.unsubscribe(c, m.Sub)
@@ -473,25 +530,34 @@ func (b *Broker) newSubscription(c *client, m clientMessage) (*subscription, err
 	case m.Sub == "" || len(m.Sub) > maxSubIDLen:
 		return nil, policyError(fmt.Sprintf("sub must be 1 to %d characters", maxSubIDLen))
 	case !knownStreams[m.Stream]:
-		return nil, policyError(fmt.Sprintf("unknown stream %q", m.Stream))
+		return nil, refusal{CodeUnknownStream, fmt.Sprintf("unknown stream %q", clip(m.Stream))}
 	case m.Stream != StreamLogs && (len(m.Filter.Severity) > 0 || m.Filter.Source != ""):
-		return nil, policyError(fmt.Sprintf("stream %q has no severity or source", m.Stream))
+		return nil, refusal{CodeFilterNotSupported, fmt.Sprintf("stream %q has no severity or source", m.Stream)}
 	case m.Stream == StreamTelemetry && m.Filter.DroneID == "":
 		// Every frame of the fleet would swamp one client: one drone only.
-		return nil, policyError("stream \"telemetry\" needs filter.drone_id: one drone per subscription")
+		return nil, refusal{CodeTelemetryRequiresDroneID, "stream \"telemetry\" needs filter.drone_id: one drone per subscription"}
 	}
 	s := &subscription{id: m.Sub, stream: m.Stream, filter: m.Filter, client: c}
 	if len(m.Filter.Severity) > 0 {
 		s.severity = make(map[string]bool, len(m.Filter.Severity))
 		for _, level := range m.Filter.Severity {
 			if !logLevels[level] {
-				return nil, policyError(fmt.Sprintf("unknown severity %q", level))
+				return nil, refusal{CodeUnknownSeverity, fmt.Sprintf("unknown severity %q", clip(level))}
 			}
 			s.severity[level] = true
 		}
 	}
 	s.active.Store(true)
 	return s, nil
+}
+
+// clip shortens client text echoed in an error message to at most
+// maxSubIDLen bytes, so a refusal costs little whatever the client sent.
+func clip(s string) string {
+	if len(s) <= maxSubIDLen {
+		return s
+	}
+	return s[:maxSubIDLen] + "…"
 }
 
 // subscribe adds s to the index, unless the broker is closing.
@@ -595,10 +661,18 @@ func (b *Broker) writeLoop(ctx context.Context, c *client, write func(Message) e
 		}
 		return true
 	}
+	// A heartbeat every PingInterval lets a browser, which cannot see the
+	// protocol's pings, tell a quiet connection from a dead one.
+	heartbeat := time.NewTicker(b.cfg.PingInterval)
+	defer heartbeat.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-heartbeat.C:
+			if !send(Message{Type: TypeHeartbeat}) {
+				return
+			}
 		case <-c.notify:
 			if !sendAll(c.resyncsNow()) {
 				return

@@ -148,25 +148,16 @@ func TestUnsubscribeAndResubscribe(t *testing.T) {
 	}
 }
 
-// Messages the broker cannot use close the connection with 1008 and say why.
+// Protocol violations close the connection with 1008 and say why.
 func TestProtocolViolationsCloseTheConnection(t *testing.T) {
 	for name, tc := range map[string]struct {
 		msg    string
 		reason string
 	}{
-		"not json":                  {`{`, "not valid JSON"},
-		"unknown type":              {`{"type":"hello"}`, `unknown message type "hello"`},
-		"no sub":                    {`{"type":"subscribe","stream":"logs"}`, "sub must be"},
-		"long sub":                  {`{"type":"subscribe","sub":"` + strings.Repeat("x", 65) + `","stream":"logs"}`, "sub must be"},
-		"unknown stream":            {`{"type":"subscribe","sub":"s","stream":"weather"}`, `unknown stream "weather"`},
-		"unknown severity":          {`{"type":"subscribe","sub":"s","stream":"logs","filter":{"severity":["warn"]}}`, `unknown severity "warn"`},
-		"severity on fleet":         {`{"type":"subscribe","sub":"s","stream":"fleet","filter":{"severity":["WARN"]}}`, "no severity or source"},
-		"telemetry for every drone": {`{"type":"subscribe","sub":"s","stream":"telemetry"}`, "needs filter.drone_id"},
-		"source on telemetry":       {`{"type":"subscribe","sub":"s","stream":"telemetry","filter":{"source":"kernel"}}`, "no severity or source"},
-		"too many": {`{"type":"subscribe","sub":"a","stream":"logs"}
-{"type":"subscribe","sub":"b","stream":"logs"}
-{"type":"subscribe","sub":"a","stream":"fleet"}
-{"type":"subscribe","sub":"c","stream":"logs"}`, "more than 2 subscriptions"},
+		"not json":     {`{`, "not valid JSON"},
+		"unknown type": {`{"type":"hello"}`, `unknown message type "hello"`},
+		"no sub":       {`{"type":"subscribe","stream":"logs"}`, "sub must be"},
+		"long sub":     {`{"type":"subscribe","sub":"` + strings.Repeat("x", 65) + `","stream":"logs"}`, "sub must be"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b, url := newTestBroker(t, Config{ClientBuffer: 4, MaxSubscriptions: 2})
@@ -190,6 +181,77 @@ func TestProtocolViolationsCloseTheConnection(t *testing.T) {
 			}
 			testutil.Eventually(t, 2*time.Second, func() bool { return b.Clients() == 0 && len(b.index) == 0 })
 		})
+	}
+}
+
+// A refused subscribe gets an error message naming it; the connection and
+// its other subscriptions carry on, and a refusal changes nothing else.
+func TestRefusedSubscribesGetAnErrorAndTheConnectionCarriesOn(t *testing.T) {
+	b, url := newTestBroker(t, Config{ClientBuffer: 16, MaxSubscriptions: 2})
+	ws := dial(t, b, url)
+	subscribe(t, b, ws, "f", StreamFleet, nil)
+	for _, tc := range []struct{ msg, sub, code, text string }{
+		{`{"type":"subscribe","sub":"t","stream":"telemetry"}`, "t", CodeTelemetryRequiresDroneID, "needs filter.drone_id"},
+		{`{"type":"subscribe","sub":"w","stream":"weather"}`, "w", CodeUnknownStream, `unknown stream "weather"`},
+		{`{"type":"subscribe","sub":"s","stream":"fleet","filter":{"severity":["WARN"]}}`, "s", CodeFilterNotSupported, "no severity or source"},
+		{`{"type":"subscribe","sub":"src","stream":"telemetry","filter":{"drone_id":"d","source":"kernel"}}`, "src", CodeFilterNotSupported, "no severity or source"},
+		{`{"type":"subscribe","sub":"v","stream":"logs","filter":{"severity":["warn"]}}`, "v", CodeUnknownSeverity, `unknown severity "warn"`},
+	} {
+		ws.WriteJSON(json.RawMessage(tc.msg))
+		m := readMessage(t, ws)
+		if m.Type != TypeError || m.Sub != tc.sub || m.Code != tc.code || !strings.Contains(m.Text, tc.text) || m.Seq == 0 {
+			t.Fatalf("%s: got %+v", tc.msg, m)
+		}
+	}
+
+	// One more fits (two in all); a third is refused; replacing an existing
+	// one is not a third.
+	subscribe(t, b, ws, "l", StreamLogs, nil)
+	ws.Subscribe("x", StreamCommands, nil)
+	if m := readMessage(t, ws); m.Type != TypeError || m.Sub != "x" || m.Code != CodeTooManySubscriptions {
+		t.Fatalf("over the cap: %+v", m)
+	}
+	ws.Subscribe("l", StreamLogs, Filter{DroneID: "drn-0001"})
+	testutil.Eventually(t, 2*time.Second, func() bool {
+		b.mu.RLock()
+		defer b.mu.RUnlock()
+		return len(b.index[StreamLogs]["drn-0001"]) == 1
+	})
+
+	// The fleet subscription still works, on the same connection.
+	b.Publish(StreamFleet, map[string]int{"n": 1})
+	if m := readMessage(t, ws); m.Type != TypeEvent || m.Sub != "f" {
+		t.Fatalf("after the refusals: %+v", m)
+	}
+	if b.Clients() != 1 || b.Subscriptions(StreamFleet) != 1 || b.Subscriptions(StreamCommands) != 0 || b.Subscriptions(StreamTelemetry) != 0 {
+		t.Fatalf("clients %d, subscriptions changed", b.Clients())
+	}
+}
+
+// Every PingInterval a client gets a heartbeat, numbered like any message.
+func TestHeartbeatsKeepAQuietConnectionVisiblyAlive(t *testing.T) {
+	b, url := newTestBroker(t, Config{ClientBuffer: 4, PingInterval: 30 * time.Millisecond})
+	ws := dial(t, b, url)
+	for want := int64(1); want <= 3; want++ {
+		if m := readMessage(t, ws); m.Type != TypeHeartbeat || m.Seq != want || m.Sub != "" || m.Stream != "" {
+			t.Fatalf("message %d = %+v, want a heartbeat", want, m)
+		}
+	}
+}
+
+// A heartbeat that cannot be written stops the writer.
+func TestWriterStopsWhenAHeartbeatFails(t *testing.T) {
+	b := New(Config{ClientBuffer: 1, PingInterval: 10 * time.Millisecond})
+	c := newClient(nil, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.writeLoop(t.Context(), c, func(Message) error { return errors.New("connection reset") })
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("writer kept going after a failed heartbeat")
 	}
 }
 
@@ -776,9 +838,11 @@ func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
 	}
 
 	// Each fleet gap needs a resync sent after the drop and before the next
-	// fleet event. With a one-message buffer, when an event is dropped the
-	// writer holds at most one earlier event and one more is queued, so the
-	// resync must come after the fleet event two before the gap.
+	// fleet event. A resync jumps the queue, so it may come ahead of older
+	// events not yet sent when the drop happened: with a one-message buffer,
+	// the one the writer has taken (it collects pending resyncs after taking
+	// a message, before sending it) and the one queued. So the resync must
+	// come after the fleet event three before the gap.
 	resyncBetween := func(after, before int) bool {
 		for _, r := range resyncs {
 			if r > after && r < before {
@@ -787,9 +851,9 @@ func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
 		}
 		return false
 	}
-	lowerBound := func(j int) int { // position of the fleet event two before fleetEvents[j]
-		if j >= 2 {
-			return fleetEvents[j-2].pos
+	lowerBound := func(j int) int { // position of the fleet event three before fleetEvents[j]
+		if j >= 3 {
+			return fleetEvents[j-3].pos
 		}
 		return -1
 	}
@@ -815,7 +879,12 @@ func TestPingsDisconnectAClientThatStopsAnswering(t *testing.T) {
 	rawClient(t, b, url) // never reads, so never answers a ping
 	answering := dial(t, b, url)
 	testutil.Eventually(t, 5*time.Second, func() bool { return b.Clients() == 1 })
-	answering.ExpectNoMessage(300 * time.Millisecond) // still connected after several pings
+	// Still connected after several pings: only heartbeats arrive meanwhile.
+	for end := time.Now().Add(300 * time.Millisecond); time.Now().Before(end); {
+		if m := readMessage(t, answering); m.Type != TypeHeartbeat {
+			t.Fatalf("got %+v", m)
+		}
+	}
 	if b.Clients() != 1 {
 		t.Fatal("the answering client was disconnected")
 	}
@@ -924,5 +993,78 @@ func TestNewAppliesDefaults(t *testing.T) {
 	if b.cfg.ClientBuffer != 1 || b.cfg.PingInterval != DefaultPingInterval || b.cfg.MaxSubscriptions != DefaultMaxSubscriptions ||
 		b.cfg.WriteTimeout != DefaultWriteTimeout || b.log == nil {
 		t.Fatalf("defaults not applied: %+v", b.cfg)
+	}
+}
+
+// Refusals queued before the writer wakes go out together, in order, ahead
+// of pending resyncs.
+func TestRefusalsQueuedTogetherGoOutInOrder(t *testing.T) {
+	c := newClient(nil, 1)
+	s := &subscription{id: "f", stream: StreamFleet, client: c}
+	s.active.Store(true)
+	c.resync[s] = true
+	c.refuse("a", refusal{CodeUnknownStream, "first"}, 4)
+	c.refuse("b", refusal{CodeTooManySubscriptions, "second"}, 4) // the writer is already woken
+	var got []string
+	for _, m := range c.resyncsNow() {
+		got = append(got, m.Type+" "+m.Sub+" "+m.Code)
+	}
+	if want := []string{"error a unknown_stream", "error b too_many_subscriptions", "resync f "}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if len(c.notify) != 1 {
+		t.Fatalf("notify holds %d, want one wake-up", len(c.notify))
+	}
+}
+
+// A refused resubscribe ends the subscription it would have replaced: an
+// error for a sub means the sub is not subscribed.
+func TestARefusedResubscribeEndsTheOldSubscription(t *testing.T) {
+	b, url := newTestBroker(t, Config{ClientBuffer: 16})
+	ws := dial(t, b, url)
+	subscribe(t, b, ws, "l", StreamLogs, nil)
+	subscribe(t, b, ws, "f", StreamFleet, nil)
+	ws.Subscribe("l", StreamLogs, Filter{Severity: []string{"warn"}})
+	if m := readMessage(t, ws); m.Type != TypeError || m.Sub != "l" || m.Code != CodeUnknownSeverity {
+		t.Fatalf("got %+v", m)
+	}
+	if b.Subscriptions(StreamLogs) != 0 || b.Subscriptions(StreamFleet) != 1 {
+		t.Fatalf("logs %d, fleet %d subscriptions", b.Subscriptions(StreamLogs), b.Subscriptions(StreamFleet))
+	}
+	b.Publish(StreamLogs, logLine{Text: "not for l any more"})
+	b.Publish(StreamFleet, 1)
+	if m := readMessage(t, ws); m.Sub != "f" {
+		t.Fatalf("got %+v, want the fleet event only", m)
+	}
+}
+
+// Client text echoed in an error is clipped.
+func TestRefusalsClipTheClientsText(t *testing.T) {
+	if got := clip(strings.Repeat("x", 100)); len(got) != maxSubIDLen+len("…") {
+		t.Fatalf("clip = %d bytes", len(got))
+	}
+	if got := clip("short"); got != "short" {
+		t.Fatalf("clip = %q", got)
+	}
+}
+
+// A client that sends refused subscribes faster than it reads them is
+// disconnected once MaxSubscriptions refusals wait unread.
+func TestUnreadRefusalsAreBounded(t *testing.T) {
+	b := New(Config{ClientBuffer: 4, MaxSubscriptions: 3})
+	c := newClient(nil, 4)
+	bad := []byte(`{"type":"subscribe","sub":"t","stream":"telemetry"}`)
+	for i := range 3 {
+		if err := b.handle(c, bad); err != nil {
+			t.Fatalf("refusal %d: %v", i, err)
+		}
+	}
+	err := b.handle(c, bad)
+	if _, ok := errors.AsType[policyError](err); !ok {
+		t.Fatalf("a fourth unread refusal: err = %v, want a policy violation", err)
+	}
+	c.resyncsNow() // read: room again
+	if err := b.handle(c, bad); err != nil {
+		t.Fatalf("after reading: %v", err)
 	}
 }

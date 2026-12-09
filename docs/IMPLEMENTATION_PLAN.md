@@ -422,7 +422,9 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
   Run the state machine in each shard worker. Persist with `INSERT … ON CONFLICT DO NOTHING` on `alerts_one_open` and guarded updates. Publish state changes immediately and value updates at most every 5 s per alert. Reload open alerts on restart.
 
-  *Done when:* an integration test feeds a breach across a server restart and finds a single alert. *Commit:* `feat(shard): alert engine with persistence`
+  The shard also keeps each drone's open-alert count and worst open-alert severity (critical > warning > none) in its `DroneView`, and both go out in the fleet deltas and `GET /api/drones`. `GET /api/drones` sorts server-side by worst severity, then open-alert count (most first), then `drone_id`, and its cursor carries all three keys, so live changes between pages neither skip nor repeat a drone. The Fleet Dashboard sorts the same way.
+
+  *Done when:* an integration test feeds a breach across a server restart and finds a single alert, and handler tests show the severity order and a cursor that neither skips nor repeats a drone whose severity changes between pages. *Commit:* `feat(shard): alert engine with persistence`
 - [ ] **E8.4 Alert API**
 
   `GET /api/alerts?status=` and `POST /api/alerts/{id}/ack`. Acknowledging goes through the drone's shard worker as a message; it answers `200` even if already acknowledged, and `409` if resolved.
