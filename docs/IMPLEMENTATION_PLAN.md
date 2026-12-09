@@ -300,7 +300,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Full validation (`v`, `drone_id`, `seq`, levels, value ranges including `location.lat`/`location.lon`). The answers: `400` for a bad envelope, invalid items dropped and counted, `413` for oversize, `429` + `Retry-After: 1` when the shard inbox is full, `503` while shutting down or when database writes are backed up, and `202` otherwise.
 
   *Done when:* a table-driven test covers each status. *Commit:* `feat(ingest): validation and status codes`
-- [ ] **E5.5 Shard workers**
+- [x] **E5.5 Shard workers**
 
   `SHARD_COUNT` workers (default 32), picked by `fnv32a(drone_id)`, each owning its drones' state and reading a bounded inbox (256 batches). They do batch dedup on `(boot_id, batch_seq)`, item dedup with an LRU of 2,048 keys, and frame classification (Duplicate / HistoryOnly / CurrentButStale / Current, plus `oldBoots`). Each publishes an immutable `DroneView` through an `atomic.Pointer`.
 

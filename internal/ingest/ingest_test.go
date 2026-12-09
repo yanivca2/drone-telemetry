@@ -5,10 +5,8 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/hex"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -17,39 +15,38 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"drone-telemetry/internal/contract"
 )
 
-type recordingPublisher struct {
+// recordingRouter records each routed item as "logs:<message>" or
+// "telemetry:<drone>/<seq>", and the last batch routed.
+type recordingRouter struct {
 	mu   sync.Mutex
 	sent []string
+	last *contract.DecodedBatch
 }
 
-func (p *recordingPublisher) Publish(stream string, data any) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	switch d := data.(type) {
-	case Log:
-		p.sent = append(p.sent, stream+":"+d.Message)
-	case Frame:
-		p.sent = append(p.sent, fmt.Sprintf("%s:%s/%d", stream, d.DroneID, d.Seq))
+func (r *recordingRouter) Route(b *contract.DecodedBatch) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.last = b
+	for _, l := range b.Logs {
+		r.sent = append(r.sent, "logs:"+l.Message)
 	}
+	for _, f := range b.Telemetry {
+		r.sent = append(r.sent, fmt.Sprintf("telemetry:%s/%d", b.DroneID, f.Seq))
+	}
+	return nil
 }
 
-func newHandler() (*Handler, *recordingPublisher) {
-	p := &recordingPublisher{}
-	return &Handler{MaxBody: 4096, MaxDecompressed: 1 << 16, Router: &LiveRouter{Store: NewStore(), Publisher: p},
-		Logger: slog.New(slog.DiscardHandler)}, p
+func newHandler() (*Handler, *recordingRouter) {
+	r := &recordingRouter{}
+	return &Handler{MaxBody: 4096, MaxDecompressed: 1 << 16, Router: r, Logger: slog.New(slog.DiscardHandler)}, r
 }
 
-// storeOf returns the Store of a handler made by newHandler.
-func storeOf(h *Handler) *Store { return h.Router.(*LiveRouter).Store } //nolint:forcetypeassert // test
-
-// uuid turns a short label into a UUID, so tests can name boots.
-func uuid(label string) string {
-	return fmt.Sprintf("00000000-0000-4000-8000-%012s", hex.EncodeToString([]byte(label)))
-}
-
-var testBoot = uuid("b")
+// testBoot is the boot of the test batches.
+var testBoot = "00000000-0000-4000-8000-000000000062"
 
 func post(h http.Handler, body string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
@@ -70,7 +67,7 @@ func batch(drone string, logs, frames []string) string {
 		drone, testBoot, strings.Join(logs, ","), strings.Join(frames, ","))
 }
 
-func TestAcceptedItemsAreStoredAndPublishedInOrder(t *testing.T) {
+func TestAcceptedItemsAreRoutedInOrder(t *testing.T) {
 	h, p := newHandler()
 	rec := post(h, batch("drn-0001", []string{logJSON(0, "a"), logJSON(1, "b")}, []string{frameJSON(0), frameJSON(1)}))
 	if rec.Code != http.StatusAccepted {
@@ -79,15 +76,8 @@ func TestAcceptedItemsAreStoredAndPublishedInOrder(t *testing.T) {
 	if want := "logs:a logs:b telemetry:drn-0001/0 telemetry:drn-0001/1"; strings.Join(p.sent, " ") != want {
 		t.Fatalf("published %v, want %s", p.sent, want)
 	}
-	logs := storeOf(h).RecentLogs()
-	if len(logs) != 2 || logs[0].Message != "a" || logs[1].DroneID != "drn-0001" || logs[1].BootID != testBoot {
-		t.Fatalf("stored logs = %+v", logs)
-	}
-	if f, ok := storeOf(h).LatestFrame("drn-0001"); !ok || f.Seq != 1 {
-		t.Fatalf("latest frame = %+v, %v", f, ok)
-	}
-	if _, ok := storeOf(h).LatestFrame("drn-9999"); ok {
-		t.Fatal("frame for an unknown drone")
+	if b := p.last; b.DroneID != "drn-0001" || b.BootID != testBoot {
+		t.Fatalf("routed batch of %s/%s", b.DroneID, b.BootID)
 	}
 }
 
@@ -135,17 +125,6 @@ func TestUnreadableBodyIsABadRequest(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/ingest", failingBody{}))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status %d", rec.Code)
-	}
-}
-
-func TestStoreKeepsTheLast500Logs(t *testing.T) {
-	s := NewStore()
-	for i := range recentLogs + 20 {
-		s.addLog(Log{DroneID: fmt.Sprint(i)})
-	}
-	logs := s.RecentLogs()
-	if len(logs) != recentLogs || logs[0].DroneID != "20" || logs[recentLogs-1].DroneID != fmt.Sprint(recentLogs+19) {
-		t.Fatalf("kept %d logs from %s to %s", len(logs), logs[0].DroneID, logs[len(logs)-1].DroneID)
 	}
 }
 
@@ -270,7 +249,7 @@ func TestGzipBombIsRejectedWithoutMemoryGrowth(t *testing.T) {
 	for range 16 {
 		buf.WriteString(member)
 	}
-	h := &Handler{MaxBody: 1 << 20, MaxDecompressed: limit, Router: &LiveRouter{Store: NewStore(), Publisher: &recordingPublisher{}}, Logger: slog.New(slog.DiscardHandler)}
+	h := &Handler{MaxBody: 1 << 20, MaxDecompressed: limit, Router: &recordingRouter{}, Logger: slog.New(slog.DiscardHandler)}
 	if buf.Len() > int(h.MaxBody) {
 		t.Fatalf("bomb is %d bytes; it must pass the compressed limit to test decompression", buf.Len())
 	}
@@ -316,66 +295,5 @@ func TestLargeInflateBuffersAreNotPooled(t *testing.T) {
 	small, large := make([]byte, 0, maxPooledInflateBuffer), make([]byte, 0, maxPooledInflateBuffer+1)
 	if !putInflateBuffer(&small) || putInflateBuffer(&large) {
 		t.Fatal("pooling should keep buffers up to the threshold only")
-	}
-}
-
-// droppedBatch is a batch of drn-0001 with the given boot, batch_seq and drop totals.
-func droppedBatch(boot string, seq int, dropped string) string {
-	return fmt.Sprintf(`{"v":1,"drone_id":"drn-0001","boot_id":%q,"batch_seq":%d,"dropped":%s,"logs":[%s]}`,
-		uuid(boot), seq, dropped, logJSON(seq, "x"))
-}
-
-func expectDropped(t *testing.T, s *Store, boot string, want map[string]int64) {
-	t.Helper()
-	got, ok := s.Dropped("drn-0001")
-	if !ok || got.BootID != uuid(boot) || !maps.Equal(got.Levels, want) {
-		t.Fatalf("dropped = %+v, %v; want boot %s with %v", got, ok, boot, want)
-	}
-}
-
-// The drop counts are totals: the same batch twice, or an older batch after
-// a newer one, changes nothing; each level keeps its highest value.
-func TestDropCountsAreTotalsNotSums(t *testing.T) {
-	h, _ := newHandler()
-	if _, ok := storeOf(h).Dropped("drn-0001"); ok {
-		t.Fatal("drop counts before any batch")
-	}
-	for range 2 { // the same batch twice
-		if rec := post(h, droppedBatch("b1", 0, `{"DEBUG":10,"INFO":2}`)); rec.Code != http.StatusAccepted {
-			t.Fatalf("status %d", rec.Code)
-		}
-	}
-	expectDropped(t, storeOf(h), "b1", map[string]int64{"DEBUG": 10, "INFO": 2})
-	post(h, droppedBatch("b1", 2, `{"DEBUG":25,"INFO":2,"WARN":1}`))
-	post(h, droppedBatch("b1", 1, `{"DEBUG":18,"INFO":2}`)) // late: lower totals
-	expectDropped(t, storeOf(h), "b1", map[string]int64{"DEBUG": 25, "INFO": 2, "WARN": 1})
-}
-
-// A new boot_id starts the counts again from zero; a late batch of the
-// previous boot does not touch them.
-func TestDropCountsStartAgainAfterAReboot(t *testing.T) {
-	h, _ := newHandler()
-	post(h, droppedBatch("b1", 0, `{"DEBUG":40}`))
-	post(h, `{"v":1,"drone_id":"drn-0001","boot_id":"`+uuid("b2")+`","batch_seq":0}`) // nothing dropped yet
-	expectDropped(t, storeOf(h), "b2", map[string]int64{})
-	post(h, droppedBatch("b2", 1, `{"DEBUG":3}`))
-	expectDropped(t, storeOf(h), "b2", map[string]int64{"DEBUG": 3})
-	post(h, droppedBatch("b1", 1, `{"DEBUG":45}`)) // late, from before the reboot
-	expectDropped(t, storeOf(h), "b2", map[string]int64{"DEBUG": 3})
-	// Only the current and the previous boot are kept; a late batch of a boot
-	// let go since is recognized as old and changes nothing.
-	post(h, droppedBatch("b3", 0, `{"INFO":1}`))
-	expectDropped(t, storeOf(h), "b3", map[string]int64{"INFO": 1})
-	if n := len(storeOf(h).drops["drn-0001"].boots); n != keptBoots {
-		t.Fatalf("%d boots kept, want %d", n, keptBoots)
-	}
-	post(h, droppedBatch("b1", 2, `{"DEBUG":50}`))
-	expectDropped(t, storeOf(h), "b3", map[string]int64{"INFO": 1})
-	// Boot IDs are remembered up to a bound.
-	for i := range seenBoots + 4 {
-		post(h, droppedBatch(fmt.Sprint("n", i), 0, `{}`))
-	}
-	if n := len(storeOf(h).drops["drn-0001"].seen); n != seenBoots {
-		t.Fatalf("%d boot IDs remembered, want %d", n, seenBoots)
 	}
 }

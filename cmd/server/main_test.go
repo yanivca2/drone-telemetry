@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,9 @@ import (
 	"time"
 
 	"drone-telemetry/internal/config"
+	"drone-telemetry/internal/contract"
+	"drone-telemetry/internal/fleet"
+	"drone-telemetry/internal/shard"
 	"drone-telemetry/internal/stream"
 	"drone-telemetry/internal/testutil"
 	"drone-telemetry/internal/testutil/wstest"
@@ -34,8 +38,25 @@ const exampleBatch = `{"v":1,"drone_id":"drn-0001","boot_id":"6f1c1f5e-0000-4000
  "telemetry":[{"seq":0,"timestamp":"2026-12-08T12:00:01.000Z","location":{"lat":52.37,"lon":4.89},"battery_pct":99.5,"signal_dbm":-60,"motor_temp_c":20,"status":"IDLE"}]}`
 
 // The "Done when" check: a posted batch reaches a WebSocket client.
+// discardSink drops the shards' rows.
+type discardSink struct{}
+
+func (discardSink) Telemetry(string, *fleet.Frame, time.Time)         {}
+func (discardSink) Log(string, string, *contract.LogEntry, time.Time) {}
+
+// testHandler wires the routes with shards that store nothing.
+func testHandler(t *testing.T) (http.Handler, *stream.Broker) {
+	t.Helper()
+	cfg := testConfig()
+	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins})
+	shards := shard.New(shard.Config{Count: 2, Inbox: 8, StaleAfter: cfg.StaleAfter, Sink: discardSink{}, Publisher: broker})
+	t.Cleanup(func() { _ = shards.Close(context.Background()) })
+	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil)
+	return handler, broker
+}
+
 func TestPostedBatchReachesWebSocketClients(t *testing.T) {
-	handler, broker, _ := newHandler(testConfig(), slog.New(slog.DiscardHandler), nil)
+	handler, broker := testHandler(t)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
@@ -67,7 +88,7 @@ func TestPostedBatchReachesWebSocketClients(t *testing.T) {
 }
 
 func TestHealthz(t *testing.T) {
-	handler, _, _ := newHandler(testConfig(), slog.New(slog.DiscardHandler), nil)
+	handler, _ := testHandler(t)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok"`) {
@@ -85,7 +106,8 @@ func TestLoadConfig(t *testing.T) {
 		cfg.IngestReadTimeout != 10*time.Second || cfg.IdleTimeout != time.Minute || cfg.DBMaxConns != 20 ||
 		cfg.Writer.FlushInterval != 200*time.Millisecond || cfg.Writer.FlushRows != 5000 || cfg.Writer.QueueRows != 50000 ||
 		cfg.Retention.Telemetry != 6*time.Hour || cfg.Retention.Logs != 2*time.Hour || cfg.Retention.Ahead != 3 ||
-		cfg.PartitionUpkeep != 5*time.Minute || cfg.PartitionLock != 2*time.Second {
+		cfg.PartitionUpkeep != 5*time.Minute || cfg.PartitionLock != 2*time.Second ||
+		cfg.ShardCount != 32 || cfg.ShardInbox != 256 || cfg.StaleAfter != 30*time.Second || cfg.DedupKeys != 2048 {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {

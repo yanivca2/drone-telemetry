@@ -19,6 +19,7 @@ import (
 	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/ingest"
 	"drone-telemetry/internal/obs"
+	"drone-telemetry/internal/shard"
 	"drone-telemetry/internal/store"
 	"drone-telemetry/internal/stream"
 )
@@ -31,6 +32,10 @@ type Config struct {
 	Retention         store.Retention // TELEMETRY_RETENTION, LOG_RETENTION, PARTITIONS_AHEAD
 	PartitionUpkeep   time.Duration   // PARTITION_UPKEEP_INTERVAL: how often partitions are made and dropped; under 1h
 	PartitionLock     time.Duration   // PARTITION_LOCK_TIMEOUT: how long upkeep waits for a table lock
+	ShardCount        int             // SHARD_COUNT: workers that own drone state
+	ShardInbox        int             // SHARD_INBOX: batches each worker queues
+	StaleAfter        time.Duration   // STALE_AFTER: frames older than this skip alerts; logs are marked late
+	DedupKeys         int             // DEDUP_KEYS: (boot_id, seq) keys each drone remembers per stream
 	HTTPAddr          string          // HTTP_ADDR: agent, REST and WebSocket traffic
 	IngestMaxBody     int64           // INGEST_MAX_BODY_BYTES: largest ingest body as sent (compressed)
 	IngestMaxInflated int64           // INGEST_MAX_DECOMPRESSED_BYTES: largest a gzipped body may decompress to
@@ -58,6 +63,10 @@ func loadConfig(env *config.Env) (Config, error) {
 		},
 		PartitionUpkeep:   env.Duration("PARTITION_UPKEEP_INTERVAL", 5*time.Minute),
 		PartitionLock:     env.Duration("PARTITION_LOCK_TIMEOUT", 2*time.Second),
+		ShardCount:        env.Int("SHARD_COUNT", 32, 1),
+		ShardInbox:        env.Int("SHARD_INBOX", 256, 1),
+		StaleAfter:        env.Duration("STALE_AFTER", 30*time.Second),
+		DedupKeys:         env.Int("DEDUP_KEYS", shard.DefaultDedupKeys, 1),
 		HTTPAddr:          env.String("HTTP_ADDR", ":8080"),
 		IngestMaxBody:     int64(env.Bytes("INGEST_MAX_BODY_BYTES", 1<<20)),
 		IngestMaxInflated: int64(env.Bytes("INGEST_MAX_DECOMPRESSED_BYTES", 16<<20)),
@@ -101,14 +110,12 @@ func runUntilSignal(logger *slog.Logger, cfg Config) error {
 	return run(ctx, logger, cfg)
 }
 
-// newHandler wires the server's routes. writesBackedUp tells ingest when
-// the database writer is full.
-func newHandler(cfg Config, logger *slog.Logger, writesBackedUp func() bool) (http.Handler, *stream.Broker, *ingest.Handler) {
-	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger})
+// newHandler wires the server's routes: ingest hands batches to router,
+// and writesBackedUp tells it when the database writer is full.
+func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, router ingest.Router, writesBackedUp func() bool) (http.Handler, *ingest.Handler) {
 	ingester := &ingest.Handler{
 		MaxBody: cfg.IngestMaxBody, MaxDecompressed: cfg.IngestMaxInflated, ReadTimeout: cfg.IngestReadTimeout,
-		Router:         &ingest.LiveRouter{Store: ingest.NewStore(), Publisher: broker},
-		WritesBackedUp: writesBackedUp, Logger: logger,
+		Router: router, WritesBackedUp: writesBackedUp, Logger: logger,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /v1/ingest", ingester)
@@ -117,7 +124,7 @@ func newHandler(cfg Config, logger *slog.Logger, writesBackedUp func() bool) (ht
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
-	return mux, broker, ingester
+	return mux, ingester
 }
 
 // run brings the database schema up to date, then serves until ctx is
@@ -158,12 +165,25 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		_ = writer.Close(closeCtx)
 	}()
 
+	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger})
+	shards := shard.New(shard.Config{
+		Count: cfg.ShardCount, Inbox: cfg.ShardInbox, StaleAfter: cfg.StaleAfter, DedupKeys: cfg.DedupKeys,
+		Sink: storeSink{writer}, Publisher: broker, Clock: clock.Real(), Logger: logger,
+	})
+	// Stops the workers when run returns early; after a graceful shutdown
+	// they have stopped already. Deferred after the writer's, so it runs first.
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+		_ = shards.Close(closeCtx)
+	}()
+
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", cfg.HTTPAddr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
 	}
-	handler, broker, ingester := newHandler(cfg, logger, writer.Full)
+	handler, ingester := newHandler(cfg, logger, broker, shards, writer.Full)
 	// No ReadTimeout or WriteTimeout: they would cut off WebSockets. The ingest
 	// handler bounds its own body read instead.
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: cfg.IdleTimeout}
@@ -191,10 +211,12 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		broker.Close(shutdownCtx)
 		close(closed)
 	}()
+	// Once the HTTP server has stopped no batch arrives any more: the shards
+	// finish their inboxes, then the writer writes what they queued.
 	shutdownErr := srv.Shutdown(shutdownCtx)
+	shutdownErr = errors.Join(shutdownErr, shards.Close(shutdownCtx), writer.Close(shutdownCtx))
 	<-closed
-	// No batch arrives any more: write what is queued.
-	if err := errors.Join(shutdownErr, writer.Close(shutdownCtx)); err != nil {
+	if err := shutdownErr; err != nil {
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {

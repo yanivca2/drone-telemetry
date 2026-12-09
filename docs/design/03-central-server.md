@@ -274,6 +274,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `SHARD_COUNT` / `SHARD_INBOX` | `32` / `256` | Shard workers and inbox capacity |
 | `OFFLINE_AFTER` | `10s` | Silence before Offline |
 | `STALE_AFTER` | `30s` | Age past which a frame skips alerts |
+| `DEDUP_KEYS` | `2048` | `(boot_id, seq)` keys each drone remembers per stream for item dedup |
 | `COMMAND_TIMEOUT` | `30s` | Deadline to reach a final state |
 | `ALERT_RULES_FILE` | `/config/alerts.yaml` | Alert rules |
 | `WS_CLIENT_BUFFER` / `WS_LOG_RATE` | `1024` / `200/s` | Per-client buffer and log rate |

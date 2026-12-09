@@ -10,157 +10,15 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"drone-telemetry/internal/contract"
+	"drone-telemetry/internal/shard"
 )
-
-// recentLogs is how many log lines the version 0 store keeps.
-const recentLogs = 500
-
-// Log is a log line with the drone it came from, as stored and streamed.
-type Log struct {
-	DroneID string `json:"drone_id"`
-	BootID  string `json:"boot_id"`
-	contract.LogEntry
-}
-
-// Frame is a telemetry frame with the drone it came from, as stored and streamed.
-type Frame struct {
-	DroneID string `json:"drone_id"`
-	BootID  string `json:"boot_id"`
-	contract.TelemetryFrame
-}
-
-// Publisher receives every accepted item, for live streaming.
-type Publisher interface {
-	Publish(stream string, data any)
-}
-
-// Stream names used with Publisher.
-const (
-	StreamLogs      = "logs"
-	StreamTelemetry = "telemetry"
-)
-
-// Store keeps the last 500 log lines, each drone's latest frame and its
-// agent's drop counts in memory.
-type Store struct {
-	mu     sync.Mutex
-	logs   [recentLogs]Log
-	next   int // index of the next write in logs
-	count  int
-	frames map[string]Frame
-	drops  map[string]*droneDrops
-}
-
-// BootDrops is how many logs, per level, a drone's agent dropped during one
-// boot: the highest totals its batches reported.
-type BootDrops struct {
-	BootID string
-	Levels map[string]int64
-}
-
-// droneDrops are one drone's drop counts: those of its newest boots, newest
-// first, and the IDs of the boots seen before them, so a late batch of a
-// boot already let go is recognized as old.
-type droneDrops struct {
-	boots []BootDrops
-	seen  []string // newest first; includes the boots above
-}
-
-// keptBoots is how many boots' drop counts the Store keeps per drone: the
-// current one and the one before, whose late batches may still arrive.
-// seenBoots is how many boot IDs it remembers, to tell old from new.
-const (
-	keptBoots = 2
-	seenBoots = 16
-)
-
-// NewStore returns an empty Store.
-func NewStore() *Store {
-	return &Store{frames: make(map[string]Frame), drops: make(map[string]*droneDrops)}
-}
-
-// noteDropped records a batch's drop counts. They are the agent's totals
-// since it started, so a repeated or late batch must not add to them: per
-// (drone, boot) the Store keeps each level's highest value. A boot not seen
-// before is the drone's newest and starts again from zero, even before it
-// drops anything; a late batch of a boot already let go changes nothing.
-func (s *Store) noteDropped(droneID, bootID string, dropped map[string]int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d := s.drops[droneID]
-	if d == nil {
-		d = &droneDrops{}
-		s.drops[droneID] = d
-	}
-	i := slices.IndexFunc(d.boots, func(b BootDrops) bool { return b.BootID == bootID })
-	if i < 0 {
-		if slices.Contains(d.seen, bootID) {
-			return // an old boot, whose counts are no longer kept
-		}
-		d.boots = append([]BootDrops{{BootID: bootID, Levels: map[string]int64{}}}, d.boots...)
-		d.boots = d.boots[:min(len(d.boots), keptBoots)]
-		d.seen = append([]string{bootID}, d.seen...)
-		d.seen = d.seen[:min(len(d.seen), seenBoots)]
-		i = 0
-	}
-	for level, n := range dropped {
-		d.boots[i].Levels[level] = max(d.boots[i].Levels[level], n)
-	}
-}
-
-// Dropped returns the drop counts of a drone's newest boot seen.
-func (s *Store) Dropped(droneID string) (BootDrops, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	d := s.drops[droneID]
-	if d == nil {
-		return BootDrops{}, false
-	}
-	return BootDrops{BootID: d.boots[0].BootID, Levels: maps.Clone(d.boots[0].Levels)}, true
-}
-
-func (s *Store) addLog(l Log) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.logs[s.next] = l
-	s.next = (s.next + 1) % recentLogs
-	s.count = min(s.count+1, recentLogs)
-}
-
-func (s *Store) setFrame(f Frame) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.frames[f.DroneID] = f
-}
-
-// RecentLogs returns the stored log lines, oldest first.
-func (s *Store) RecentLogs() []Log {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]Log, 0, s.count)
-	start := (s.next - s.count + recentLogs) % recentLogs
-	for i := range s.count {
-		out = append(out, s.logs[(start+i)%recentLogs])
-	}
-	return out
-}
-
-// LatestFrame returns the newest frame received from a drone.
-func (s *Store) LatestFrame(droneID string) (Frame, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	f, ok := s.frames[droneID]
-	return f, ok
-}
 
 // Router takes validated batches. Route must not wait: when the batch's
 // queue is full it returns ErrBusy at once.
@@ -169,31 +27,8 @@ type Router interface {
 }
 
 // ErrBusy is Route's answer when the batch's queue is full; the agent is told
-// to come back (429).
-var ErrBusy = errors.New("ingest: queue full")
-
-// LiveRouter is the router before shards exist: it keeps recent data in a
-// Store and publishes every item live.
-type LiveRouter struct {
-	Store     *Store
-	Publisher Publisher
-}
-
-// Route stores and publishes the batch's items, in order.
-func (r *LiveRouter) Route(batch *contract.DecodedBatch) error {
-	r.Store.noteDropped(batch.DroneID, batch.BootID, batch.Dropped)
-	for _, entry := range batch.Logs {
-		l := Log{DroneID: batch.DroneID, BootID: batch.BootID, LogEntry: entry}
-		r.Store.addLog(l)
-		r.Publisher.Publish(StreamLogs, l)
-	}
-	for _, frame := range batch.Telemetry {
-		f := Frame{DroneID: batch.DroneID, BootID: batch.BootID, TelemetryFrame: frame}
-		r.Store.setFrame(f)
-		r.Publisher.Publish(StreamTelemetry, f)
-	}
-	return nil
-}
+// to come back (429). It is the shards' own error.
+var ErrBusy = shard.ErrBusy
 
 // Batch results, as counted by Handler.Stats.
 const (
@@ -341,7 +176,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.answer(w, http.StatusTooManyRequests, "busy")
 		return
 	} else if err != nil {
-		h.logger().Error("ingest: batch not routed", "drone_id", batch.DroneID, "err", err)
+		// Shards closing during shutdown is expected; anything else is not.
+		if !errors.Is(err, shard.ErrClosed) {
+			h.logger().Error("ingest: batch not routed", "drone_id", batch.DroneID, "err", err)
+		}
 		h.answer(w, http.StatusServiceUnavailable, "unavailable")
 		return
 	}
