@@ -85,13 +85,17 @@ func TestLoadConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.HTTPAddr != ":8080" || cfg.IngestMaxBody != 1<<20 || cfg.WSClientBuffer != 1024 ||
+	if cfg.HTTPAddr != ":8080" || cfg.IngestMaxBody != 1<<20 || cfg.IngestMaxInflated != 16<<20 || cfg.WSClientBuffer != 1024 ||
 		cfg.ShutdownTimeout != 10*time.Second || len(cfg.WSAllowedOrigins) != 2 ||
 		cfg.IngestReadTimeout != 10*time.Second || cfg.IdleTimeout != time.Minute {
 		t.Fatalf("defaults = %+v", cfg)
 	}
-	if _, err := loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {
+	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {
 		t.Fatal("bad values accepted")
+	}
+	cfg, err = loadConfig(config.FromMap(map[string]string{"INGEST_MAX_BODY_BYTES": "2MB", "INGEST_MAX_DECOMPRESSED_BYTES": "32MB"}))
+	if err != nil || cfg.IngestMaxBody != 2<<20 || cfg.IngestMaxInflated != 32<<20 {
+		t.Fatalf("ingest limits: %+v, %v", cfg, err)
 	}
 }
 

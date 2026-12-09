@@ -1,7 +1,12 @@
 package testutil
 
 import (
+	"bytes"
+	"compress/gzip"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -56,5 +61,27 @@ func TestRunAsHelperProcessReturnsWithoutEnv(t *testing.T) {
 	RunAsHelperProcess(func() { ran = true })
 	if ran {
 		t.Fatal("main ran outside a helper process")
+	}
+}
+
+func TestReadBodyDecompressesGzip(t *testing.T) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	_, _ = zw.Write([]byte("zipped"))
+	_ = zw.Close()
+	for _, tc := range []struct {
+		encoding, body, want string
+		fails                bool
+	}{
+		{"gzip", buf.String(), "zipped", false},
+		{"", "plain", "plain", false},
+		{"gzip", "not gzip", "", true},
+	} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(tc.body))
+		req.Header.Set("Content-Encoding", tc.encoding)
+		got, err := ReadBody(req)
+		if (err != nil) != tc.fails || string(got) != tc.want {
+			t.Errorf("%q body: %q, %v", tc.encoding, got, err)
+		}
 	}
 }

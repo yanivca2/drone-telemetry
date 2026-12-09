@@ -101,11 +101,16 @@ func newIngestServer(t *testing.T) *ingestServer {
 			s.held <- struct{}{}
 			<-gate
 		}
-		if r.Method != http.MethodPost || r.URL.Path != "/v1/ingest" || r.Header.Get("Content-Type") != "application/json" {
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/ingest" || r.Header.Get("Content-Type") != "application/json" ||
+			r.Header.Get("Content-Encoding") != "gzip" {
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
-		body, _ := io.ReadAll(r.Body)
+		body, err := testutil.ReadBody(r)
+		if err != nil {
+			http.Error(w, "invalid gzip", http.StatusBadRequest)
+			return
+		}
 		decoded, err := contract.DecodeBatch(body)
 		if err != nil || decoded.InvalidItems > 0 {
 			http.Error(w, "invalid batch", http.StatusBadRequest)

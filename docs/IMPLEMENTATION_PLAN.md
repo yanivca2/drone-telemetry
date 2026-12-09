@@ -258,7 +258,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Flush at 500 items, 256 KB or 1 s, whichever comes first, filled high-priority first, then telemetry, then low. Each batch gets a `batch_seq` and the `dropped` counters; frames carry `logs_dropped`.
 
   *Done when:* tests cover each flush trigger and the fill order. *Commit:* `feat(agent): batcher with priority fill order`
-- [ ] **E4.4 Gzip on both sides**
+- [x] **E4.4 Gzip on both sides**
 
   The agent gzips batches with pooled writers at `BestSpeed`. The server accepts `Content-Encoding: gzip`, rejects bodies over 1 MB compressed (`413`) and stops decompressing past 16 MB.
 

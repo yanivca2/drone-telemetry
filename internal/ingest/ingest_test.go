@@ -2,12 +2,15 @@ package ingest
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -32,7 +35,7 @@ func (p *recordingPublisher) Publish(stream string, data any) {
 
 func newHandler() (*Handler, *recordingPublisher) {
 	p := &recordingPublisher{}
-	return &Handler{MaxBody: 4096, Store: NewStore(), Publisher: p, Logger: slog.New(slog.DiscardHandler)}, p
+	return &Handler{MaxBody: 4096, MaxDecompressed: 1 << 16, Store: NewStore(), Publisher: p, Logger: slog.New(slog.DiscardHandler)}, p
 }
 
 func post(h http.Handler, body string) *httptest.ResponseRecorder {
@@ -164,5 +167,141 @@ func TestSlowBodyIsCutOff(t *testing.T) {
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest || time.Since(start) > 3*time.Second {
 		t.Fatalf("status %d after %v; want 400 soon after the 100ms deadline", resp.StatusCode, time.Since(start))
+	}
+}
+
+func gzipped(t *testing.T, body string) string {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.String()
+}
+
+func postEncoded(h http.Handler, encoding, body string) *httptest.ResponseRecorder {
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/v1/ingest", strings.NewReader(body))
+	req.Header.Set("Content-Encoding", encoding)
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func TestGzippedBatchesAreAccepted(t *testing.T) {
+	h, p := newHandler()
+	for i := range 3 { // the later ones reuse a pooled reader
+		body := gzipped(t, batch("drn-0001", []string{logJSON(i, fmt.Sprint("gz", i))}, nil))
+		if rec := postEncoded(h, "gzip", body); rec.Code != http.StatusAccepted {
+			t.Fatalf("batch %d: status %d: %s", i, rec.Code, rec.Body)
+		}
+	}
+	if rec := postEncoded(h, "identity", batch("drn-0001", []string{logJSON(3, "plain")}, nil)); rec.Code != http.StatusAccepted {
+		t.Fatalf("identity: status %d", rec.Code)
+	}
+	for _, encoding := range []string{"GZIP", "x-gzip"} { // codings are case-insensitive
+		if rec := postEncoded(h, encoding, gzipped(t, batch("drn-0001", []string{logJSON(4, encoding)}, nil))); rec.Code != http.StatusAccepted {
+			t.Fatalf("%s: status %d", encoding, rec.Code)
+		}
+	}
+	if want := "logs:gz0 logs:gz1 logs:gz2 logs:plain logs:GZIP logs:x-gzip"; strings.Join(p.sent, " ") != want {
+		t.Fatalf("published %v, want %s", p.sent, want)
+	}
+}
+
+func TestBadGzipRequestsAreRejected(t *testing.T) {
+	h, p := newHandler()
+	whole := gzipped(t, batch("drn-0001", []string{logJSON(0, "x")}, nil))
+	// More than MaxDecompressed (64 KB) of JSON, though small when gzipped.
+	inflated := gzipped(t, batch("d", []string{logJSON(0, strings.Repeat("x", 1<<17))}, nil))
+	tests := []struct {
+		name, encoding, body string
+		want                 int
+	}{
+		{"not gzip", "gzip", "plain text", http.StatusBadRequest},
+		{"not gzip, pooled reader", "gzip", "plain text", http.StatusBadRequest},
+		{"truncated", "gzip", whole[:len(whole)-6], http.StatusBadRequest},
+		{"decompresses too large", "gzip", inflated, http.StatusRequestEntityTooLarge},
+		{"unknown encoding", "br", "x", http.StatusUnsupportedMediaType},
+	}
+	// Leave a reader in the pool, so the second case resets a pooled one.
+	if rec := postEncoded(h, "gzip", whole); rec.Code != http.StatusAccepted {
+		t.Fatalf("valid gzip: %d", rec.Code)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if rec := postEncoded(h, tt.encoding, tt.body); rec.Code != tt.want {
+				t.Fatalf("status %d, want %d: %s", rec.Code, tt.want, rec.Body)
+			}
+		})
+	}
+	if len(p.sent) != 1 {
+		t.Fatalf("published %v; only the valid batch should be", p.sent)
+	}
+}
+
+// A gzip bomb (256 MB of zeros in a few hundred KB) is rejected once 16 MB
+// are decompressed, and handling it allocates a bounded amount of memory.
+func TestGzipBombIsRejectedWithoutMemoryGrowth(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds a 256 MB bomb")
+	}
+	const limit = 16 << 20
+	// A gzip stream may hold several members, read back to back: 16 copies of
+	// one member of 16 MB of zeros make 256 MB.
+	member := gzipped(t, string(make([]byte, 16<<20)))
+	var buf bytes.Buffer
+	for range 16 {
+		buf.WriteString(member)
+	}
+	h := &Handler{MaxBody: 1 << 20, MaxDecompressed: limit, Store: NewStore(), Publisher: &recordingPublisher{}, Logger: slog.New(slog.DiscardHandler)}
+	if buf.Len() > int(h.MaxBody) {
+		t.Fatalf("bomb is %d bytes; it must pass the compressed limit to test decompression", buf.Len())
+	}
+	bomb := buf.String()
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	rec := postEncoded(h, "gzip", bomb)
+	runtime.ReadMemStats(&after)
+	if rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("status %d, want 413", rec.Code)
+	}
+	// Reading up to the 16 MB limit allocates about twice that as the buffer
+	// grows; decompressing the whole bomb would take 256 MB.
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 3*limit {
+		t.Fatalf("allocated %d MB handling the bomb; want at most %d MB", allocated>>20, 3*limit>>20)
+	}
+}
+
+// A gzipped body of exactly MaxDecompressed bytes is accepted; one byte more is not.
+func TestDecompressedLimitIsInclusive(t *testing.T) {
+	h, _ := newHandler()
+	h.MaxBody = 1 << 20
+	sized := func(n int) string {
+		base := batch("d", []string{logJSON(0, "")}, nil)
+		return batch("d", []string{logJSON(0, strings.Repeat("x", n-len(base)))}, nil)
+	}
+	if body := sized(int(h.MaxDecompressed)); len(body) != int(h.MaxDecompressed) {
+		t.Fatalf("built %d bytes", len(body))
+	}
+	if rec := postEncoded(h, "gzip", gzipped(t, sized(int(h.MaxDecompressed)))); rec.Code != http.StatusAccepted {
+		t.Fatalf("at the limit: status %d: %s", rec.Code, rec.Body)
+	}
+	if rec := postEncoded(h, "gzip", gzipped(t, sized(int(h.MaxDecompressed)+1))); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("one byte over: status %d", rec.Code)
+	}
+}
+
+// Only buffers of a normal size go back to the pool, so a bomb's 16 MB buffer
+// is not kept for good.
+func TestLargeInflateBuffersAreNotPooled(t *testing.T) {
+	small, large := make([]byte, 0, maxPooledInflateBuffer), make([]byte, 0, maxPooledInflateBuffer+1)
+	if !putInflateBuffer(&small) || putInflateBuffer(&large) {
+		t.Fatal("pooling should keep buffers up to the threshold only")
 	}
 }

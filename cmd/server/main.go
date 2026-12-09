@@ -24,7 +24,8 @@ import (
 // Config holds the server's settings (central server design, "Configuration").
 type Config struct {
 	HTTPAddr          string        // HTTP_ADDR: agent, REST and WebSocket traffic
-	IngestMaxBody     int64         // INGEST_MAX_BODY_BYTES: largest ingest body
+	IngestMaxBody     int64         // INGEST_MAX_BODY_BYTES: largest ingest body as sent (compressed)
+	IngestMaxInflated int64         // INGEST_MAX_DECOMPRESSED_BYTES: largest a gzipped body may decompress to
 	IngestReadTimeout time.Duration // INGEST_READ_TIMEOUT: time allowed to read one ingest body
 	IdleTimeout       time.Duration // HTTP_IDLE_TIMEOUT: how long an idle keep-alive connection stays open
 	WSClientBuffer    int           // WS_CLIENT_BUFFER: messages queued per dashboard client
@@ -36,7 +37,8 @@ type Config struct {
 func loadConfig(env *config.Env) (Config, error) {
 	cfg := Config{
 		HTTPAddr:          env.String("HTTP_ADDR", ":8080"),
-		IngestMaxBody:     int64(env.Int("INGEST_MAX_BODY_BYTES", 1<<20, 1)),
+		IngestMaxBody:     int64(env.Bytes("INGEST_MAX_BODY_BYTES", 1<<20)),
+		IngestMaxInflated: int64(env.Bytes("INGEST_MAX_DECOMPRESSED_BYTES", 16<<20)),
 		IngestReadTimeout: env.Duration("INGEST_READ_TIMEOUT", 10*time.Second),
 		IdleTimeout:       env.Duration("HTTP_IDLE_TIMEOUT", 60*time.Second),
 		WSClientBuffer:    env.Int("WS_CLIENT_BUFFER", 1024, 1),
@@ -77,7 +79,7 @@ func newHandler(cfg Config, logger *slog.Logger) (http.Handler, *stream.Broker) 
 	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger})
 	mux := http.NewServeMux()
 	mux.Handle("POST /v1/ingest", &ingest.Handler{
-		MaxBody: cfg.IngestMaxBody, ReadTimeout: cfg.IngestReadTimeout,
+		MaxBody: cfg.IngestMaxBody, MaxDecompressed: cfg.IngestMaxInflated, ReadTimeout: cfg.IngestReadTimeout,
 		Store: ingest.NewStore(), Publisher: broker, Logger: logger,
 	})
 	mux.Handle("GET /ws", broker)

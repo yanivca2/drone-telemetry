@@ -2,7 +2,6 @@ package simulator
 
 import (
 	"context"
-	"io"
 	"log/slog"
 	"maps"
 	"math"
@@ -63,7 +62,7 @@ func (c *logCollector) logDrones() []string {
 func newLogCollector(t *testing.T) *logCollector {
 	c := &logCollector{firstFrame: map[string]time.Time{}}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		body, _ := io.ReadAll(r.Body)
+		body, _ := testutil.ReadBody(r)
 		b, err := contract.DecodeBatch(body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

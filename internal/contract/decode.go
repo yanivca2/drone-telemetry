@@ -31,6 +31,9 @@ var ErrInvalidEnvelope = errors.New("contract: invalid batch envelope")
 //
 // It checks structure only; range checks such as battery 0-100 belong to the
 // server's validation.
+//
+// The result shares no memory with data, which the server reuses for the next
+// request: keep it that way (no unsafe strings, no retained raw slices).
 func DecodeBatch(data []byte) (DecodedBatch, error) {
 	var wire struct {
 		V              *int              `json:"v"`

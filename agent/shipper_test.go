@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -300,4 +303,22 @@ func TestAFullBatchStaysWithinMaxBytes(t *testing.T) {
 			t.Fatalf("%d items in %d bytes; limit %d", len(logs)+len(frames), len(body), maxBytes)
 		}
 	})
+}
+
+// Batches go out gzipped, from writers the pool reuses.
+func TestGzipBodyRoundTrips(t *testing.T) {
+	for i := range 3 {
+		body := []byte(strings.Repeat(fmt.Sprintf(`{"seq":%d,"message":"same line"}`, i), 200))
+		zipped := gzipBody(body)
+		if len(zipped) >= len(body)/5 {
+			t.Errorf("%d bytes gzipped to %d", len(body), len(zipped))
+		}
+		zr, err := gzip.NewReader(bytes.NewReader(zipped))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := io.ReadAll(zr); err != nil || !bytes.Equal(got, body) {
+			t.Fatalf("round trip %d: %v", i, err)
+		}
+	}
 }

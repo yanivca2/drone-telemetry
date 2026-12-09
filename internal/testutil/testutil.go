@@ -3,6 +3,9 @@ package testutil
 
 import (
 	"bytes"
+	"compress/gzip"
+	"io"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -39,4 +42,17 @@ func Eventually(t testing.TB, timeout time.Duration, cond func() bool) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// ReadBody reads a request's body, decompressing it if its Content-Encoding is gzip.
+func ReadBody(r *http.Request) ([]byte, error) {
+	body := r.Body
+	if r.Header.Get("Content-Encoding") == "gzip" {
+		zr, err := gzip.NewReader(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		body = zr
+	}
+	return io.ReadAll(body)
 }

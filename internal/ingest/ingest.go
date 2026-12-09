@@ -1,14 +1,18 @@
 // Package ingest serves POST /v1/ingest, where drone agents send batches.
 //
-// This is version 0: it accepts plain JSON, keeps recent data in memory and
-// publishes every item live. Shards, dedup, gzip and storage come later.
+// This is version 0: it accepts gzipped or plain JSON, keeps recent data in
+// memory and publishes every item live. Shards, dedup and storage come later.
 package ingest
 
 import (
+	"bytes"
+	"compress/gzip"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -91,8 +95,12 @@ func (s *Store) LatestFrame(droneID string) (Frame, bool) {
 
 // Handler serves POST /v1/ingest.
 type Handler struct {
-	// MaxBody is the largest request body accepted, in bytes.
+	// MaxBody is the largest request body accepted, in bytes, as sent (that
+	// is, compressed when gzipped).
 	MaxBody int64
+	// MaxDecompressed is the largest a gzipped body may decompress to;
+	// decompression stops there, so a gzip bomb cannot exhaust memory.
+	MaxDecompressed int64
 	// ReadTimeout bounds reading the request body, so a client that trickles
 	// a body cannot hold the handler open. Zero means no limit.
 	ReadTimeout time.Duration
@@ -112,6 +120,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// cut off the long-lived WebSocket connections.
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(h.ReadTimeout))
 	}
+	// Content codings are case-insensitive; x-gzip is an old name for gzip.
+	encoding := r.Header.Get("Content-Encoding")
+	gzipped := strings.EqualFold(encoding, "gzip") || strings.EqualFold(encoding, "x-gzip")
+	if !gzipped && encoding != "" && !strings.EqualFold(encoding, "identity") {
+		http.Error(w, "unsupported Content-Encoding "+encoding+"; send gzip or plain JSON", http.StatusUnsupportedMediaType)
+		return
+	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.MaxBody))
 	if err != nil {
 		var tooBig *http.MaxBytesError
@@ -121,6 +136,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		http.Error(w, "cannot read body", http.StatusBadRequest)
 		return
+	}
+	if gzipped {
+		buf := inflateBuffers.Get().(*[]byte) //nolint:forcetypeassert // the pool holds only these
+		defer putInflateBuffer(buf)
+		var status int
+		if *buf, status, err = h.gunzip((*buf)[:0], body); err != nil {
+			h.logger().Warn("ingest: gzipped body rejected", "err", err)
+			http.Error(w, err.Error(), status)
+			return
+		}
+		body = *buf // DecodeBatch copies what it keeps, so buf can be reused
 	}
 	batch, err := contract.DecodeBatch(body)
 	if err == nil && batch.V != contract.Version {
@@ -149,6 +175,76 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.logger().Debug("ingest: batch accepted", "drone_id", batch.DroneID, "batch_seq", batch.BatchSeq,
 		"logs", len(batch.Logs), "telemetry", len(batch.Telemetry))
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// gzipReaders and inflateBuffers reuse gzip readers and decompression
+// buffers across requests.
+var (
+	gzipReaders    sync.Pool
+	inflateBuffers = sync.Pool{New: func() any { return new([]byte) }}
+)
+
+// errDecompressedTooLarge reports a body that decompresses past MaxDecompressed.
+var errDecompressedTooLarge = errors.New("body decompresses past the limit")
+
+// minInflateBuffer is the smallest decompression buffer allocated, and
+// maxPooledInflateBuffer the largest kept for reuse: far more than a normal
+// batch needs, so a gzip bomb's buffer is dropped rather than kept for good.
+const (
+	minInflateBuffer       = 32 << 10
+	maxPooledInflateBuffer = 1 << 20
+)
+
+// putInflateBuffer returns buf to the pool unless it grew too large, and
+// reports whether it did.
+func putInflateBuffer(buf *[]byte) bool {
+	if cap(*buf) > maxPooledInflateBuffer {
+		return false
+	}
+	inflateBuffers.Put(buf)
+	return true
+}
+
+// gunzip decompresses body, appending to out, and returns out. It reads at
+// most MaxDecompressed bytes; on failure it returns the status to answer with.
+// The buffer doubles as it fills but never beyond the limit, so a body that
+// reaches the limit allocates about twice the limit in all.
+func (h *Handler) gunzip(out, body []byte) ([]byte, int, error) {
+	zr, _ := gzipReaders.Get().(*gzip.Reader)
+	var err error
+	if zr == nil {
+		zr, err = gzip.NewReader(bytes.NewReader(body))
+	} else {
+		err = zr.Reset(bytes.NewReader(body))
+	}
+	if err != nil {
+		return out, http.StatusBadRequest, fmt.Errorf("invalid gzip: %w", err)
+	}
+	defer gzipReaders.Put(zr)
+	limit := int(h.MaxDecompressed) + 1 // reading one byte more tells a body over the limit
+	for len(out) < limit {
+		if len(out) == cap(out) {
+			next := max(2*cap(out), minInflateBuffer)
+			if next > limit/2 { // the doubling after this one would pass the limit: go there now
+				next = limit
+			}
+			grown := make([]byte, len(out), next)
+			copy(grown, out)
+			out = grown
+		}
+		n, err := zr.Read(out[len(out):cap(out)])
+		out = out[:len(out)+n]
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return out, http.StatusBadRequest, fmt.Errorf("invalid gzip: %w", err)
+		}
+	}
+	if len(out) >= limit {
+		return out, http.StatusRequestEntityTooLarge, errDecompressedTooLarge
+	}
+	return out, 0, nil
 }
 
 func (h *Handler) logger() *slog.Logger {

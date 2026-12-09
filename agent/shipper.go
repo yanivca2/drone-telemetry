@@ -2,12 +2,14 @@ package agent
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
+	"sync"
 	"time"
 
 	"drone-telemetry/internal/contract"
@@ -102,7 +104,7 @@ func (a *Agent) flush(ctx context.Context, batchSeq int64, maxItems, itemBytes i
 		Dropped: a.bufs.droppedLogs(), Logs: logs, Telemetry: frames,
 	})
 	if err == nil {
-		err = a.post(ctx, body)
+		err = a.post(ctx, gzipBody(body))
 	}
 	switch {
 	case err == nil:
@@ -117,6 +119,26 @@ func (a *Agent) flush(ctx context.Context, batchSeq int64, maxItems, itemBytes i
 	return true
 }
 
+// gzipWriters reuses gzip writers, which are costly to create, across batches.
+var gzipWriters = sync.Pool{New: func() any {
+	zw, _ := gzip.NewWriterLevel(nil, gzip.BestSpeed) //nolint:errcheck // BestSpeed is a valid level.
+	return zw
+}}
+
+// gzipBody compresses a batch's JSON at BestSpeed.
+func gzipBody(body []byte) []byte {
+	var buf bytes.Buffer
+	buf.Grow(len(body) / 4)                // JSON logs typically shrink 5–10×
+	zw := gzipWriters.Get().(*gzip.Writer) //nolint:forcetypeassert // the pool holds only these
+	defer gzipWriters.Put(zw)
+	zw.Reset(&buf)
+	// Writing to a bytes.Buffer cannot fail, so neither can these.
+	_, _ = zw.Write(body)
+	_ = zw.Close()
+	return buf.Bytes()
+}
+
+// post sends a gzipped batch.
 func (a *Agent) post(ctx context.Context, body []byte) error {
 	ctx, cancel := context.WithTimeout(ctx, a.cfg.RequestTimeout)
 	defer cancel()
@@ -125,6 +147,7 @@ func (a *Agent) post(ctx context.Context, body []byte) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Content-Encoding", "gzip")
 	resp, err := a.cfg.HTTPClient.Do(req)
 	if err != nil {
 		return err
