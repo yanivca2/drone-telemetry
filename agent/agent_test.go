@@ -738,6 +738,7 @@ func TestNewChecksTheConfig(t *testing.T) {
 	ok := Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second, RequestTimeout: time.Second, Sensors: idleSensors}
 	for name, mutate := range map[string]func(*Config){
 		"drone":    func(c *Config) { c.DroneID = "" },
+		"name":     func(c *Config) { c.DroneID = "drone 7" },
 		"ring":     func(c *Config) { c.RingLow = -1 },
 		"batch":    func(c *Config) { c.BatchMaxWait = -time.Second },
 		"retry":    func(c *Config) { c.RetryBackoffBase = -time.Second },

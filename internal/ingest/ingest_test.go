@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/hex"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -36,8 +37,19 @@ func (p *recordingPublisher) Publish(stream string, data any) {
 
 func newHandler() (*Handler, *recordingPublisher) {
 	p := &recordingPublisher{}
-	return &Handler{MaxBody: 4096, MaxDecompressed: 1 << 16, Store: NewStore(), Publisher: p, Logger: slog.New(slog.DiscardHandler)}, p
+	return &Handler{MaxBody: 4096, MaxDecompressed: 1 << 16, Router: &LiveRouter{Store: NewStore(), Publisher: p},
+		Logger: slog.New(slog.DiscardHandler)}, p
 }
+
+// storeOf returns the Store of a handler made by newHandler.
+func storeOf(h *Handler) *Store { return h.Router.(*LiveRouter).Store } //nolint:forcetypeassert // test
+
+// uuid turns a short label into a UUID, so tests can name boots.
+func uuid(label string) string {
+	return fmt.Sprintf("00000000-0000-4000-8000-%012s", hex.EncodeToString([]byte(label)))
+}
+
+var testBoot = uuid("b")
 
 func post(h http.Handler, body string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
@@ -54,8 +66,8 @@ func frameJSON(seq int) string {
 }
 
 func batch(drone string, logs, frames []string) string {
-	return fmt.Sprintf(`{"v":1,"drone_id":%q,"boot_id":"b","batch_seq":0,"logs":[%s],"telemetry":[%s]}`,
-		drone, strings.Join(logs, ","), strings.Join(frames, ","))
+	return fmt.Sprintf(`{"v":1,"drone_id":%q,"boot_id":%q,"batch_seq":0,"logs":[%s],"telemetry":[%s]}`,
+		drone, testBoot, strings.Join(logs, ","), strings.Join(frames, ","))
 }
 
 func TestAcceptedItemsAreStoredAndPublishedInOrder(t *testing.T) {
@@ -67,14 +79,14 @@ func TestAcceptedItemsAreStoredAndPublishedInOrder(t *testing.T) {
 	if want := "logs:a logs:b telemetry:drn-0001/0 telemetry:drn-0001/1"; strings.Join(p.sent, " ") != want {
 		t.Fatalf("published %v, want %s", p.sent, want)
 	}
-	logs := h.Store.RecentLogs()
-	if len(logs) != 2 || logs[0].Message != "a" || logs[1].DroneID != "drn-0001" || logs[1].BootID != "b" {
+	logs := storeOf(h).RecentLogs()
+	if len(logs) != 2 || logs[0].Message != "a" || logs[1].DroneID != "drn-0001" || logs[1].BootID != testBoot {
 		t.Fatalf("stored logs = %+v", logs)
 	}
-	if f, ok := h.Store.LatestFrame("drn-0001"); !ok || f.Seq != 1 {
+	if f, ok := storeOf(h).LatestFrame("drn-0001"); !ok || f.Seq != 1 {
 		t.Fatalf("latest frame = %+v, %v", f, ok)
 	}
-	if _, ok := h.Store.LatestFrame("drn-9999"); ok {
+	if _, ok := storeOf(h).LatestFrame("drn-9999"); ok {
 		t.Fatal("frame for an unknown drone")
 	}
 }
@@ -95,7 +107,7 @@ func TestRejectedRequests(t *testing.T) {
 		want int
 	}{
 		{"bad envelope", `{"v":1}`, http.StatusBadRequest},
-		{"unsupported version", `{"v":2,"drone_id":"d","boot_id":"b","batch_seq":0}`, http.StatusBadRequest},
+		{"unsupported version", `{"v":2,"drone_id":"d","boot_id":"` + testBoot + `","batch_seq":0}`, http.StatusBadRequest},
 		{"too large", batch("d", []string{logJSON(0, strings.Repeat("x", 5000))}, nil), http.StatusRequestEntityTooLarge},
 	}
 	for _, tt := range tests {
@@ -258,7 +270,7 @@ func TestGzipBombIsRejectedWithoutMemoryGrowth(t *testing.T) {
 	for range 16 {
 		buf.WriteString(member)
 	}
-	h := &Handler{MaxBody: 1 << 20, MaxDecompressed: limit, Store: NewStore(), Publisher: &recordingPublisher{}, Logger: slog.New(slog.DiscardHandler)}
+	h := &Handler{MaxBody: 1 << 20, MaxDecompressed: limit, Router: &LiveRouter{Store: NewStore(), Publisher: &recordingPublisher{}}, Logger: slog.New(slog.DiscardHandler)}
 	if buf.Len() > int(h.MaxBody) {
 		t.Fatalf("bomb is %d bytes; it must pass the compressed limit to test decompression", buf.Len())
 	}
@@ -310,13 +322,13 @@ func TestLargeInflateBuffersAreNotPooled(t *testing.T) {
 // droppedBatch is a batch of drn-0001 with the given boot, batch_seq and drop totals.
 func droppedBatch(boot string, seq int, dropped string) string {
 	return fmt.Sprintf(`{"v":1,"drone_id":"drn-0001","boot_id":%q,"batch_seq":%d,"dropped":%s,"logs":[%s]}`,
-		boot, seq, dropped, logJSON(seq, "x"))
+		uuid(boot), seq, dropped, logJSON(seq, "x"))
 }
 
 func expectDropped(t *testing.T, s *Store, boot string, want map[string]int64) {
 	t.Helper()
 	got, ok := s.Dropped("drn-0001")
-	if !ok || got.BootID != boot || !maps.Equal(got.Levels, want) {
+	if !ok || got.BootID != uuid(boot) || !maps.Equal(got.Levels, want) {
 		t.Fatalf("dropped = %+v, %v; want boot %s with %v", got, ok, boot, want)
 	}
 }
@@ -325,7 +337,7 @@ func expectDropped(t *testing.T, s *Store, boot string, want map[string]int64) {
 // a newer one, changes nothing; each level keeps its highest value.
 func TestDropCountsAreTotalsNotSums(t *testing.T) {
 	h, _ := newHandler()
-	if _, ok := h.Store.Dropped("drn-0001"); ok {
+	if _, ok := storeOf(h).Dropped("drn-0001"); ok {
 		t.Fatal("drop counts before any batch")
 	}
 	for range 2 { // the same batch twice
@@ -333,10 +345,10 @@ func TestDropCountsAreTotalsNotSums(t *testing.T) {
 			t.Fatalf("status %d", rec.Code)
 		}
 	}
-	expectDropped(t, h.Store, "b1", map[string]int64{"DEBUG": 10, "INFO": 2})
+	expectDropped(t, storeOf(h), "b1", map[string]int64{"DEBUG": 10, "INFO": 2})
 	post(h, droppedBatch("b1", 2, `{"DEBUG":25,"INFO":2,"WARN":1}`))
 	post(h, droppedBatch("b1", 1, `{"DEBUG":18,"INFO":2}`)) // late: lower totals
-	expectDropped(t, h.Store, "b1", map[string]int64{"DEBUG": 25, "INFO": 2, "WARN": 1})
+	expectDropped(t, storeOf(h), "b1", map[string]int64{"DEBUG": 25, "INFO": 2, "WARN": 1})
 }
 
 // A new boot_id starts the counts again from zero; a late batch of the
@@ -344,26 +356,26 @@ func TestDropCountsAreTotalsNotSums(t *testing.T) {
 func TestDropCountsStartAgainAfterAReboot(t *testing.T) {
 	h, _ := newHandler()
 	post(h, droppedBatch("b1", 0, `{"DEBUG":40}`))
-	post(h, `{"v":1,"drone_id":"drn-0001","boot_id":"b2","batch_seq":0}`) // nothing dropped yet
-	expectDropped(t, h.Store, "b2", map[string]int64{})
+	post(h, `{"v":1,"drone_id":"drn-0001","boot_id":"`+uuid("b2")+`","batch_seq":0}`) // nothing dropped yet
+	expectDropped(t, storeOf(h), "b2", map[string]int64{})
 	post(h, droppedBatch("b2", 1, `{"DEBUG":3}`))
-	expectDropped(t, h.Store, "b2", map[string]int64{"DEBUG": 3})
+	expectDropped(t, storeOf(h), "b2", map[string]int64{"DEBUG": 3})
 	post(h, droppedBatch("b1", 1, `{"DEBUG":45}`)) // late, from before the reboot
-	expectDropped(t, h.Store, "b2", map[string]int64{"DEBUG": 3})
+	expectDropped(t, storeOf(h), "b2", map[string]int64{"DEBUG": 3})
 	// Only the current and the previous boot are kept; a late batch of a boot
 	// let go since is recognized as old and changes nothing.
 	post(h, droppedBatch("b3", 0, `{"INFO":1}`))
-	expectDropped(t, h.Store, "b3", map[string]int64{"INFO": 1})
-	if n := len(h.Store.drops["drn-0001"].boots); n != keptBoots {
+	expectDropped(t, storeOf(h), "b3", map[string]int64{"INFO": 1})
+	if n := len(storeOf(h).drops["drn-0001"].boots); n != keptBoots {
 		t.Fatalf("%d boots kept, want %d", n, keptBoots)
 	}
 	post(h, droppedBatch("b1", 2, `{"DEBUG":50}`))
-	expectDropped(t, h.Store, "b3", map[string]int64{"INFO": 1})
+	expectDropped(t, storeOf(h), "b3", map[string]int64{"INFO": 1})
 	// Boot IDs are remembered up to a bound.
 	for i := range seenBoots + 4 {
 		post(h, droppedBatch(fmt.Sprint("n", i), 0, `{}`))
 	}
-	if n := len(h.Store.drops["drn-0001"].seen); n != seenBoots {
+	if n := len(storeOf(h).drops["drn-0001"].seen); n != seenBoots {
 		t.Fatalf("%d boot IDs remembered, want %d", n, seenBoots)
 	}
 }

@@ -101,20 +101,23 @@ func runUntilSignal(logger *slog.Logger, cfg Config) error {
 	return run(ctx, logger, cfg)
 }
 
-// newHandler wires the server's routes.
-func newHandler(cfg Config, logger *slog.Logger) (http.Handler, *stream.Broker) {
+// newHandler wires the server's routes. writesBackedUp tells ingest when
+// the database writer is full.
+func newHandler(cfg Config, logger *slog.Logger, writesBackedUp func() bool) (http.Handler, *stream.Broker, *ingest.Handler) {
 	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger})
-	mux := http.NewServeMux()
-	mux.Handle("POST /v1/ingest", &ingest.Handler{
+	ingester := &ingest.Handler{
 		MaxBody: cfg.IngestMaxBody, MaxDecompressed: cfg.IngestMaxInflated, ReadTimeout: cfg.IngestReadTimeout,
-		Store: ingest.NewStore(), Publisher: broker, Logger: logger,
-	})
+		Router:         &ingest.LiveRouter{Store: ingest.NewStore(), Publisher: broker},
+		WritesBackedUp: writesBackedUp, Logger: logger,
+	}
+	mux := http.NewServeMux()
+	mux.Handle("POST /v1/ingest", ingester)
 	mux.Handle("GET /ws", broker)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
-	return mux, broker
+	return mux, broker, ingester
 }
 
 // run brings the database schema up to date, then serves until ctx is
@@ -160,7 +163,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
 	}
-	handler, broker := newHandler(cfg, logger)
+	handler, broker, ingester := newHandler(cfg, logger, writer.Full)
 	// No ReadTimeout or WriteTimeout: they would cut off WebSockets. The ingest
 	// handler bounds its own body read instead.
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: cfg.IdleTimeout}
@@ -175,6 +178,8 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	case <-ctx.Done():
 	}
 	logger.Info("shutting down", "reason", context.Cause(ctx).Error())
+	// Agents keep what they have not had accepted and resend it later.
+	ingester.Drain()
 
 	// ctx is already canceled; keep its values but not its cancellation.
 	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)

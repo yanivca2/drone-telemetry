@@ -1,7 +1,6 @@
-// Package ingest serves POST /v1/ingest, where drone agents send batches.
-//
-// This is version 0: it accepts gzipped or plain JSON, keeps recent data in
-// memory and publishes every item live. Shards, dedup and storage come later.
+// Package ingest serves POST /v1/ingest, where drone agents send batches
+// (central server design, "Ingestion API"): it limits and decompresses the
+// body, validates the batch and hands it to a Router without waiting.
 package ingest
 
 import (
@@ -16,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"drone-telemetry/internal/contract"
@@ -162,6 +162,55 @@ func (s *Store) LatestFrame(droneID string) (Frame, bool) {
 	return f, ok
 }
 
+// Router takes validated batches. Route must not wait: when the batch's
+// queue is full it returns ErrBusy at once.
+type Router interface {
+	Route(b *contract.DecodedBatch) error
+}
+
+// ErrBusy is Route's answer when the batch's queue is full; the agent is told
+// to come back (429).
+var ErrBusy = errors.New("ingest: queue full")
+
+// LiveRouter is the router before shards exist: it keeps recent data in a
+// Store and publishes every item live.
+type LiveRouter struct {
+	Store     *Store
+	Publisher Publisher
+}
+
+// Route stores and publishes the batch's items, in order.
+func (r *LiveRouter) Route(batch *contract.DecodedBatch) error {
+	r.Store.noteDropped(batch.DroneID, batch.BootID, batch.Dropped)
+	for _, entry := range batch.Logs {
+		l := Log{DroneID: batch.DroneID, BootID: batch.BootID, LogEntry: entry}
+		r.Store.addLog(l)
+		r.Publisher.Publish(StreamLogs, l)
+	}
+	for _, frame := range batch.Telemetry {
+		f := Frame{DroneID: batch.DroneID, BootID: batch.BootID, TelemetryFrame: frame}
+		r.Store.setFrame(f)
+		r.Publisher.Publish(StreamTelemetry, f)
+	}
+	return nil
+}
+
+// Batch results, as counted by Handler.Stats.
+const (
+	ResultAccepted    = "accepted"    // 202
+	ResultInvalid     = "invalid"     // 400 (unreadable body, bad gzip or invalid envelope) or 415 (unknown encoding)
+	ResultTooLarge    = "too_large"   // 413
+	ResultBusy        = "busy"        // 429: the shard inbox is full
+	ResultUnavailable = "unavailable" // 503: shutting down, or database writes backed up
+)
+
+// Stats counts the handler's batches by result, and the items dropped as
+// invalid from batches otherwise accepted.
+type Stats struct {
+	Batches      map[string]int64
+	InvalidItems int64
+}
+
 // Handler serves POST /v1/ingest.
 type Handler struct {
 	// MaxBody is the largest request body accepted, in bytes, as sent (that
@@ -173,9 +222,59 @@ type Handler struct {
 	// ReadTimeout bounds reading the request body, so a client that trickles
 	// a body cannot hold the handler open. Zero means no limit.
 	ReadTimeout time.Duration
-	Store       *Store
-	Publisher   Publisher
-	Logger      *slog.Logger
+	Router      Router
+	// WritesBackedUp reports whether the database writer's buffers are full;
+	// while they are, batches get 503. Nil means never.
+	WritesBackedUp func() bool
+	Logger         *slog.Logger
+
+	draining     atomic.Bool
+	batches      [len(resultOrder)]atomic.Int64 // by result, in resultOrder
+	invalidItems atomic.Int64
+}
+
+// resultOrder lists the results in the order of their statuses in resultIndex.
+var resultOrder = [...]string{ResultAccepted, ResultInvalid, ResultTooLarge, ResultBusy, ResultUnavailable}
+
+func resultIndex(status int) int {
+	switch status {
+	case http.StatusAccepted:
+		return 0
+	case http.StatusBadRequest, http.StatusUnsupportedMediaType:
+		return 1
+	case http.StatusRequestEntityTooLarge:
+		return 2
+	case http.StatusTooManyRequests:
+		return 3
+	default: // http.StatusServiceUnavailable
+		return 4
+	}
+}
+
+// Drain makes the handler answer every batch from now on with 503, so agents
+// keep their data and resend it to the server that comes next.
+func (h *Handler) Drain() { h.draining.Store(true) }
+
+// Stats returns the handler's counts so far.
+func (h *Handler) Stats() Stats {
+	st := Stats{Batches: make(map[string]int64, len(resultOrder)), InvalidItems: h.invalidItems.Load()}
+	for i, r := range resultOrder {
+		st.Batches[r] = h.batches[i].Load()
+	}
+	return st
+}
+
+// answer writes status with msg and counts the batch under its result.
+func (h *Handler) answer(w http.ResponseWriter, status int, msg string) {
+	h.batches[resultIndex(status)].Add(1)
+	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "1")
+	}
+	if status == http.StatusAccepted {
+		w.WriteHeader(status)
+		return
+	}
+	http.Error(w, msg, status)
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -186,24 +285,35 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.ReadTimeout > 0 {
 		// Set here rather than as http.Server.ReadTimeout, which would also
-		// cut off the long-lived WebSocket connections.
+		// cut off the long-lived WebSocket connections. Set before any
+		// answer, since net/http drains an unread body after one.
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(h.ReadTimeout))
+	}
+	// Answers that do not depend on the body come first, so a server under
+	// pressure does not read, inflate and decode batches it will turn away.
+	if h.draining.Load() {
+		h.answer(w, http.StatusServiceUnavailable, "shutting down")
+		return
+	}
+	if h.WritesBackedUp != nil && h.WritesBackedUp() {
+		h.answer(w, http.StatusServiceUnavailable, "database writes backed up")
+		return
 	}
 	// Content codings are case-insensitive; x-gzip is an old name for gzip.
 	encoding := r.Header.Get("Content-Encoding")
 	gzipped := strings.EqualFold(encoding, "gzip") || strings.EqualFold(encoding, "x-gzip")
 	if !gzipped && encoding != "" && !strings.EqualFold(encoding, "identity") {
-		http.Error(w, "unsupported Content-Encoding "+encoding+"; send gzip or plain JSON", http.StatusUnsupportedMediaType)
+		h.answer(w, http.StatusUnsupportedMediaType, "unsupported Content-Encoding "+encoding+"; send gzip or plain JSON")
 		return
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, h.MaxBody))
 	if err != nil {
 		var tooBig *http.MaxBytesError
 		if errors.As(err, &tooBig) {
-			http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+			h.answer(w, http.StatusRequestEntityTooLarge, "body too large")
 			return
 		}
-		http.Error(w, "cannot read body", http.StatusBadRequest)
+		h.answer(w, http.StatusBadRequest, "cannot read body")
 		return
 	}
 	if gzipped {
@@ -212,39 +322,38 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var status int
 		if *buf, status, err = h.gunzip((*buf)[:0], body); err != nil {
 			h.logger().Warn("ingest: gzipped body rejected", "err", err)
-			http.Error(w, err.Error(), status)
+			h.answer(w, status, err.Error())
 			return
 		}
 		body = *buf // DecodeBatch copies what it keeps, so buf can be reused
 	}
 	batch, err := contract.DecodeBatch(body)
-	if err == nil && batch.V != contract.Version {
-		err = errors.New("unsupported version")
+	if err == nil {
+		err = validateEnvelope(&batch)
 	}
 	if err != nil {
 		h.logger().Warn("ingest: batch rejected", "err", err)
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		h.answer(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	validateItems(&batch)
+	if err := h.Router.Route(&batch); errors.Is(err, ErrBusy) {
+		h.answer(w, http.StatusTooManyRequests, "busy")
+		return
+	} else if err != nil {
+		h.logger().Error("ingest: batch not routed", "drone_id", batch.DroneID, "err", err)
+		h.answer(w, http.StatusServiceUnavailable, "unavailable")
+		return
+	}
+	// Counted once accepted: a batch turned away comes back unchanged.
 	if batch.InvalidItems > 0 {
+		h.invalidItems.Add(int64(batch.InvalidItems))
 		h.logger().Warn("ingest: invalid items dropped", "drone_id", batch.DroneID,
 			"count", batch.InvalidItems, "errors", errors.Join(batch.ItemErrors...))
 	}
-
-	h.Store.noteDropped(batch.DroneID, batch.BootID, batch.Dropped)
-	for _, entry := range batch.Logs {
-		l := Log{DroneID: batch.DroneID, BootID: batch.BootID, LogEntry: entry}
-		h.Store.addLog(l)
-		h.Publisher.Publish(StreamLogs, l)
-	}
-	for _, frame := range batch.Telemetry {
-		f := Frame{DroneID: batch.DroneID, BootID: batch.BootID, TelemetryFrame: frame}
-		h.Store.setFrame(f)
-		h.Publisher.Publish(StreamTelemetry, f)
-	}
 	h.logger().Debug("ingest: batch accepted", "drone_id", batch.DroneID, "batch_seq", batch.BatchSeq,
 		"logs", len(batch.Logs), "telemetry", len(batch.Telemetry))
-	w.WriteHeader(http.StatusAccepted)
+	h.answer(w, http.StatusAccepted, "")
 }
 
 // gzipReaders and inflateBuffers reuse gzip readers and decompression

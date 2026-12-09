@@ -42,6 +42,9 @@ func TestWriterShedsInfoRowsFirst(t *testing.T) {
 	w.AddLog(testLog(0, contract.LevelInfo))
 	w.AddLog(testLog(1, contract.LevelInfo))
 	w.AddLog(testLog(2, contract.LevelWarn)) // full now: INFO, INFO, WARN
+	if w.Full() {
+		t.Fatal("full while INFO rows can still give way")
+	}
 	w.AddLog(testLog(3, contract.LevelInfo)) // an INFO row is shed
 	w.AddLog(testLog(4, contract.LevelError))
 	w.AddLog(testLog(5, contract.LevelCritical)) // each takes a queued INFO row's place
@@ -50,6 +53,9 @@ func TestWriterShedsInfoRowsFirst(t *testing.T) {
 	st := w.Stats().Logs
 	if st.Queued != 3 || st.Shed != 4 {
 		t.Fatalf("stats = %+v, want 3 queued and 4 shed", st)
+	}
+	if !w.Full() {
+		t.Fatal("a full queue with no INFO left is not full")
 	}
 	high, low := w.logs.take()
 	if len(high) != 3 || len(low) != 0 {
@@ -65,11 +71,17 @@ func TestWriterShedsInfoRowsFirst(t *testing.T) {
 func TestWriterShedsNewTelemetryWhenFull(t *testing.T) {
 	t.Parallel()
 	w := queueWriter(2, 100)
+	if w.Full() {
+		t.Fatal("an empty writer is full")
+	}
 	for seq := range int64(3) {
 		w.AddTelemetry(testFrame(seq))
 	}
 	if st := w.Stats().Telemetry; st.Queued != 2 || st.Shed != 1 {
 		t.Fatalf("stats = %+v, want 2 queued and 1 shed", st)
+	}
+	if !w.Full() {
+		t.Fatal("a writer with a full queue is not full")
 	}
 }
 

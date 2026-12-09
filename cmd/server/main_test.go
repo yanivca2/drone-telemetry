@@ -29,13 +29,13 @@ func testConfig() Config {
 	return cfg
 }
 
-const exampleBatch = `{"v":1,"drone_id":"drn-0001","boot_id":"b1","batch_seq":0,
+const exampleBatch = `{"v":1,"drone_id":"drn-0001","boot_id":"6f1c1f5e-0000-4000-8000-000000000001","batch_seq":0,
  "logs":[{"seq":0,"source":"kernel","level":"INFO","timestamp":"2026-12-08T12:00:00.000Z","message":"hello","location":{"lat":52.37,"lon":4.89},"firmware_ver":"0.1.0"}],
  "telemetry":[{"seq":0,"timestamp":"2026-12-08T12:00:01.000Z","location":{"lat":52.37,"lon":4.89},"battery_pct":99.5,"signal_dbm":-60,"motor_temp_c":20,"status":"IDLE"}]}`
 
 // The "Done when" check: a posted batch reaches a WebSocket client.
 func TestPostedBatchReachesWebSocketClients(t *testing.T) {
-	handler, broker := newHandler(testConfig(), slog.New(slog.DiscardHandler))
+	handler, broker, _ := newHandler(testConfig(), slog.New(slog.DiscardHandler), nil)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
 
@@ -67,7 +67,7 @@ func TestPostedBatchReachesWebSocketClients(t *testing.T) {
 }
 
 func TestHealthz(t *testing.T) {
-	handler, _ := newHandler(testConfig(), slog.New(slog.DiscardHandler))
+	handler, _, _ := newHandler(testConfig(), slog.New(slog.DiscardHandler), nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", nil))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"ok"`) {

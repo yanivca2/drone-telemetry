@@ -295,7 +295,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   A goroutine every 5 minutes creates the next 3 hourly partitions and drops those older than `TELEMETRY_RETENTION` (6 h) and `LOG_RETENTION` (2 h).
 
   *Done when:* a test with a fake clock sees partitions created and dropped on schedule. *Commit:* `feat(store): hourly partition upkeep and retention`
-- [ ] **E5.4 Ingest API v1**
+- [x] **E5.4 Ingest API v1**
 
   Full validation (`v`, `drone_id`, `seq`, levels, value ranges including `location.lat`/`location.lon`). The answers: `400` for a bad envelope, invalid items dropped and counted, `413` for oversize, `429` + `Retry-After: 1` when the shard inbox is full, `503` while shutting down or when database writes are backed up, and `202` otherwise.
 

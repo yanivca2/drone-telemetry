@@ -140,6 +140,9 @@ func New(cfg Config) (*Agent, error) {
 	switch {
 	case cfg.DroneID == "":
 		return nil, errors.New("agent: DroneID is required")
+	case !contract.ValidDroneID(cfg.DroneID):
+		// The server would reject every batch.
+		return nil, fmt.Errorf("agent: DroneID %q is not well formed: 1 to 64 letters, digits, '.', '_' or '-', starting with a letter or digit", cfg.DroneID)
 	case cfg.SocketPath == "" && cfg.KernelSource == nil:
 		return nil, errors.New("agent: SocketPath or KernelSource is required")
 	case len(cfg.SocketPath) >= maxSocketPath:

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -114,6 +115,17 @@ func (w *Writer) AddLog(r LogRow) {
 	w.logs.add(values, err, r.Level == contract.LevelInfo, r.Timestamp.Time)
 }
 
+// Full reports whether a table's queue is full with no INFO row left to
+// give way: new telemetry and WARN-and-above rows would be shed, so ingest
+// should turn batches away (503) until the database catches up. While INFO
+// rows can still be shed the writer absorbs the pressure itself.
+func (w *Writer) Full() bool { return w.telemetry.full.Load() || w.logs.full.Load() }
+
+// updateFullLocked refreshes full after the queue changed. t.mu must be held.
+func (t *tableWriter) updateFullLocked() {
+	t.full.Store(len(t.high)+len(t.low) >= t.cfg.QueueRows && len(t.low) == 0)
+}
+
 // Stats returns the writer's counts so far.
 func (w *Writer) Stats() WriterStats {
 	return WriterStats{Telemetry: w.telemetry.stats(), Logs: w.logs.stats()}
@@ -145,8 +157,9 @@ type tableWriter struct {
 	done    chan struct{} // closed when run returns
 
 	mu        sync.Mutex
-	high, low [][]any // queued rows; low holds INFO log rows
-	inFlight  int     // rows taken by the flush in progress
+	high, low [][]any     // queued rows; low holds INFO log rows
+	inFlight  int         // rows taken by the flush in progress
+	full      atomic.Bool // see Writer.Full; read without the lock on every ingest request
 	closed    bool
 	failing   bool // the last flush failed and will be retried
 	// cancelFlush cancels the database calls of run's context; set by Start
@@ -216,6 +229,7 @@ func (t *tableWriter) add(values []any, err error, low bool, ts time.Time) {
 	} else {
 		t.high = append(t.high, values)
 	}
+	t.updateFullLocked()
 	if len(t.high)+len(t.low) >= t.cfg.FlushRows && !t.failing {
 		select {
 		case t.kick <- struct{}{}:
@@ -236,6 +250,7 @@ func (t *tableWriter) take() (high, low [][]any) {
 	// partition may be gone by now.
 	high, low = t.dropExpiredLocked(high), t.dropExpiredLocked(low)
 	t.inFlight = len(high) + len(low)
+	t.updateFullLocked()
 	return high, low
 }
 
@@ -263,6 +278,7 @@ func (t *tableWriter) putBackLocked(high, low [][]any) {
 	t.inFlight = 0
 	t.high = append(high, t.high...)
 	t.low = append(low, t.low...)
+	defer t.updateFullLocked()
 	excess := len(t.high) + len(t.low) - t.cfg.QueueRows
 	if excess <= 0 {
 		return
