@@ -413,7 +413,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Load and validate `deploy/alerts.yaml` (metric, breach, clear, optional `for`, severity) with the three rules from the server design. Expose them at `GET /api/alert-rules`.
 
   *Done when:* invalid rule files fail at startup with a clear message. *Commit:* `feat(alerts): rule configuration and endpoint`
-- [ ] **E8.2 Alert state machine**
+- [x] **E8.2 Alert state machine**
 
   A pure package: open on breach (after `for`, if set), update the latest and peak values while breaching, acknowledge, and resolve at the clear threshold. It is driven only by `Current` frames.
 
