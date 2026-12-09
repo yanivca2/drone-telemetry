@@ -243,7 +243,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As a reviewer, I can stop the server or flood a drone with logs, and I see that the agent keeps every ERROR and CRITICAL line, drops only low-priority logs, and catches up afterwards.
 
-- [ ] **E4.1 Enrichment and numbering**
+- [x] **E4.1 Enrichment and numbering**
 
   The agent picks a `boot_id` at start and numbers logs and telemetry with separate `seq` counters. It enriches each log with `drone_id`, `location` (from the model), `firmware_ver` and `source`.
 

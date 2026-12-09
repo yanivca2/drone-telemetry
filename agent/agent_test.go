@@ -164,8 +164,14 @@ func listenKernel(t *testing.T, path string) *net.UnixListener {
 
 func startAgent(t *testing.T) *harness {
 	t.Helper()
+	return startAgentOn(t, newIngestServer(t))
+}
+
+// startAgentOn starts an agent that posts to server.
+func startAgentOn(t *testing.T, server *ingestServer) *harness {
+	t.Helper()
 	h := &harness{
-		server: newIngestServer(t), clock: testutil.NewFakeClock(time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)), socket: socketPath(t),
+		server: server, clock: testutil.NewFakeClock(time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)), socket: socketPath(t),
 		sensors: &scriptedSensors{readings: []Reading{idleSensors.Reading}},
 	}
 	h.kernel = listenKernel(t, h.socket)
@@ -258,6 +264,67 @@ func TestAgentShipsEachKernelLogAsOneItemBatch(t *testing.T) {
 			l.ErrorCode != -17 || l.FlowID != uint32(100+i) || l.Message != "dma timeout" ||
 			!l.Timestamp.Equal(ts) || l.Location == nil || l.FirmwareVer == "" {
 			t.Fatalf("log %d = %+v", i, l)
+		}
+	}
+}
+
+// A restarted agent picks a new boot_id and numbers both streams from 0
+// again; within each boot, seq rises strictly per stream.
+func TestARestartedAgentGetsANewBootIDAndNumbersFromZero(t *testing.T) {
+	server := newIngestServer(t)
+	boots := make([]string, 0, 2)
+	for range 2 {
+		h := startAgentOn(t, server)
+		conn := h.accept(t)
+		for i := range 3 {
+			if _, err := conn.Write(encodeRecord(time.Unix(int64(i), 0), 3, 5, 1, "boot")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// count returns this boot's logs and frames that reached the server.
+		count := func() (logs, frames int) {
+			for _, b := range server.received() {
+				if b.BootID == h.agent.BootID() {
+					logs, frames = logs+len(b.Logs), frames+len(b.Telemetry)
+				}
+			}
+			return logs, frames
+		}
+		// One tick at a time: the fake ticker drops a tick it cannot deliver.
+		for want := 1; want <= 2; want++ {
+			h.clock.WaitForWaiters(t, 1, 2*time.Second)
+			h.clock.Advance(time.Second)
+			testutil.Eventually(t, 2*time.Second, func() bool { _, f := count(); return f == want })
+		}
+		testutil.Eventually(t, 2*time.Second, func() bool { l, _ := count(); return l == 3 })
+		h.stop(t)
+		boots = append(boots, h.agent.BootID())
+	}
+	if boots[0] == boots[1] {
+		t.Fatalf("both boots used boot_id %s", boots[0])
+	}
+	for _, boot := range boots {
+		logSeq, frameSeq := int64(-1), int64(-1)
+		var logs, frames int
+		for _, b := range server.received() {
+			if b.BootID != boot {
+				continue
+			}
+			for _, l := range b.Logs {
+				if l.Seq != logSeq+1 {
+					t.Fatalf("boot %s: log seq %d after %d", boot, l.Seq, logSeq)
+				}
+				logSeq, logs = l.Seq, logs+1
+			}
+			for _, f := range b.Telemetry {
+				if f.Seq != frameSeq+1 {
+					t.Fatalf("boot %s: frame seq %d after %d", boot, f.Seq, frameSeq)
+				}
+				frameSeq, frames = f.Seq, frames+1
+			}
+		}
+		if logs != 3 || frames != 2 {
+			t.Fatalf("boot %s: %d logs, %d frames; want 3 and 2, each from seq 0", boot, logs, frames)
 		}
 	}
 }
@@ -632,9 +699,7 @@ func TestRunStopsWhileReading(t *testing.T) {
 	h.stop(t) // fails the test if Run does not return nil
 	// Count what was numbered, not what reached the server: an event still in
 	// the outbox at shutdown would never be posted.
-	h.agent.mu.Lock()
-	numbered := h.agent.logSeq
-	h.agent.mu.Unlock()
+	numbered, _ := h.agent.enrich.nextSeqs()
 	if numbered != 1 {
 		t.Fatalf("%d logs numbered, want only the kernel record; stopping is not a disconnect", numbered)
 	}
@@ -652,9 +717,7 @@ func TestAConnectionWithoutRecordsKeepsBackingOffQuietly(t *testing.T) {
 		h.clock.Advance(time.Millisecond)
 	}
 	h.accept(t)
-	h.agent.mu.Lock()
-	numbered := h.agent.logSeq
-	h.agent.mu.Unlock()
+	numbered, _ := h.agent.enrich.nextSeqs()
 	if numbered != 0 || h.connects.Load() != 0 {
 		t.Fatalf("%d logs, %d connects; empty connections are neither", numbered, h.connects.Load())
 	}

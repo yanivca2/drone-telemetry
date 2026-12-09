@@ -111,11 +111,11 @@ type Agent struct {
 	// logsSent and framesSent count items the server accepted.
 	logsSent, framesSent atomic.Int64
 
-	mu       sync.Mutex
-	logSeq   int64
-	frameSeq int64
-	dropped  int64
-	location contract.Location // from the latest reading, added to every log
+	// enrich numbers every log and frame and adds location and firmware to logs.
+	enrich enricher
+
+	mu      sync.Mutex
+	dropped int64
 }
 
 // New checks cfg and returns an agent with a fresh boot ID.
@@ -194,9 +194,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	first := a.cfg.Sensors.Read(a.cfg.Clock.Now())
-	a.mu.Lock()
-	a.location = first.Location
-	a.mu.Unlock()
+	a.enrich.setLocation(first.Location)
 	var wg sync.WaitGroup
 	wg.Go(func() { a.sendLoop(ctx) })
 	a.logChanges(first.Changes)
@@ -322,13 +320,7 @@ func (a *Agent) enqueueLog(e *Event) {
 // enqueueEntry numbers a log entry, adds where and on what firmware it was
 // logged, and ships it.
 func (a *Agent) enqueueEntry(l contract.LogEntry) {
-	a.mu.Lock()
-	l.Seq = a.logSeq
-	a.logSeq++
-	loc := a.location
-	a.mu.Unlock()
-	l.Location, l.FirmwareVer = &loc, firmwareVer
-	a.enqueue(contract.Batch{Logs: []contract.LogEntry{l}})
+	a.enrich.log(l, func(l contract.LogEntry) { a.enqueue(contract.Batch{Logs: []contract.LogEntry{l}}) })
 }
 
 // telemetryLoop reads the sensors every TelemetryInterval and ships a
@@ -342,16 +334,12 @@ func (a *Agent) telemetryLoop(ctx context.Context) {
 			return
 		case now := <-ticker.C():
 			r := a.cfg.Sensors.Read(now)
-			a.mu.Lock()
-			seq := a.frameSeq
-			a.frameSeq++
-			a.location = r.Location
-			a.mu.Unlock()
+			a.enrich.setLocation(r.Location)
 			a.logChanges(r.Changes)
-			a.enqueue(contract.Batch{Telemetry: []contract.TelemetryFrame{{
-				Seq: seq, Timestamp: contract.NewTimestamp(now), Location: r.Location,
+			a.enrich.frame(contract.TelemetryFrame{
+				Timestamp: contract.NewTimestamp(now), Location: r.Location,
 				BatteryPct: r.BatteryPct, SignalDBm: r.SignalDBm, MotorTempC: r.MotorTempC, Status: r.Status,
-			}}})
+			}, func(f contract.TelemetryFrame) { a.enqueue(contract.Batch{Telemetry: []contract.TelemetryFrame{f}}) })
 		}
 	}
 }
