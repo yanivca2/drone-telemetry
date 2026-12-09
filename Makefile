@@ -25,8 +25,8 @@ COMPOSE_DIR := deploy
 ENV_FILES   := --env-file $(COMPOSE_DIR)/.env $(if $(wildcard $(COMPOSE_DIR)/.env.local),--env-file $(COMPOSE_DIR)/.env.local)
 COMPOSE     := docker compose --file $(COMPOSE_DIR)/docker-compose.yml $(ENV_FILES)
 
-.PHONY: help doctor lint lint-go lint-web test test-unit test-go test-go-unit test-go-alloc fuzz test-c test-c-unit test-web \
-        docker-check ctest-image web-deps up down logs reset images coverage e2e load
+.PHONY: help doctor check lint lint-go lint-web test test-unit test-go test-go-unit test-go-alloc fuzz test-c test-c-unit test-web \
+        docker-check ctest-image web-deps up down logs reset images coverage e2e e2e-quick load
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9][a-z0-9-]*:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -35,6 +35,16 @@ doctor: ## Check that the toolchain is installed
 	@./scripts/doctor.sh
 
 # ---- Lint ----------------------------------------------------------------
+
+# Runs independent steps side by side; scripts/parallel.sh prints each step's
+# output as one block once it ends.
+PARALLEL := scripts/parallel.sh
+SUBMAKE  := $(MAKE) --no-print-directory
+
+# The gate before every commit: lint, and every test with coverage against
+# the floor (make coverage runs everything make test does), side by side.
+check: docker-check ctest-image web-deps ## Lint and run every test with coverage, in parallel: the pre-commit gate
+	@$(PARALLEL) "lint-go::$(SUBMAKE) lint-go" "lint-web::$(SUBMAKE) lint-web" "coverage::$(SUBMAKE) coverage"
 
 lint: lint-go lint-web ## Run all linters (golangci-lint, go vet, ESLint, TypeScript)
 
@@ -48,7 +58,8 @@ lint-web: web-deps
 
 # ---- Test ----------------------------------------------------------------
 
-test: test-go test-c test-web ## Run every test, including Docker-based integration tests
+test: docker-check ctest-image web-deps ## Run every test, including Docker-based integration tests (Go, C and web side by side)
+	@$(PARALLEL) "go::$(SUBMAKE) test-go" "c::$(SUBMAKE) test-c" "web::$(SUBMAKE) test-web"
 
 test-unit: test-go-unit test-c-unit test-web ## Run the tests that don't need Docker (fast loop)
 
@@ -101,11 +112,10 @@ fuzz: ## Fuzz the kernel record decoder for FUZZTIME (default 30s)
 # reports into coverage/index.html and fails if the total is below coverage/floor.txt.
 coverage: docker-check ctest-image web-deps ## Run all tests with coverage; report in coverage/index.html
 	@mkdir -p coverage
-	$(MAKE) test-go-alloc
-	go test -race -covermode=atomic -tags $(INTEGRATION_TAG) -coverpkg=./... -coverprofile=coverage/go.out ./...
-	go tool gcov2lcov -infile coverage/go.out -outfile coverage/go.lcov
-	pnpm --dir $(WEB) coverage
-	$(CTEST_RUN) make -C kernel coverage
+	@$(PARALLEL) \
+		"go::$(SUBMAKE) test-go-alloc && go test -race -covermode=atomic -tags $(INTEGRATION_TAG) -coverpkg=./... -coverprofile=coverage/go.out ./... && go tool gcov2lcov -infile coverage/go.out -outfile coverage/go.lcov" \
+		"web::pnpm --dir $(WEB) coverage" \
+		"c::$(CTEST_RUN) make -C kernel coverage"
 	$(CTEST_RUN) scripts/coverage-merge.sh
 	@scripts/coverage-floor.sh
 
@@ -133,6 +143,16 @@ e2e: web-deps ## End-to-end drills: start the stack, then the smoke, control and
 	tests/e2e/smoke.sh
 	tests/e2e/control.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/backpressure.sh
+	pnpm --dir $(WEB) exec playwright install chromium
+	pnpm --dir $(WEB) e2e
+
+# The same drills, with a 20 s outage in the backpressure drill: quicker, but
+# too short to fill the low ring at its default size, so DEBUG shedding is
+# reported, not required. Use it while iterating; make e2e is the real check.
+e2e-quick: web-deps ## The e2e drills with a short (20 s) server outage, for local iteration
+	tests/e2e/smoke.sh
+	tests/e2e/control.sh
+	COMPOSE="$(COMPOSE)" QUICK=1 tests/e2e/backpressure.sh
 	pnpm --dir $(WEB) exec playwright install chromium
 	pnpm --dir $(WEB) e2e
 

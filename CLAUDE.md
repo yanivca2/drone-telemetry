@@ -12,9 +12,9 @@
 
 ## Working rules
 - Work on the FIRST unticked task (`- [ ]`) in the plan only, unless I name another one.
-- For each task: implement it, write its tests, and run `make lint test`. For tasks tagged [E2E], also run `make up` and the task's "Done when" check, and add the drill to `make e2e`.
+- For each task: implement it, write its tests, and run `make check` (lint, and every test with coverage, side by side). While iterating, run just the touched packages' tests. For tasks tagged [E2E], also run `make up` and the task's "Done when" check, and add the drill to `make e2e`; `make e2e-quick` is fine while iterating, but run the full `make e2e` before the commit.
 - Write tests of every kind that applies to the change (see "Testing strategy" in the plan): unit, property or fuzz, component, integration, contract, end-to-end. Aim to cover every branch of new code.
-- From E0.8 on, run `make coverage`: it must not drop below `coverage/floor.txt`. When coverage goes up, raise the floor in the same commit.
+- From E0.8 on, coverage (part of `make check`) must not drop below `coverage/floor.txt`. When coverage goes up, raise the floor in the same commit.
 - In the SAME commit, change that task's `- [ ]` to `- [x]` in `docs/IMPLEMENTATION_PLAN.md`.
 - Use the commit message the task suggests (Conventional Commits).
 - When an epic's last task is done, run its "Epic done when" check and report the result.

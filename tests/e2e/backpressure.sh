@@ -23,7 +23,11 @@ cd "$(dirname "$0")/../.."
 control=${CONTROL_URL:-http://localhost:9090}
 server=${SERVER_ADDR:-localhost:8080}
 drone=${DRONE:-drn-0003}
-outage=${OUTAGE_SECONDS:-60}
+# QUICK=1 (make e2e-quick) shortens the outage to 20 s for local iteration. Too
+# short to fill the low ring at its default size, so DEBUG shedding is then
+# reported but not required.
+quick=${QUICK:-}
+outage=${OUTAGE_SECONDS:-$([ -n "$quick" ] && echo 20 || echo 60)}
 drain=${DRAIN_SECONDS:-90}         # retries back off up to 30 s, then send the backlog
 settle=${SETTLE_SECONDS:-30}       # then each drone must show an empty high ring with nothing in flight
 max_growth=${MEM_GROWTH_MAX_MB:-64} # allowed rise of the simulator's memory during the outage
@@ -88,7 +92,10 @@ d=$(info)
 say "after the outage: buffered $(jq .counters.buffered <<<"$d"), DEBUG logged $(level "$d" DEBUG logged) dropped $(level "$d" DEBUG dropped)"
 say "simulator memory: ${first} MiB at the start, peak ${peak} MiB"
 [ $((peak - first)) -le "$max_growth" ] || fail "memory grew by $((peak - first)) MiB during the outage (limit $max_growth)"
-[ "$(level "$d" DEBUG dropped)" -gt 0 ] || fail "$drone dropped no DEBUG log under the storm: $d"
+if [ "$(level "$d" DEBUG dropped)" -eq 0 ]; then
+  [ -n "$quick" ] || fail "$drone dropped no DEBUG log under the storm: $d"
+  say "quick run: no DEBUG shed in ${outage}s (the full drill requires it)"
+fi
 
 say "starting the server again"
 "${compose[@]}" start server >/dev/null

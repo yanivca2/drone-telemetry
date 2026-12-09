@@ -26,10 +26,11 @@ Then check that everything is in place:
 The Makefile runs everything; `make help` lists the targets.
 
 ```sh
+make check        # the gate before a commit: lint, and every test with coverage against the floor, side by side
 make lint         # golangci-lint, go vet, ESLint and the TypeScript check
-make test         # all tests: Go (race detector, integration), C (Linux container) and web; needs Docker running
+make test         # all tests: Go (race detector, integration), C (Linux container) and web, side by side; needs Docker running
 make test-unit    # the fast loop without Docker: no integration tests, C built natively
-make coverage     # all tests with coverage; report in coverage/index.html, fails below coverage/floor.txt
+make coverage     # all tests (as make test) with coverage; report in coverage/index.html, fails below coverage/floor.txt
 make fuzz         # fuzz the kernel record decoder for 30 s (FUZZTIME=5m for longer)
 make doctor       # check the toolchain
 make images       # build the stack's Docker images
@@ -47,6 +48,7 @@ Docker Compose runs four containers from `deploy/docker-compose.yml`: PostgreSQL
 ```sh
 make up       # build and start everything; returns once every service is healthy
 make e2e      # end-to-end drills: smoke, control (kill/revive), backpressure (storm + 60 s server outage), browser tests; see tests/e2e/README.md
+make e2e-quick # the same with a 20 s outage, for local iteration (DEBUG shedding reported, not required)
 make logs     # follow the logs
 make down     # stop, keeping the data
 make reset    # stop and delete the data volume

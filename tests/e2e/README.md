@@ -2,7 +2,10 @@
 
 `make e2e` runs these against the Docker Compose stack, in this order, then
 the browser tests in `web/e2e`. Each script expects the stack to be up;
-`smoke.sh` starts it with `make up`.
+`smoke.sh` starts it with `make up`. `make e2e-quick` runs the same with a 20 s
+outage in the backpressure drill (`QUICK=1`), for local iteration: too short
+to fill the low ring at its default size, so DEBUG shedding is reported there
+but only required by the full run.
 
 | Drill | What it shows |
 | --- | --- |
@@ -34,7 +37,7 @@ After the backlog drains, the drill waits (up to 30 s) until each drone's
 high-priority ring and in-flight batch are empty, and requires that in that
 snapshot every ERROR and CRITICAL logged was sent and none was dropped.
 
-Settings: `DRONE` (default `drn-0003`), `OUTAGE_SECONDS` (60), `DRAIN_SECONDS`
+Settings: `DRONE` (default `drn-0003`), `QUICK`, `OUTAGE_SECONDS` (60, or 20 with `QUICK=1`), `DRAIN_SECONDS`
 (90), `SETTLE_SECONDS` (30), `MEM_GROWTH_MAX_MB` (64), `CONTROL_URL`,
 `SERVER_ADDR` and `COMPOSE`, the stack's compose command, which `make e2e`
 passes.
