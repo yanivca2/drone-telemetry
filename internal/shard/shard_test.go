@@ -362,8 +362,9 @@ func TestDroneRows(t *testing.T) {
 	rows := func() int { return len(rec.droneRows()) }
 	step := func(b *contract.DecodedBatch) {
 		t.Helper()
+		next := s.Stats().Batches + 1 // read first: the worker may finish b before route returns
 		route(t, s, b)
-		drain(t, s, s.Stats().Batches+1)
+		drain(t, s, next)
 	}
 	bootBBatch := func(seq int64, f item) *contract.DecodedBatch {
 		b := batchOf("drn-0001", bootB, seq, nil, []item{f})
@@ -456,8 +457,9 @@ func TestClockSkewIsLoggedOncePerIntervalPerDrone(t *testing.T) {
 	}
 	step := func(b *contract.DecodedBatch) {
 		t.Helper()
+		next := s.Stats().Batches + 1 // read first: the worker may finish b before route returns
 		route(t, s, b)
-		drain(t, s, s.Stats().Batches+1)
+		drain(t, s, next)
 	}
 	step(batchOf("drn-0001", bootA, 0, nil, []item{{0, 0}, {1, time.Second}}))
 	step(skewed(0, 3, 0))
