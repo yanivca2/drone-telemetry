@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import { LOG_BUFFER_LINES } from "./config";
 import type { LogLine } from "./live";
-import { type LogItem, LogFeed, isSkipped } from "./logFeed";
+import { type LogItem, LogFeed, isLine, isNotice, isSkipped } from "./logFeed";
 
 let seq = 0;
 function line(message: string, extra: Partial<LogLine> = {}): LogLine {
@@ -10,7 +10,7 @@ function line(message: string, extra: Partial<LogLine> = {}): LogLine {
   return { drone_id: "drn-0001", boot_id: "b1", seq, source: "kernel", level: "INFO", timestamp: "2026-12-09T10:00:00Z", error_code: 0, flow_id: 0, message, ...extra };
 }
 
-const shown = (f: LogFeed) => f.lines.toArray().map((i: LogItem) => (isSkipped(i) ? `[${i.skipped} skipped]` : i.message));
+const shown = (f: LogFeed) => f.lines.toArray().map((i: LogItem) => (isSkipped(i) ? `[${i.skipped} skipped]` : isNotice(i) ? `[${i.notice}]` : i.message));
 
 /** A feed past its first backfill, showing live lines. */
 function live(capacity = 10): LogFeed {
@@ -98,6 +98,55 @@ describe("LogFeed", () => {
     f.skipped(1);
     f.backfilled(gen, [line("stored")]);
     expect(shown(f)).toEqual(["stored", "[2 skipped]"]);
+  });
+
+  describe("notices", () => {
+    test("go where the stream is, without clearing or unpausing, and never twice in a row", () => {
+      const f = live();
+      f.line(line("a"));
+      f.notice("gap");
+      f.notice("gap");
+      f.line(line("b"));
+      expect(shown(f)).toEqual(["a", "[gap]", "b"]);
+      f.pause();
+      f.notice("gap");
+      f.line(line("c"));
+      expect(f.paused).toBe(true);
+      expect(f.newWhilePaused).toBe(1); // a notice is not a line
+      expect(shown(f)).toEqual(["a", "[gap]", "b"]);
+      f.resume();
+      expect(shown(f)).toEqual(["a", "[gap]", "b", "[gap]", "c"]);
+      f.notice("other");
+      f.skipped(2);
+      f.notice("other");
+      expect(shown(f).slice(-3)).toEqual(["[other]", "[2 skipped]", "[other]"]);
+      expect(f.lines.toArray().filter(isLine)).toHaveLength(3);
+    });
+
+    test("a reset's lead notice comes before the backfilled lines, also when the backfill fails", () => {
+      const f = live();
+      f.line(line("old"));
+      let gen = f.reset("reconnected");
+      f.line(line("live"));
+      f.backfilled(gen, [line("stored")]);
+      expect(shown(f)).toEqual(["[reconnected]", "stored", "live"]);
+      gen = f.reset("reconnected");
+      f.backfillError(gen);
+      expect(shown(f)).toEqual(["[reconnected]"]);
+      f.backfilled(f.reset(), [line("plain")]); // no lead: none shown
+      expect(shown(f)).toEqual(["plain"]);
+    });
+
+    test("a resume whose oldest kept item is a notice counts only the lost lines", () => {
+      const f = live(3);
+      f.pause();
+      f.line(line("p0"));
+      f.notice("gap");
+      f.line(line("p1"));
+      f.line(line("p2")); // p0 drops out: held is [gap], p1, p2
+      f.resume();
+      expect(shown(f)).toEqual(["[1 skipped]", "p1", "p2"]);
+    });
   });
 
   describe("pause", () => {

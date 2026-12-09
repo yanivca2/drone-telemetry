@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -363,5 +364,66 @@ func TestMigrateFailsWhenTheDriverCannotStart(t *testing.T) {
 	url := pgtest.NewDatabase(t) + "&search_path=nowhere"
 	if err := MigrateUp(t.Context(), url); err == nil || !strings.Contains(err.Error(), "open driver") {
 		t.Fatalf("err = %v, want a driver error", err)
+	}
+}
+
+// Migration 3 adds logs_time to a database that already holds logs: an
+// install upgraded in place. Every partition, filled or empty, gets a valid
+// copy of the index, and no row changes. Down takes the copies away again.
+func TestLogsTimeIndexMigratesFilledPartitions(t *testing.T) {
+	t.Parallel()
+	url := pgtest.NewDatabase(t)
+	toVersion := func(v uint) {
+		t.Helper()
+		if err := runMigrations(t.Context(), url, migrations, func(m *migrate.Migrate) error { return m.Migrate(v) }); err != nil {
+			t.Fatalf("migrate to %d: %v", v, err)
+		}
+	}
+	toVersion(2)
+	pool, err := pgxpool.New(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+
+	// Three hourly partitions with lines, and an empty one ahead, as retention
+	// and partition upkeep leave them.
+	partitions := []string{"logs_p08", "logs_p09", "logs_p10", "logs_p11"}
+	for i, name := range partitions {
+		mustExec(t, pool, fmt.Sprintf(`CREATE TABLE %s PARTITION OF logs FOR VALUES FROM ('2026-12-09 %02d:00Z') TO ('2026-12-09 %02d:00Z')`, name, 8+i, 9+i))
+	}
+	mustExec(t, pool, `INSERT INTO logs (drone_id, boot_id, seq, timestamp, received_at, source, level, error_code, flow_id, message, location, firmware_ver)
+		SELECT 'drn-' || lpad((n % 50)::text, 4, '0'), 'aaaaaaaa-0000-4000-8000-000000000001', n,
+			'2026-12-09 08:00Z'::timestamptz + n * interval '1 s', '2026-12-09 12:00Z', (ARRAY['kernel', 'agent'])[1 + n % 2],
+			(ARRAY[1, 2, 3, 4, 9])[1 + n % 5], n % 7, n, 'line ' || n, point(4.9, 52.4), '1.0'
+		FROM generate_series(0, 3 * 3600 - 1) AS n`)
+	const digest = `SELECT count(*)::text || ' ' || md5(string_agg(logs::text, '|' ORDER BY drone_id, boot_id, seq, timestamp)) FROM logs`
+	before := queryStrings(t, pool, digest)
+
+	toVersion(3)
+	if got := queryStrings(t, pool, digest); !slices.Equal(got, before) {
+		t.Fatalf("rows changed by the migration: %v, want %v", got, before)
+	}
+	// Each partition's copy of logs_time: attached to the parent index, valid
+	// and ready.
+	copies := queryStrings(t, pool, `SELECT t.relname || ' ' || pg_index.indisvalid || ' ' || pg_index.indisready
+		FROM pg_inherits i
+		JOIN pg_class parent ON parent.oid = i.inhparent AND parent.relname = 'logs_time'
+		JOIN pg_index ON pg_index.indexrelid = i.inhrelid
+		JOIN pg_class t ON t.oid = pg_index.indrelid`)
+	want := []string{"logs_p08 true true", "logs_p09 true true", "logs_p10 true true", "logs_p11 true true"}
+	if !slices.Equal(copies, want) {
+		t.Fatalf("logs_time on partitions = %v, want %v", copies, want)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM pg_index WHERE indexrelid = 'logs_time'::regclass AND indisvalid`); n != 1 {
+		t.Fatal("the parent logs_time index is not valid")
+	}
+
+	toVersion(2)
+	if n := count(t, pool, `SELECT count(*) FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent WHERE p.relname = 'logs_time'`); n != 0 {
+		t.Fatalf("%d partition copies of logs_time left after down", n)
+	}
+	if got := queryStrings(t, pool, digest); !slices.Equal(got, before) {
+		t.Fatalf("rows changed by down: %v, want %v", got, before)
 	}
 }

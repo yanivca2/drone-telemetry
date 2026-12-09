@@ -5,11 +5,23 @@ import { LogBuffer } from "./logBuffer";
 /** A "N lines skipped" divider in the log view. */
 export type SkippedMarker = { id: number; skipped: number };
 
-/** What the log view lists: log lines and skipped dividers, oldest first. */
-export type LogItem = LogEntry | SkippedMarker;
+/** A divider with a notice, such as lines possibly missing after a reconnect. */
+export type NoticeMarker = { id: number; notice: string };
+
+/** What the log view lists: log lines and dividers, oldest first. */
+export type LogItem = LogEntry | SkippedMarker | NoticeMarker;
 
 export function isSkipped(item: LogItem): item is SkippedMarker {
   return "skipped" in item;
+}
+
+export function isNotice(item: LogItem): item is NoticeMarker {
+  return "notice" in item;
+}
+
+/** Whether item is a log line, not a divider. */
+export function isLine(item: LogItem): item is LogEntry {
+  return !isSkipped(item) && !isNotice(item);
 }
 
 /** A stored line's identity, as the database keys it (drone, boot, seq, timestamp). */
@@ -33,6 +45,7 @@ export class LogFeed {
   private heldLines = 0;
   private changes = 0;
   private gen = 0;
+  private lead: string | undefined;
   private state: { paused: boolean; loading: boolean; failed: boolean } = { paused: false, loading: false, failed: false };
 
   constructor(readonly capacity: number = LOG_BUFFER_LINES) {
@@ -85,11 +98,21 @@ export class LogFeed {
   }
 
   /**
-   * Starts a new view (after a filter change, a resync or a return to the
-   * tab): empties every ring, resumes, and waits for backfilled. Returns
-   * the generation that backfilled must name.
+   * A divider with text, where the stream may have lost lines it did not
+   * count (a gap in seq). The same notice twice in a row shows once.
    */
-  reset(): number {
+  notice(text: string): void {
+    this.route({ id: -1, notice: text });
+  }
+
+  /**
+   * Starts a new view (after a filter change, a reconnect or a return to the
+   * tab): empties every ring, resumes, and waits for backfilled. lead, if
+   * given, is a notice shown first, before the backfilled lines. Returns the
+   * generation that backfilled must name.
+   */
+  reset(lead?: string): number {
+    this.lead = lead;
     this.lines.clear();
     this.held.clear();
     this.pending.clear();
@@ -107,6 +130,7 @@ export class LogFeed {
    */
   backfilled(gen: number, stored: readonly LogLine[]): void {
     if (gen !== this.gen || !this.state.loading) return;
+    this.showLead();
     const seen = new Set<string>();
     for (let i = stored.length - 1; i >= 0; i--) {
       seen.add(lineKey(stored[i]));
@@ -118,6 +142,7 @@ export class LogFeed {
   /** The backfill for generation gen failed: show the live items that waited. */
   backfillError(gen: number): void {
     if (gen !== this.gen || !this.state.loading) return;
+    this.showLead();
     this.finishLoading(new Set(), true);
   }
 
@@ -136,11 +161,11 @@ export class LogFeed {
   resume(): void {
     if (!this.state.paused) return;
     let kept = this.held.toArray();
-    let lost = this.heldLines - kept.filter((i) => !isSkipped(i)).length;
+    let lost = this.heldLines - kept.filter(isLine).length;
     if (lost > 0) {
       const oldest = kept[0];
       kept = kept.slice(1);
-      lost += isSkipped(oldest) ? oldest.skipped : 1;
+      lost += isSkipped(oldest) ? oldest.skipped : isLine(oldest) ? 1 : 0;
       this.show({ id: -1, skipped: lost });
     }
     for (const item of kept) this.show(item);
@@ -153,7 +178,7 @@ export class LogFeed {
   private finishLoading(seen: Set<string>, failed: boolean): void {
     this.state = { ...this.state, loading: false, failed };
     for (const item of this.pending.toArray()) {
-      if (isSkipped(item) || !seen.has(lineKey(item))) this.deliver(item);
+      if (!isLine(item) || !seen.has(lineKey(item))) this.deliver(item);
     }
     this.pending.clear();
     this.changes++;
@@ -169,7 +194,12 @@ export class LogFeed {
   private deliver(item: LogItem): void {
     if (!this.state.paused) return this.show(item);
     add(this.held, item);
-    if (!isSkipped(item)) this.heldLines++;
+    if (isLine(item)) this.heldLines++;
+  }
+
+  private showLead(): void {
+    if (this.lead !== undefined) this.show({ id: -1, notice: this.lead });
+    this.lead = undefined;
   }
 
   /** Into the view, with the next ID. */
@@ -179,11 +209,12 @@ export class LogFeed {
 }
 
 /**
- * Pushes item onto ring, or, if item is a divider and the newest item there
- * is one too, adds its count to that one (which keeps its ID).
+ * Pushes item onto ring. A skipped divider right after another adds its
+ * count to that one (which keeps its ID); a notice right after the same
+ * notice is left out.
  */
 function add(ring: LogBuffer<LogItem>, item: LogItem): void {
   const last = ring.newest();
   if (isSkipped(item) && last && isSkipped(last)) ring.replaceNewest({ ...last, skipped: last.skipped + item.skipped });
-  else ring.push(item);
+  else if (!(isNotice(item) && last && isNotice(last) && last.notice === item.notice)) ring.push(item);
 }

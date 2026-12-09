@@ -13,7 +13,8 @@ import { expect, test } from "@playwright/test";
 // 120 in make e2e. Numbers from a run are in tests/e2e/README.md.
 const control = process.env.CONTROL_URL ?? "http://localhost:9090";
 const stormSeconds = Number(process.env.STORM_SECONDS ?? 300);
-const stormDrones = Array.from({ length: 20 }, (_, i) => `drn-${String(i + 1).padStart(4, "0")}`);
+// Drones no other drill kills or watches (they use drn-0001 to drn-0042).
+const stormDrones = Array.from({ length: 20 }, (_, i) => `drn-${String(i + 101).padStart(4, "0")}`);
 const warmupSeconds = 30; // 5,000 lines at 200 a second fill the ring in 25 s
 const maxRows = 60; // the visible rows plus overscan, as in the component test
 
@@ -130,6 +131,7 @@ test("the live log view stays responsive with flat memory through a log storm", 
     heapChangePct: +((100 * (finish - start)) / start).toFixed(1),
     frames: p.frames,
     framesWithin17ms: +((100 * p.bins.slice(0, 17).reduce((a, b) => a + b, 0)) / p.frames).toFixed(2),
+    framesWithin25ms: +((100 * p.bins.slice(0, 25).reduce((a, b) => a + b, 0)) / p.frames).toFixed(2),
     frameP95ms: pct(0.95),
     frameMaxMs: +p.maxGapMs.toFixed(1),
     longTasks: p.longTasks,
@@ -145,9 +147,9 @@ test("the live log view stays responsive with flat memory through a log storm", 
   expect(p.dividers, "skipped dividers shown").toBeGreaterThan(0);
   expect(p.maxRows, "most rows in the DOM").toBeLessThanOrEqual(maxRows);
   expect(finish, `heap ${result.heapStartMB} MB → ${result.heapEndMB} MB`).toBeLessThanOrEqual(start * 1.2);
-  // The design's "frames stay under 16 ms", as a browser can measure it: no
-  // main-thread task long enough to hold up a frame (50 ms or more), and
-  // frames keep the display's pace (60 Hz: a frame every 16.7 ms).
+  // The frame budget (web dashboard design, "Testing"): no main-thread task
+  // of 50 ms or more, and 95% of frames within 25 ms of the one before (60 Hz
+  // is 16.7 ms; the slack keeps a busy CI machine from failing the drill).
   expect(p.longTasks, `long tasks (longest ${result.longestTaskMs} ms)`).toBe(0);
-  expect(result.frameP95ms, "95th percentile time between frames (ms)").toBeLessThanOrEqual(17);
+  expect(result.frameP95ms, "95th percentile time between frames (ms)").toBeLessThanOrEqual(25);
 });

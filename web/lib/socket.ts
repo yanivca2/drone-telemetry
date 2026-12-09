@@ -4,11 +4,13 @@
  * server design). Views subscribe to streams through it; it shares one
  * server subscription between views that want the same stream and filter,
  * reconnects with backoff, subscribes again after a reconnect, and tells
- * views to reload whenever they may have missed something: a resync from
- * the server, a gap in seq, or a reconnect.
+ * views whenever they may have missed something: a resync from the server,
+ * a gap in seq, or a reconnect. Every message is checked first (messages.ts);
+ * a malformed one is dropped, counted and reported on the console.
  */
 
 import { WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS, WS_IDLE_TIMEOUT_MS } from "./config";
+import { isEventData, parseMessage } from "./messages";
 
 /** The socket's state, as the ConnectionBadge shows it. */
 export type SocketState = "connecting" | "live" | "reconnecting";
@@ -22,6 +24,12 @@ export type StreamFilter = {
   source?: string;
 };
 
+/**
+ * Why a view may have missed events: the server said so (resync), a message
+ * never arrived (gap in seq), or the connection was lost (reconnect).
+ */
+export type ResyncReason = "resync" | "gap" | "reconnect";
+
 /** Why the server refused a subscription (its error message). */
 export type StreamError = { code: string; message: string };
 
@@ -31,8 +39,8 @@ export type StreamHandlers = {
   onEvent: (data: unknown) => void;
   /** count events of the stream were dropped here (logs, telemetry). */
   onSkipped?: (count: number) => void;
-  /** Events may have been missed: reload the snapshot. */
-  onResync?: () => void;
+  /** Events may have been missed, for reason: reload the snapshot. */
+  onResync?: (reason: ResyncReason) => void;
   /** The server refused the subscription; it is not tried again. */
   onError?: (error: StreamError) => void;
 };
@@ -55,8 +63,11 @@ type Subscription = {
   refused?: StreamError;
 };
 
-/** Message from the server, loosely typed. */
-type ServerMessage = { type?: unknown; sub?: unknown; seq?: unknown; data?: unknown; count?: unknown; code?: unknown; message?: unknown };
+/** Streams whose views hold state that a lost event leaves wrong until reloaded. */
+const STATE_STREAMS: ReadonlySet<StreamName> = new Set(["fleet", "alerts", "commands"]);
+
+/** How often, at most, the console hears about dropped invalid messages. */
+const INVALID_WARN_INTERVAL_MS = 10_000;
 
 /** A key that is the same for equal (stream, filter) pairs. */
 function keyOf(stream: StreamName, filter: StreamFilter): string {
@@ -83,6 +94,8 @@ export class LiveSocket {
   private attempt = 0;
   private opened = false; // a connection has been open before: the next open is a reconnect
   private lastSeq = 0;
+  private invalid = 0;
+  private lastWarnAt = Number.NEGATIVE_INFINITY;
   private nextId = 0;
   private stateValue: SocketState = "connecting";
   private readonly stateListeners = new Set<() => void>();
@@ -93,6 +106,11 @@ export class LiveSocket {
     private readonly url: string,
     private readonly options: LiveSocketOptions = {},
   ) {}
+
+  /** Messages dropped as malformed since the socket was made. */
+  get invalidMessages(): number {
+    return this.invalid;
+  }
 
   /** The current state. */
   get state(): SocketState {
@@ -173,7 +191,7 @@ export class LiveSocket {
       this.setState("live");
       this.armIdle(ws);
       // Whatever happened while disconnected was missed.
-      if (reconnect) this.resyncAll();
+      if (reconnect) this.resyncAll("reconnect");
     });
     ws.addEventListener("message", (e: MessageEvent) => {
       if (this.ws !== ws) return; // given up on: its late messages count for nothing
@@ -212,35 +230,55 @@ export class LiveSocket {
   }
 
   private receive(raw: unknown): void {
-    let m: ServerMessage;
+    let v: unknown;
     try {
-      m = JSON.parse(String(raw)) as ServerMessage;
+      v = JSON.parse(String(raw));
     } catch {
-      return;
+      return this.dropInvalid(() => "not JSON");
     }
-    if (typeof m !== "object" || m === null) return;
-    if (typeof m.seq === "number") {
-      // A gap is a loss the server did not report: reload everything.
-      if (m.seq !== this.lastSeq + 1) this.resyncAll();
-      this.lastSeq = m.seq;
+    // seq first: even a message dropped below used up its number.
+    const seq = typeof v === "object" && v !== null ? (v as { seq?: unknown }).seq : undefined;
+    if (Number.isSafeInteger(seq)) {
+      // A gap is a loss the server did not report.
+      if (seq !== this.lastSeq + 1) this.resyncAll("gap");
+      this.lastSeq = seq as number;
     }
-    const sub = typeof m.sub === "string" ? this.byId.get(m.sub) : undefined;
+    const m = parseMessage(v);
+    if (!m) return this.dropInvalid(() => `a message ${JSON.stringify(String(raw).slice(0, 80))}`);
+    if (m.type === "heartbeat") return;
+    const sub = this.byId.get(m.sub);
     if (!sub) return; // ended meanwhile, or not ours
     if (m.type === "error") {
-      const error = { code: String(m.code ?? "error"), message: String(m.message ?? "") };
+      const error = { code: m.code, message: m.message };
       sub.refused = error;
       for (const h of [...sub.handlers]) h.onError?.(error);
       return;
     }
+    if (m.type === "event" && !isEventData(sub.stream, m.data)) {
+      this.dropInvalid(() => `a ${sub.stream} event`);
+      // A state stream's view now lacks a change it can only get back from
+      // its snapshot; a lost line or frame needs nothing more.
+      if (STATE_STREAMS.has(sub.stream)) for (const h of [...sub.handlers]) h.onResync?.("gap");
+      return;
+    }
     for (const h of [...sub.handlers]) {
       if (m.type === "event") h.onEvent(m.data);
-      else if (m.type === "skipped" && typeof m.count === "number") h.onSkipped?.(m.count);
-      else if (m.type === "resync") h.onResync?.();
+      else if (m.type === "skipped") h.onSkipped?.(m.count);
+      else h.onResync?.("resync");
     }
   }
 
-  private resyncAll(): void {
-    for (const sub of [...this.byId.values()]) for (const h of [...sub.handlers]) h.onResync?.();
+  /** Drops a malformed message: counted, and reported at most every 10 s (what describes it, only then). */
+  private dropInvalid(what: () => string): void {
+    this.invalid++;
+    const now = Date.now();
+    if (now - this.lastWarnAt < INVALID_WARN_INTERVAL_MS) return;
+    this.lastWarnAt = now;
+    console.warn(`LiveSocket: dropped ${what()} that does not follow the protocol (${this.invalid} dropped so far)`);
+  }
+
+  private resyncAll(reason: ResyncReason): void {
+    for (const sub of [...this.byId.values()]) for (const h of [...sub.handlers]) h.onResync?.(reason);
   }
 
   private sendSubscribe(sub: Subscription): void {

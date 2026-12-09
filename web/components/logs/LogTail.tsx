@@ -7,12 +7,12 @@ import { type Ref, useCallback, useImperativeHandle, useLayoutEffect, useMemo, u
 import { Button } from "@/components/ui/button";
 import type { LogEntry } from "@/lib/live";
 import type { LogBuffer } from "@/lib/logBuffer";
-import { type LogItem, isSkipped } from "@/lib/logFeed";
+import { type LogItem, isLine, isSkipped } from "@/lib/logFeed";
 import { useBufferVersion } from "@/lib/useBufferVersion";
 import { cn } from "@/lib/utils";
 
 import { LogDetails } from "./LogDetails";
-import { LOG_ROW_HEIGHT, LogRow, SkippedRow } from "./LogRow";
+import { LOG_ROW_HEIGHT, LogRow, NoticeRow, SkippedRow } from "./LogRow";
 
 /** What a parent can ask of the tail. */
 export type LogTailHandle = {
@@ -44,7 +44,7 @@ function lowerBound(view: View, id: number): number {
  * The items of a log buffer, oldest at the top: virtualised, so only the
  * rows on screen are in the DOM, and rendered at most once per animation
  * frame. match, if given, keeps only the lines it accepts (dividers always
- * show). At the bottom it follows new lines. Scrolled up, or with focus on a
+ * show: skipped counts and notices). At the bottom it follows new lines. Scrolled up, or with focus on a
  * row, it holds still: it remembers the item at the top of the view and
  * keeps it there as lines arrive and old ones drop out, and offers "Jump to
  * latest". A click on a row shows all its fields in a side panel.
@@ -67,7 +67,7 @@ export function LogTail({ buffer, match, ref }: { buffer: LogBuffer<LogItem>; ma
     const kept: LogItem[] = [];
     for (let i = 0; i < buffer.size; i++) {
       const item = buffer.at(i) as LogItem;
-      if (isSkipped(item) || match(item)) kept.push(item);
+      if (!isLine(item) || match(item)) kept.push(item);
     }
     return { count: kept.length, at: (i) => kept[i] };
   }, [buffer, current, match]);
@@ -151,7 +151,7 @@ export function LogTail({ buffer, match, ref }: { buffer: LogBuffer<LogItem>; ma
                     className="absolute top-0 left-0 w-full"
                     style={{ height: LOG_ROW_HEIGHT, transform: `translateY(${row.start}px)` }}
                   >
-                    {isSkipped(item) ? <SkippedRow count={item.skipped} /> : <LogRow line={item} selected={selected?.id === item.id} onSelect={select} />}
+                    {isLine(item) ? <LogRow line={item} selected={selected?.id === item.id} onSelect={select} /> : isSkipped(item) ? <SkippedRow count={item.skipped} /> : <NoticeRow text={item.notice} />}
                   </li>
                 );
               })}

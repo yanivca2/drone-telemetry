@@ -51,13 +51,23 @@ export const LogRow = memo(function LogRow({ line, selected, onSelect }: { line:
   );
 });
 
-/** A divider where the server dropped lines of this view (or a pause outgrew its buffer). */
-export function SkippedRow({ count }: { count: number }) {
+/** A divider row with text in the middle. */
+function Divider({ text, className }: { text: string; className?: string }) {
   return (
-    <div className="flex h-full items-center gap-3 px-3 text-muted-foreground" role="separator" aria-label={`${count.toLocaleString("en-US")} lines skipped`}>
+    <div className={cn("flex h-full items-center gap-3 px-3 text-muted-foreground", className)} role="separator" aria-label={text}>
       <span aria-hidden="true" className="h-px flex-1 bg-border" />
-      <span>{count.toLocaleString("en-US")} lines skipped</span>
+      <span className="truncate">{text}</span>
       <span aria-hidden="true" className="h-px flex-1 bg-border" />
     </div>
   );
+}
+
+/** A divider where the server dropped lines of this view (or a pause outgrew its buffer). */
+export function SkippedRow({ count }: { count: number }) {
+  return <Divider text={`${count.toLocaleString("en-US")} lines skipped`} />;
+}
+
+/** A divider where lines may be missing that nobody counted (a reconnect, a gap in seq). */
+export function NoticeRow({ text }: { text: string }) {
+  return <Divider text={text} className="text-status-warning" />;
 }

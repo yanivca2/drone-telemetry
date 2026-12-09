@@ -14,7 +14,7 @@ import { location, router } from "@/test/navigation";
 import { installScrollBox } from "@/test/scrollBox";
 
 import { ConnectionBadge } from "../common/ConnectionBadge";
-import { LiveLogView } from "./LiveLogView";
+import { GAP_NOTICE, LiveLogView, RECONNECT_NOTICE } from "./LiveLogView";
 
 const WS = "ws://localhost:8080/ws";
 
@@ -51,6 +51,10 @@ class Live {
   }
   send(message: object) {
     this.server.send({ ...message, seq: ++this.seq });
+  }
+  /** Loses the next message: its seq number is never sent. */
+  lose() {
+    this.seq++;
   }
 }
 
@@ -259,20 +263,42 @@ describe("LiveLogView", () => {
       await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-0002" }));
     });
 
-    test("with a device in the URL, it waits for the drone list before it loads anything", async () => {
+    test("a drone ID in the URL goes to the server at once; the drone list, when it comes, settles it", async () => {
       location.searchParams = new URLSearchParams("device=drn-0002");
       const asked = stored();
       const { server } = installFakeLiveServer(WS);
-      const { rerender } = render(view(<LiveLogView />));
-      await screen.findByText("Live");
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      });
-      expect(server.received).toEqual([]);
-      expect(asked).toEqual([]);
-      rerender(view(<LiveLogView droneIds={["drn-0002"]} />));
-      await waitFor(() => expect(new Live(server).filter).toEqual({ drone_id: "drn-0002" }));
+      const { rerender } = render(view(<LiveLogView />)); // the drone list has not loaded
+      const live = new Live(server);
+      await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-0002" }));
       await waitFor(() => expect(asked).toEqual([{ drone_id: "drn-0002", limit: "200" }]));
+      const sent = server.received.length;
+
+      rerender(view(<LiveLogView droneIds={["drn-0001", "drn-0002"]} />)); // a known drone: nothing changes
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
+      expect(server.received).toHaveLength(sent);
+      expect(asked).toHaveLength(1);
+    });
+
+    test("drone-shaped text the drone list does not know becomes a browser filter once it loads", async () => {
+      location.searchParams = new URLSearchParams("device=drn-00");
+      const asked = stored();
+      const { server } = installFakeLiveServer(WS);
+      const { rerender } = render(view(<LiveLogView />));
+      const live = new Live(server);
+      await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-00" }));
+      rerender(view(<LiveLogView droneIds={["drn-0001"]} />));
+      await waitFor(() => expect(live.filter).toBeUndefined());
+      await waitFor(() => expect(asked.at(-1)).toEqual({ limit: "200" }));
+      live.line(logLine("kept", { drone_id: "drn-0001" }));
+      live.line(logLine("hidden", { drone_id: "drn-1001" }));
+      await screen.findByText("kept");
+      expect(screen.queryByText("hidden")).not.toBeInTheDocument();
+    });
+
+    test("text that is no drone ID filters in the browser from the start", async () => {
+      location.searchParams = new URLSearchParams("device=drn 1");
+      const { live } = await renderLive(<LiveLogView />);
+      expect(live.filter).toBeUndefined();
     });
 
     test("other text filters the lines in the browser, without resubscribing", async () => {
@@ -364,14 +390,100 @@ describe("LiveLogView", () => {
     await waitFor(() => expect(asked).toHaveLength(2));
   });
 
-  test("a resync (a reconnect or a loss) reloads: clears and backfills", async () => {
+  test("a gap in seq adds a divider in place, keeping the lines, the pause and the scroll position", async () => {
+    const asked = stored();
+    const user = userEvent.setup();
+    const { live } = await renderLive();
+    for (let i = 0; i < 100; i++) live.line(logLine(`line ${i}`));
+    await screen.findByText("line 99");
+    act(() => {
+      screen.getByRole("region", { name: "Log lines, scrollable" }).scrollTop = 0;
+    });
+    await screen.findByText("line 0");
+    await user.click(screen.getByRole("button", { name: "Pause" }));
+
+    live.lose();
+    live.line(logLine("after gap"));
+    live.line(logLine("next"));
+    await waitFor(() => expect(screen.getByText("2 new lines")).toBeInTheDocument());
+    expect(screen.getByText("line 0")).toBeInTheDocument(); // still where the user was
+    expect(asked).toHaveLength(1); // no reload
+
+    await user.click(screen.getByRole("button", { name: "Resume" }));
+    expect(await screen.findByRole("separator", { name: GAP_NOTICE })).toBeInTheDocument();
+    expect(screen.getByText("next")).toBeInTheDocument();
+  });
+
+  test("a resync from the server is treated like a gap", async () => {
     const asked = stored();
     const { live } = await renderLive();
     live.line(logLine("before"));
     await screen.findByText("before");
     live.send({ type: "resync", sub: live.sub, stream: "logs" });
+    expect(await screen.findByRole("separator", { name: GAP_NOTICE })).toBeInTheDocument();
+    expect(screen.getByText("before")).toBeInTheDocument();
+    expect(asked).toHaveLength(1);
+  });
+
+  test("lines that arrive right after a reconnect wait for the backfill rather than vanish", async () => {
+    const asked = stored([logLine("stored")]);
+    const { live } = await renderLive();
+    live.line(logLine("before"));
+    await screen.findByText("before");
+    live.server.disconnectAll();
+    // The first message on the new connection, as soon as it subscribes.
+    await waitFor(() => expect(live.server.received.filter((m) => (m as { type: string }).type === "subscribe")).toHaveLength(2), { timeout: 3000 });
+    const fresh = new Live(live.server);
+    fresh.line(logLine("first after reconnect"));
     await waitFor(() => expect(asked).toHaveLength(2));
+    await screen.findByText("first after reconnect");
+    expect(messages().map((m) => m?.replace(/^.*INFO/, ""))).toEqual([RECONNECT_NOTICE, "stored", "first after reconnect"]);
+    expect(screen.queryByText("before")).not.toBeInTheDocument();
+  });
+
+  test("a reconnect reloads, with a divider before the backfilled lines", async () => {
+    const asked = stored([logLine("stored")]);
+    const { live } = await renderLive();
+    live.line(logLine("before"));
+    await screen.findByText("before");
+    live.server.disconnectAll();
+    await waitFor(() => expect(asked).toHaveLength(2), { timeout: 3000 });
     await waitFor(() => expect(screen.queryByText("before")).not.toBeInTheDocument());
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    expect(within(rows()[0]).getByRole("separator", { name: RECONNECT_NOTICE })).toBeInTheDocument();
+    expect(rows()[1]).toHaveTextContent("stored");
+  });
+
+  test("a malformed log message is dropped, and the view keeps working", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { live } = await renderLive();
+    live.send({ type: "event", sub: live.sub, stream: "logs", data: { ...logLine("bad"), timestamp: undefined } });
+    live.send({ type: "event", sub: live.sub, stream: "logs", data: null });
+    live.line(logLine("good"));
+    await screen.findByText("good");
+    expect(rows()).toHaveLength(1);
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
+  });
+
+  test("if the view fails to render, a panel offers a reload instead of a broken page", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const reload = vi.fn();
+    vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, reload });
+    const user = userEvent.setup();
+    msw.use(
+      http.get(`${API_URL}/api/logs`, () => HttpResponse.json({ lines: [logLine("x"), { not: "a line" }], next_before: null })),
+    );
+    const { server } = installFakeLiveServer(WS);
+    render(view());
+    await waitFor(() => expect(server.received).toHaveLength(1));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Something went wrong in the live log view.");
+    expect(screen.getByRole("heading", { name: "Live logs" })).toBeInTheDocument();
+    expect(screen.getByRole("status", { name: "Connection" })).toBeInTheDocument(); // the rest of the page lives
+    await user.click(within(alert).getByRole("button", { name: "Reload" }));
+    expect(reload).toHaveBeenCalledOnce();
+    errors.mockRestore();
   });
 
   test("hidden by Activity, it ends its subscription and subscribes again when shown", async () => {

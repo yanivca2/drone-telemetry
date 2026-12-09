@@ -18,6 +18,16 @@ async function start() {
   return { server, socket };
 }
 
+/** A valid log line whose message is n, as the logs stream sends it. */
+function log(n: number | string) {
+  return { drone_id: "drn-0001", boot_id: "b1", seq: 1, source: "kernel", level: "INFO", timestamp: "2026-12-09T10:00:00Z", error_code: 0, flow_id: 0, message: String(n) };
+}
+
+/** A valid fleet delta for drone n. */
+function delta(n: number | string) {
+  return { kind: "drone", drone_id: `drn-${n}`, status: "ONLINE", open_alerts: 0, version: "2026-12-09T10:00:00Z" };
+}
+
 function handlers() {
   return { onEvent: vi.fn(), onSkipped: vi.fn(), onResync: vi.fn() };
 }
@@ -48,15 +58,15 @@ describe("LiveSocket", () => {
       ]),
     );
 
-    server.send({ type: "event", sub: "s1", stream: "logs", seq: 1, data: { message: "hi" } });
+    server.send({ type: "event", sub: "s1", stream: "logs", seq: 1, data: log("hi") });
     server.send({ type: "skipped", sub: "s1", stream: "logs", seq: 2, count: 7 });
     server.send({ type: "resync", sub: "s1", stream: "logs", seq: 3 });
-    server.send({ type: "event", sub: "s9", stream: "logs", seq: 4, data: {} }); // not ours
+    server.send({ type: "event", sub: "s9", stream: "logs", seq: 4, data: log(0) }); // not ours
     await vi.waitFor(() => expect(a.onResync).toHaveBeenCalledOnce());
     for (const h of [a, b]) {
-      expect(h.onEvent).toHaveBeenCalledExactlyOnceWith({ message: "hi" });
+      expect(h.onEvent).toHaveBeenCalledExactlyOnceWith(log("hi"));
       expect(h.onSkipped).toHaveBeenCalledExactlyOnceWith(7);
-      expect(h.onResync).toHaveBeenCalledOnce();
+      expect(h.onResync).toHaveBeenCalledExactlyOnceWith("resync");
     }
 
     stopA();
@@ -70,7 +80,7 @@ describe("LiveSocket", () => {
         { type: "unsubscribe", sub: "s2" },
       ]),
     );
-    server.send({ type: "event", sub: "s1", stream: "logs", seq: 5, data: {} });
+    server.send({ type: "event", sub: "s1", stream: "logs", seq: 5, data: log(0) });
     await new Promise((r) => setTimeout(r, 20));
     expect(a.onEvent).toHaveBeenCalledOnce();
   });
@@ -83,19 +93,75 @@ describe("LiveSocket", () => {
     server.send({ type: "skipped", sub: "s1", stream: "logs", seq: 1, count: 2 });
     server.send({ type: "resync", sub: "s1", stream: "logs", seq: 2 });
     server.send({ type: "skipped", sub: "s1", stream: "logs", seq: 3 }); // no count: ignored
-    server.send({ type: "event", sub: "s1", stream: "logs", seq: 4, data: 1 });
-    await vi.waitFor(() => expect(onEvent).toHaveBeenCalledWith(1));
+    server.send({ type: "event", sub: "s1", stream: "logs", seq: 4, data: log(1) });
+    await vi.waitFor(() => expect(onEvent).toHaveBeenCalledWith(log(1)));
   });
 
-  test("ignores messages that are not JSON objects", async () => {
+  test("drops malformed messages, counts them and warns at most every 10 s; their seq still counts", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     const { server, socket } = await start();
     const h = handlers();
+    const fleet = handlers();
     socket.subscribe("logs", {}, h);
-    await vi.waitFor(() => expect(server.received).toHaveLength(1));
-    for (const raw of ["{", "null", "7"]) server.sendRaw(raw);
-    server.send({ type: "event", sub: "s1", stream: "logs", seq: 1, data: "ok" });
-    await vi.waitFor(() => expect(h.onEvent).toHaveBeenCalledExactlyOnceWith("ok"));
-    expect(h.onResync).not.toHaveBeenCalled();
+    socket.subscribe("fleet", {}, fleet);
+    await vi.waitFor(() => expect(server.received).toHaveLength(2));
+    for (const raw of ["{", "null", "7", "[]"]) server.sendRaw(raw);
+    const bad = [
+      { type: "nonsense", sub: "s1", seq: 1 },
+      { type: "event", sub: "s1", stream: "logs", seq: 2 }, // no data
+      { type: "event", sub: "s1", stream: "logs", seq: 3, data: { ...log("x"), level: "LOUD" } },
+      { type: "event", sub: "s1", stream: "logs", seq: 4, data: { ...log("x"), late: "yes" } },
+      { type: "event", sub: "s1", stream: "logs", seq: 5, data: { ...log("x"), location: { lat: "52" } } },
+      { type: "event", sub: "s2", stream: "fleet", seq: 6, data: { kind: "drones", drones: [{ kind: "drone" }] } },
+      { type: "event", sub: "s2", stream: "fleet", seq: 7, data: { kind: "summary", total: "3" } },
+      { type: "event", sub: "s2", stream: "fleet", seq: 8, data: "x" },
+      { type: "skipped", sub: "s1", stream: "logs", seq: 9, count: 0 },
+      { type: "heartbeat" }, // no seq
+    ];
+    for (const m of bad) server.send(m);
+    server.send({ type: "heartbeat", seq: 10 });
+    server.send({ type: "event", sub: "s1", stream: "logs", seq: 11, data: log("ok") });
+    await vi.waitFor(() => expect(h.onEvent).toHaveBeenCalledExactlyOnceWith(log("ok")));
+    expect(socket.invalidMessages).toBe(4 + bad.length);
+    expect(h.onResync).not.toHaveBeenCalled(); // the dropped ones used their seq numbers; a lost line needs no reload
+    // Each of the fleet's three dropped events leaves its view behind: reload.
+    expect(fleet.onResync).toHaveBeenCalledTimes(3);
+    expect(fleet.onResync).toHaveBeenCalledWith("gap");
+    expect(fleet.onEvent).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledOnce();
+    expect(warn.mock.calls[0][0]).toMatch(/^LiveSocket: dropped not JSON that does not follow the protocol \(1 dropped so far\)$/);
+
+    now.mockReturnValue(1_010_000); // 10 s on
+    server.send({ type: "event", sub: "s1", stream: "logs", seq: 12, data: null });
+    await vi.waitFor(() => expect(warn).toHaveBeenCalledTimes(2));
+    expect(warn.mock.calls[1][0]).toContain("a logs event");
+    warn.mockRestore();
+    now.mockRestore();
+  });
+
+  test("accepts every valid kind of event data", async () => {
+    const { server, socket } = await start();
+    const got: Record<string, ReturnType<typeof vi.fn<(data: unknown) => void>>> = {};
+    for (const stream of ["logs", "fleet", "telemetry", "alerts", "commands"] as const) {
+      got[stream] = vi.fn<(data: unknown) => void>();
+      socket.subscribe(stream, stream === "telemetry" ? { drone_id: "drn-0001" } : {}, { onEvent: got[stream] });
+    }
+    await vi.waitFor(() => expect(server.received).toHaveLength(5));
+    const data = {
+      s1: { ...log("full"), location: { lat: 52.1, lon: 4.9 }, firmware_ver: "1.0", late: true },
+      s2: { kind: "drones", drones: [delta(1), { ...delta(2), flight_status: "FLYING", battery_pct: 50, motor_temp_c: 40, last_seen_at: "2026-12-09T10:00:00Z" }] },
+      s3: { drone_id: "drn-0001", boot_id: "b1", seq: 3, timestamp: "2026-12-09T10:00:00Z", location: { lat: 52, lon: 5 }, battery_pct: 80, signal_dbm: -60, motor_temp_c: 40, status: "FLYING" },
+      s4: { id: "a1" },
+      s5: { id: "c1" },
+    };
+    let seq = 0;
+    for (const [sub, d] of Object.entries(data)) server.send({ type: "event", sub, seq: ++seq, data: d });
+    server.send({ type: "event", sub: "s2", seq: ++seq, data: delta(3) });
+    server.send({ type: "event", sub: "s2", seq: ++seq, data: { kind: "summary", total: 3, online: 1, offline: 1, unknown: 1, active_alerts: 0, at: "2026-12-09T10:00:00Z" } });
+    await vi.waitFor(() => expect(got.fleet).toHaveBeenCalledTimes(3));
+    for (const stream of ["logs", "telemetry", "alerts", "commands"]) expect(got[stream]).toHaveBeenCalledOnce();
+    expect(socket.invalidMessages).toBe(0);
   });
 
   test("a first message that is not seq 1 is a gap too", async () => {
@@ -103,7 +169,7 @@ describe("LiveSocket", () => {
     const h = handlers();
     socket.subscribe("logs", {}, h);
     await vi.waitFor(() => expect(server.received).toHaveLength(1));
-    server.send({ type: "event", sub: "s1", stream: "logs", seq: 2, data: 2 }); // seq 1 was lost
+    server.send({ type: "event", sub: "s1", stream: "logs", seq: 2, data: log(2) }); // seq 1 was lost
     await vi.waitFor(() => expect(h.onResync).toHaveBeenCalledOnce());
   });
 
@@ -114,14 +180,14 @@ describe("LiveSocket", () => {
     socket.subscribe("logs", {}, logs);
     socket.subscribe("fleet", {}, fleet);
     await vi.waitFor(() => expect(server.received).toHaveLength(2));
-    server.send({ type: "event", sub: "s1", stream: "logs", seq: 1, data: 1 });
-    server.send({ type: "event", sub: "s1", stream: "logs", seq: 2, data: 2 });
+    server.send({ type: "event", sub: "s1", stream: "logs", seq: 1, data: log(1) });
+    server.send({ type: "event", sub: "s1", stream: "logs", seq: 2, data: log(2) });
     await vi.waitFor(() => expect(logs.onEvent).toHaveBeenCalledTimes(2));
     expect(fleet.onResync).not.toHaveBeenCalled();
 
-    server.send({ type: "event", sub: "s1", stream: "logs", seq: 4, data: 4 }); // 3 never came
-    await vi.waitFor(() => expect(fleet.onResync).toHaveBeenCalledOnce());
-    expect(logs.onResync).toHaveBeenCalledOnce();
+    server.send({ type: "event", sub: "s1", stream: "logs", seq: 4, data: log(4) }); // 3 never came
+    await vi.waitFor(() => expect(fleet.onResync).toHaveBeenCalledExactlyOnceWith("gap"));
+    expect(logs.onResync).toHaveBeenCalledExactlyOnceWith("gap");
     expect(logs.onEvent).toHaveBeenCalledTimes(3);
   });
 
@@ -132,18 +198,18 @@ describe("LiveSocket", () => {
     const h = handlers();
     socket.subscribe("fleet", {}, h);
     await vi.waitFor(() => expect(server.received).toHaveLength(1));
-    server.send({ type: "event", sub: "s1", stream: "fleet", seq: 1, data: 1 });
+    server.send({ type: "event", sub: "s1", stream: "fleet", seq: 1, data: delta(1) });
 
     server.disconnectAll();
     await vi.waitFor(() => expect(socket.state).toBe("live"));
     await vi.waitFor(() => expect(server.received).toHaveLength(2));
     expect(server.received[1]).toEqual({ type: "subscribe", sub: "s1", stream: "fleet" });
-    expect(h.onResync).toHaveBeenCalledOnce();
+    expect(h.onResync).toHaveBeenCalledExactlyOnceWith("reconnect");
     expect(states).toEqual(["reconnecting", "live"]);
 
     // seq starts over on the new connection: 1 again is no gap.
-    server.send({ type: "event", sub: "s1", stream: "fleet", seq: 1, data: 2 });
-    await vi.waitFor(() => expect(h.onEvent).toHaveBeenCalledWith(2));
+    server.send({ type: "event", sub: "s1", stream: "fleet", seq: 1, data: delta(2) });
+    await vi.waitFor(() => expect(h.onEvent).toHaveBeenCalledWith(delta(2)));
     expect(h.onResync).toHaveBeenCalledOnce();
     stopListening();
   });
@@ -199,8 +265,8 @@ describe("LiveSocket", () => {
     socket.subscribe("telemetry", {}, telemetry);
     await vi.waitFor(() => expect(server.received).toHaveLength(2));
     server.send({ type: "error", sub: "s2", seq: 1, code: "telemetry_requires_drone_id", message: "needs filter.drone_id" });
-    server.send({ type: "event", sub: "s1", stream: "fleet", seq: 2, data: "still here" });
-    await vi.waitFor(() => expect(fleet.onEvent).toHaveBeenCalledWith("still here"));
+    server.send({ type: "event", sub: "s1", stream: "fleet", seq: 2, data: delta("still here") });
+    await vi.waitFor(() => expect(fleet.onEvent).toHaveBeenCalledWith(delta("still here")));
     expect(telemetry.onError).toHaveBeenCalledExactlyOnceWith({ code: "telemetry_requires_drone_id", message: "needs filter.drone_id" });
     expect(states).toEqual([]); // no reconnect
     expect(server.connections).toBe(1);

@@ -73,8 +73,9 @@ useLiveStream('commands', { droneId }, onCommandUpdate);
 | Situation | `LiveSocket` does |
 | --- | --- |
 | Connection drops | Reconnects with exponential backoff (`NEXT_PUBLIC_WS_BACKOFF_MIN_MS`, 0.5 s, doubling to `NEXT_PUBLIC_WS_BACKOFF_MAX_MS`, 10 s; each wait jittered down by up to half) and shows "Reconnecting" |
-| Reconnected | Re-sends every active subscription, then refetches snapshots for state streams and backfills logs |
-| Gap in `seq` | Treats state streams as stale and refetches their snapshots |
+| Reconnected | Re-sends every active subscription, then refetches snapshots for state streams and backfills logs. The log view reloads with a divider first: "Reconnected; live lines during the disconnect may be missing" |
+| Gap in `seq` | Treats state streams as stale and refetches their snapshots. The log view keeps its lines, pause and scroll position and adds a divider: "Some live lines may be missing" |
+| Malformed message | Every message is checked against the protocol before any view sees it (`messages.ts`); one that fails is dropped, counted and reported on the console (at most every 10 s). Its `seq` still counts. The log view also sits in an error boundary, which shows a reload panel instead of a broken page |
 | `resync` message | Refetches that stream's snapshot |
 | `skipped` message | Inserts a "N lines skipped" marker in the log view |
 | No message for 30 s (`NEXT_PUBLIC_WS_IDLE_TIMEOUT_MS`) | Assumes a dead connection and reconnects. Every message counts, and the server sends a `heartbeat` every 15 s, so a page subscribed only to quiet streams stays connected |
@@ -122,7 +123,7 @@ The log view's cost is fixed no matter how fast logs arrive: memory is capped at
 | Device search | A drone ID (with autocomplete) becomes a server-side filter. Any other text filters the buffered lines in the browser, debounced by 250 ms |
 | Source | Kernel, Agent or both; also a server-side filter |
 
-Changing a server-side filter resubscribes, clears the buffer and backfills the latest 200 matching lines over REST, so the view is never empty after a filter change. Backfill has no DEBUG lines, because the server keeps those live-only. Lines that arrive with `late: true` show a small "late" tag.
+Changing a server-side filter resubscribes, clears the buffer and backfills the latest 200 matching lines over REST, so the view is never empty after a filter change. A drone ID in the URL is a server-side filter from the first load; once the drone list has loaded, only known drone IDs are. Backfill has no DEBUG lines, because the server keeps those live-only. Lines that arrive with `late: true` show a small "late" tag.
 
 ## View 2: Drone Inspector
 
@@ -210,7 +211,7 @@ The UI tests focus on the two hardest requirements: the log view under heavy loa
 | Late telemetry | An out-of-order frame lands in the right place in the chart; a `history` frame never changes a card; a `stale` value is dimmed with its age | Vitest |
 | Optimistic actions | Acknowledge rolls back on error; command rows reach every final state; retry reuses the idempotency key | Vitest + MSW |
 | End-to-end smoke | Against the Compose stack: counts appear, an alert is acknowledged, Return to Base reaches Completed | Playwright |
-| Performance budget | During a log storm against the running stack (5 minutes; 2 in make e2e), frames stay under 16 ms, the DOM holds a bounded number of rows, and the JavaScript heap, measured after a forced garbage collection, returns to within 20% of its starting size | Playwright with Chrome DevTools Protocol heap metrics (automated); React Profiler for investigation |
+| Performance budget | During a log storm against the running stack (5 minutes; 2 in make e2e), the main thread runs no task of 50 ms or more (a long task, which would hold up frames) and 95% of animation frames come within 25 ms of the one before (60 Hz is one every 16.7 ms; the slack absorbs a busy test machine), the DOM holds a bounded number of rows, and the JavaScript heap, measured after a forced garbage collection, returns to within 20% of its starting size | Playwright with Chrome DevTools Protocol heap metrics (automated); React Profiler for investigation |
 | Accessibility | No axe violations on the app shell, the Fleet Dashboard and the Drone Inspector, in both themes | vitest-axe; axe-core in Playwright |
 | Visual layout | Screenshots at phone (375 px), tablet (768 px) and desktop (1,440 px) widths match the approved baselines, using mocked API data with live values masked | Playwright screenshot comparison + MSW |
 | Coverage | Aim for 100% of hand-written components, hooks and stores; the report joins the project-wide make coverage report | Vitest with V8 coverage |

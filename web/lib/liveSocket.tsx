@@ -65,7 +65,7 @@ export function useLiveStream(
     const stop = live.subscribe(stream, JSON.parse(filterKey) as StreamFilter, {
       onEvent: (data) => latest.current.onEvent(data),
       onSkipped: (count) => latest.current.onSkipped?.(count),
-      onResync: () => latest.current.onResync?.(),
+      onResync: (reason) => latest.current.onResync?.(reason),
       onError: (error) => {
         setRefusal({ key: `${stream} ${filterKey}`, error });
         latest.current.onError?.(error);

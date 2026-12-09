@@ -44,7 +44,7 @@ test("the server render shows connecting", async () => {
 
 describe("useLiveStream", () => {
   function Stream({ filter, label, onEvent }: { filter?: StreamFilter; label: string; onEvent: (d: unknown) => void }) {
-    useLiveStream("logs", filter, { onEvent: (d) => onEvent(`${label}:${String(d)}`) });
+    useLiveStream("logs", filter, { onEvent: (d) => onEvent(`${label}:${(d as { message: string }).message}`) });
     return null;
   }
 
@@ -64,7 +64,7 @@ describe("useLiveStream", () => {
     await waitFor(() => expect(server.received).toEqual([{ type: "subscribe", sub: "s1", stream: "logs" }]));
 
     rerender(view("visible", "b")); // new handler, same filter
-    server.send({ type: "event", sub: "s1", stream: "logs", seq: 1, data: 1 });
+    server.send({ type: "event", sub: "s1", stream: "logs", seq: 1, data: { drone_id: "d", boot_id: "b", seq: 1, source: "kernel", level: "INFO", timestamp: "t", error_code: 0, flow_id: 0, message: "1" } });
     await waitFor(() => expect(seen).toEqual(["b:1"]));
     expect(server.received).toHaveLength(1);
 
@@ -103,7 +103,7 @@ describe("useLiveStream", () => {
     await waitFor(() => expect(server.received).toHaveLength(1));
     server.send({ type: "skipped", sub: "s1", stream: "logs", seq: 1, count: 3 });
     server.send({ type: "resync", sub: "s1", stream: "logs", seq: 2 });
-    await waitFor(() => expect(onResync).toHaveBeenCalledOnce());
+    await waitFor(() => expect(onResync).toHaveBeenCalledExactlyOnceWith("resync"));
     expect(onSkipped).toHaveBeenCalledExactlyOnceWith(3);
   });
 

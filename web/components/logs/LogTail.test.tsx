@@ -6,7 +6,7 @@ import { axe } from "vitest-axe";
 
 import type { LogEntry } from "@/lib/live";
 import { LogBuffer } from "@/lib/logBuffer";
-import type { LogItem } from "@/lib/logFeed";
+import { type LogItem, isLine } from "@/lib/logFeed";
 import { installScrollBox } from "@/test/scrollBox";
 
 import { LOG_ROW_HEIGHT } from "./LogRow";
@@ -130,11 +130,11 @@ describe("LogTail", () => {
     for (let i = 0; i < 99; i++) buffer.push(line(`line ${i}`)); // flow_id is the line's ID
     buffer.push({ id: nextId++, skipped: 7 });
     await frame();
-    const kept = buffer.toArray().filter((i) => "skipped" in i || odd(i));
+    const kept = buffer.toArray().filter((i) => !isLine(i) || odd(i));
     expect(rows()[0]).toHaveAttribute("aria-setsize", String(kept.length));
     expect(screen.getByRole("separator", { name: "7 lines skipped" })).toBeInTheDocument();
     for (const r of rows()) {
-      const l = kept.find((i) => !("skipped" in i) && r.textContent?.endsWith(i.message));
+      const l = kept.find((i) => isLine(i) && r.textContent?.endsWith(i.message));
       if (!r.querySelector('[role="separator"]')) expect(l).toBeDefined();
     }
 
@@ -145,7 +145,7 @@ describe("LogTail", () => {
     const top = kept[5] as LogEntry;
     for (let i = 0; i < 4; i++) buffer.push(line(`more ${i}`)); // the 4 oldest drop out
     await frame();
-    const now = buffer.toArray().filter((i) => "skipped" in i || odd(i));
+    const now = buffer.toArray().filter((i) => !isLine(i) || odd(i));
     const index = now.findIndex((i) => i.id === top.id);
     expect(index).toBeLessThan(5);
     expect(scroller().scrollTop).toBe(index * LOG_ROW_HEIGHT);

@@ -3,13 +3,16 @@
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { ErrorBoundary } from "@/components/common/ErrorBoundary";
+import { Button } from "@/components/ui/button";
 import { api } from "@/lib/api";
 import { LOG_BACKFILL_LINES } from "@/lib/config";
+import { isDroneId } from "@/lib/droneId";
 import type { LogEntry, LogLine } from "@/lib/live";
 import { LogFeed } from "@/lib/logFeed";
 import { type LogFilters, parseLogFilters, serverFilter, writeLogFilters } from "@/lib/logFilters";
 import { useLiveStream } from "@/lib/liveSocket";
-import type { StreamFilter } from "@/lib/socket";
+import type { ResyncReason, StreamFilter } from "@/lib/socket";
 import { useBufferVersion } from "@/lib/useBufferVersion";
 import { useDebouncedText } from "@/lib/useDebouncedText";
 import { useDocumentVisible } from "@/lib/useDocumentVisible";
@@ -17,8 +20,13 @@ import { useDocumentVisible } from "@/lib/useDocumentVisible";
 import { LogTail, type LogTailHandle } from "./LogTail";
 import { LogToolbar } from "./LogToolbar";
 
+/** The divider before the reloaded lines after a reconnect. */
+export const RECONNECT_NOTICE = "Reconnected; live lines during the disconnect may be missing";
+/** The divider where the stream lost messages it did not report (a gap in seq). */
+export const GAP_NOTICE = "Some live lines may be missing";
+
 /** The logs subscription, while mounted; feeds the lines to feed. */
-function LogStream({ filter, feed, onResync }: { filter: StreamFilter; feed: LogFeed; onResync: () => void }) {
+function LogStream({ filter, feed, onResync }: { filter: StreamFilter; feed: LogFeed; onResync: (reason: ResyncReason) => void }) {
   const { error } = useLiveStream("logs", filter, {
     onEvent: (data) => feed.line(data as LogLine),
     onSkipped: (count) => feed.skipped(count),
@@ -31,17 +39,47 @@ function LogStream({ filter, feed, onResync }: { filter: StreamFilter; feed: Log
   ) : null;
 }
 
+/** What the log view shows if it fails to render. */
+function LogViewFailed() {
+  return (
+    <section aria-labelledby="logs-heading" className="flex flex-col gap-3">
+      <h2 id="logs-heading" className="text-lg font-semibold">
+        Live logs
+      </h2>
+      <div role="alert" className="flex flex-wrap items-center gap-3 rounded-lg border p-4 text-sm">
+        <span>Something went wrong in the live log view.</span>
+        <Button size="sm" variant="outline" onClick={() => window.location.reload()}>
+          Reload
+        </Button>
+      </div>
+    </section>
+  );
+}
+
 /**
  * The fleet's live log lines, with pause, severity, source and device
- * filters kept in the URL. Severity, source and a device search that names
- * a known drone (droneIds) filter on the server: changing one resubscribes,
- * clears the view and backfills the latest stored lines over REST. Other
- * device text filters the lines in the browser. Until droneIds is known, a
- * device search waits rather than load the whole fleet first. The
- * subscription pauses while the tab is hidden; coming back reloads the same
- * way.
+ * filters kept in the URL. If it fails to render, it shows a panel to reload
+ * the page rather than take the page down.
  */
-export function LiveLogView({ droneIds }: { droneIds?: readonly string[] }) {
+export function LiveLogView(props: { droneIds?: readonly string[] }) {
+  return (
+    <ErrorBoundary fallback={<LogViewFailed />}>
+      <LogView {...props} />
+    </ErrorBoundary>
+  );
+}
+
+/**
+ * Severity, source and a device search that names a drone filter on the
+ * server: changing one resubscribes, clears the view and backfills the
+ * latest stored lines over REST. Other device text filters the lines in the
+ * browser. Until droneIds is known, any device text shaped like a drone ID
+ * goes to the server, so a shared link loads at once; once the drones are
+ * known, only theirs do. The subscription pauses while the tab is hidden;
+ * coming back reloads the same way. A reconnect reloads with a divider
+ * saying lines may be missing; a gap in seq adds such a divider in place.
+ */
+function LogView({ droneIds }: { droneIds?: readonly string[] }) {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -54,9 +92,8 @@ export function LiveLogView({ droneIds }: { droneIds?: readonly string[] }) {
 
   const known = useMemo(() => new Set(droneIds), [droneIds]);
   const device = filters.device.trim();
-  // Whether device names a drone is known once the drones are.
-  const ready = device === "" || droneIds !== undefined;
-  const droneId = known.has(device) ? device : undefined;
+  const isDrone = droneIds === undefined ? device !== "" && isDroneId(device) : known.has(device);
+  const droneId = isDrone ? device : undefined;
   // The subscription keys on the filter's JSON, so a new object each render
   // does not resubscribe; the reload below keys on it the same way.
   const filter = serverFilter(filters, droneId);
@@ -69,13 +106,24 @@ export function LiveLogView({ droneIds }: { droneIds?: readonly string[] }) {
   const tail = useRef<LogTailHandle>(null);
   const visible = useDocumentVisible();
   const [resyncs, setResyncs] = useState(0);
+  // A reconnect resets the view at once, in the socket's own callback, so
+  // the first lines on the new connection wait for the backfill rather than
+  // land in the old view and be cleared with it. The reload effect then
+  // backfills this generation instead of starting another.
+  const reconnected = useRef<number | undefined>(undefined);
+  const onResync = (reason: ResyncReason) => {
+    if (reason !== "reconnect") return feed.notice(GAP_NOTICE);
+    reconnected.current = feed.reset(RECONNECT_NOTICE);
+    setResyncs((n) => n + 1);
+  };
 
-  // A new view: on a server-side filter change, a resync (reconnect or a
-  // loss), and on return to the tab. The subscription (LogStream, a child)
+  // A new view: on a server-side filter change, a reconnect, and on return
+  // to the tab. The subscription (LogStream, a child)
   // is made first, so its lines wait for the backfill rather than miss it.
   useEffect(() => {
-    if (!visible || !ready) return;
-    const gen = feed.reset();
+    if (!visible) return;
+    const gen = reconnected.current ?? feed.reset();
+    reconnected.current = undefined;
     const abort = new AbortController();
     const f = JSON.parse(filterKey) as StreamFilter;
     api
@@ -87,7 +135,7 @@ export function LiveLogView({ droneIds }: { droneIds?: readonly string[] }) {
         },
       );
     return () => abort.abort();
-  }, [feed, filterKey, visible, ready, resyncs]);
+  }, [feed, filterKey, visible, resyncs]);
 
   return (
     <section aria-labelledby="logs-heading" className="flex flex-col gap-3">
@@ -110,7 +158,7 @@ export function LiveLogView({ droneIds }: { droneIds?: readonly string[] }) {
           tail.current?.jumpToLatest();
         }}
       />
-      {visible && ready && <LogStream filter={filter} feed={feed} onResync={() => setResyncs((n) => n + 1)} />}
+      {visible && <LogStream filter={filter} feed={feed} onResync={onResync} />}
       {feed.loading && <p className="text-sm text-muted-foreground">Loading earlier lines…</p>}
       {feed.backfillFailed && <p className="text-sm text-muted-foreground">Could not load earlier lines; showing live lines only.</p>}
       <LogTail key={feed.generation} ref={tail} buffer={feed.lines} match={match} />
