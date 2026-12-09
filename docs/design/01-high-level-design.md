@@ -243,6 +243,7 @@ Four containers start with one command, `docker compose up --build`. Health chec
 | `COMMAND_TIMEOUT` | server | `30s` | Deadline for a command to reach a final state |
 | `COMMAND_SWEEP_INTERVAL` | server | `1s` | How often open commands past their deadline become Timed Out |
 | `COMMAND_DEDUP_IDS` / `COMMAND_DEDUP_TTL` | simulator | `1000` / `10m` | The recent command IDs each agent remembers, so a command delivered again runs once |
+| `COMMAND_OUTBOX_SIZE` | simulator | `1000` | Unconfirmed command reports each agent keeps, posting them and repeating them in batches |
 | `COMMAND_POLL_WAIT` / `COMMAND_POLL_MAX_WAIT` | server, simulator | `25s` / `60s` | How long an agent's command long-poll waits when it names no `wait`, and the longest `wait` it may name |
 | `ALERT_RULES_FILE` | server | `/config/alerts.yaml` | Thresholds and hysteresis per rule |
 | `ALERT_PUBLISH_INTERVAL` | server | `5s` | Least time between two published updates of one open alert |

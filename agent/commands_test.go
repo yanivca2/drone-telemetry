@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -28,8 +29,18 @@ type commandServer struct {
 	reports  []contract.CommandResult
 	polls    int
 	frames   int
-	waits    []string // each poll's wait parameter
-	url      string
+	// batchReports are the command reports batches carried; while
+	// refuseReports is set, every direct report post gets 503.
+	batchReports  []contract.CommandReport
+	refuseReports bool
+	// refuseBatches turns batches away (503), so reports take only the
+	// direct route.
+	refuseBatches bool
+	// batchApplies is the most reports a batch's answer counts as applied.
+	batchApplies int
+	posts        int      // direct report posts
+	waits        []string // each poll's wait parameter
+	url          string
 }
 
 // pollAnswer is a poll's answer: a status and a body (a command list unless
@@ -41,17 +52,28 @@ type pollAnswer struct {
 }
 
 func newCommandServer(t *testing.T) *commandServer {
-	s := &commandServer{}
+	s := &commandServer{batchApplies: math.MaxInt}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/ingest":
+			s.mu.Lock()
+			refuse := s.refuseBatches
+			s.mu.Unlock()
+			if refuse {
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
 			body, _ := testutil.ReadBody(r)
+			applied := 0
 			if b, err := contract.DecodeBatch(body); err == nil {
 				s.mu.Lock()
 				s.frames += len(b.Telemetry)
+				s.batchReports = append(s.batchReports, b.CommandReports...)
+				applied = min(len(b.CommandReports), s.batchApplies)
 				s.mu.Unlock()
 			}
 			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(contract.IngestAnswer{V: contract.Version, CommandReportsApplied: applied})
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/agents/drn-0001/commands":
 			s.mu.Lock()
 			s.polls++
@@ -84,8 +106,12 @@ func newCommandServer(t *testing.T) *commandServer {
 			var rep contract.CommandResult
 			_ = json.NewDecoder(r.Body).Decode(&rep)
 			s.mu.Lock()
+			s.posts++
 			status := http.StatusOK
-			if len(s.statuses) > 0 {
+			switch {
+			case s.refuseReports:
+				status = http.StatusServiceUnavailable
+			case len(s.statuses) > 0:
 				status, s.statuses = s.statuses[0], s.statuses[1:]
 			}
 			if status == http.StatusOK || status == http.StatusNotFound {
@@ -177,13 +203,16 @@ func states(reports []contract.CommandResult) []string {
 // reported three times, identically.
 func TestACommandDeliveredThreeTimesRunsOnce(t *testing.T) {
 	s := newCommandServer(t)
+	s.refuseBatches = true // the direct route alone
 	cmd := rtb("6f1c1f5e-0000-4000-8000-000000000001")
-	s.queue(pollAnswer{status: 200, commands: []contract.Command{cmd}}, pollAnswer{status: 200, commands: []contract.Command{cmd}},
-		pollAnswer{status: 200, commands: []contract.Command{cmd}})
 	act := &countingActuator{}
 	runCommandAgent(t, s, func(c *Config) { c.Actuator = act })
-
-	testutil.Eventually(t, 5*time.Second, func() bool { return len(s.got()) == 4 })
+	// Each delivery comes once the previous result has reached the server,
+	// as a lost hand-out would be redelivered.
+	for want := 2; want <= 4; want++ {
+		s.queue(pollAnswer{status: 200, commands: []contract.Command{cmd}})
+		testutil.Eventually(t, 5*time.Second, func() bool { return len(s.got()) == want })
+	}
 	got := s.got()
 	if act.calls.Load() != 1 {
 		t.Fatalf("ran %d times; want once", act.calls.Load())
@@ -205,6 +234,7 @@ func TestACommandDeliveredThreeTimesRunsOnce(t *testing.T) {
 // and no receipt.
 func TestAnExpiredCommandIsRefused(t *testing.T) {
 	s := newCommandServer(t)
+	s.refuseBatches = true // the direct route alone
 	cmd := rtb("6f1c1f5e-0000-4000-8000-000000000002")
 	cmd.ExpiresAt = contract.NewTimestamp(time.Now().Add(-time.Second))
 	s.queue(pollAnswer{status: 200, commands: []contract.Command{cmd}})
@@ -223,10 +253,22 @@ func TestSetReportingIntervalChangesTheTicker(t *testing.T) {
 	s.queue(pollAnswer{status: 200, commands: []contract.Command{{CommandID: "6f1c1f5e-0000-4000-8000-000000000003",
 		Type: cmdSetReportingInterval, Params: contract.CommandParams{IntervalMS: &ms}, ExpiresAt: contract.NewTimestamp(time.Now().Add(time.Minute))}}})
 	runCommandAgent(t, s, nil) // telemetry every hour until told otherwise
-	testutil.Eventually(t, 5*time.Second, func() bool { return len(s.got()) == 2 })
-	if st := strings.Join(states(s.got()), ","); st != "received,completed" {
-		t.Fatalf("reports %s", st)
-	}
+	// Completed, by either route.
+	testutil.Eventually(t, 5*time.Second, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, r := range s.reports {
+			if r.State == contract.CommandCompleted {
+				return true
+			}
+		}
+		for _, r := range s.batchReports {
+			if r.State == contract.CommandCompleted {
+				return true
+			}
+		}
+		return false
+	})
 	testutil.Eventually(t, 5*time.Second, func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -252,6 +294,7 @@ func TestCommandsThatFail(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newCommandServer(t)
+			s.refuseBatches = true // the direct route alone
 			tc.cmd.CommandID, tc.cmd.ExpiresAt = "6f1c1f5e-0000-4000-8000-000000000004", exp
 			s.queue(pollAnswer{status: 200, commands: []contract.Command{tc.cmd}})
 			runCommandAgent(t, s, func(c *Config) { c.Actuator = tc.act })
@@ -267,6 +310,7 @@ func TestCommandsThatFail(t *testing.T) {
 // refuses for good (404) is dropped, and the next goes on.
 func TestReportsAreRetriedOrDropped(t *testing.T) {
 	s := newCommandServer(t)
+	s.refuseBatches = true // the direct route alone
 	s.statuses = []int{http.StatusServiceUnavailable, http.StatusInternalServerError, http.StatusOK, http.StatusNotFound, http.StatusOK}
 	s.queue(pollAnswer{status: 200, commands: []contract.Command{rtb("6f1c1f5e-0000-4000-8000-000000000005")}},
 		pollAnswer{status: 200, commands: []contract.Command{rtb("6f1c1f5e-0000-4000-8000-000000000006")}})
@@ -284,12 +328,16 @@ func TestReportsAreRetriedOrDropped(t *testing.T) {
 // commands already run; the poll names the configured wait.
 func TestPollsAreRetried(t *testing.T) {
 	s := newCommandServer(t)
+	s.refuseBatches = true // the direct route alone
 	s.queue(pollAnswer{status: http.StatusBadRequest}, pollAnswer{status: http.StatusServiceUnavailable}, pollAnswer{status: 200, raw: "not json"},
 		pollAnswer{status: 200, raw: `{"v": 2, "commands": []}`})
 	cmd := rtb("6f1c1f5e-0000-4000-8000-000000000007")
 	s.queue(pollAnswer{status: 200, commands: []contract.Command{cmd}}, pollAnswer{status: 200, commands: []contract.Command{cmd}})
 	runCommandAgent(t, s, func(c *Config) { c.Actuator = &countingActuator{}; c.CommandPollWait = 3 * time.Second })
-	testutil.Eventually(t, 5*time.Second, func() bool { return len(s.got()) == 3 })
+	testutil.Eventually(t, 5*time.Second, func() bool { return len(s.got()) >= 2 })
+	if st := strings.Join(states(s.got()), ","); !strings.HasPrefix(st, "received,completed") {
+		t.Fatalf("reports %s", st)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.waits[0] != "3s" {
@@ -429,5 +477,142 @@ func TestCommandSettingsAreChecked(t *testing.T) {
 	if a.cfg.CommandPollWait != DefaultCommandPollWait || a.cfg.CommandDedupIDs != DefaultCommandDedupIDs || a.cfg.CommandDedupTTL != DefaultCommandDedupTTL ||
 		a.pollURL != "http://x/base/v1/agents/d/commands?wait=25s" || a.commandsURL != "http://x/base/v1/agents/d/commands" {
 		t.Fatalf("defaults %+v, %s, %s", a.cfg, a.pollURL, a.commandsURL)
+	}
+}
+
+// With every direct report post refused, the reports still reach the
+// server in batches; once a batch carrying them is taken they leave the
+// outbox, and the direct posts stop.
+func TestReportsRideInBatchesWhenDirectPostsFail(t *testing.T) {
+	s := newCommandServer(t)
+	s.refuseReports = true
+	s.queue(pollAnswer{status: 200, commands: []contract.Command{rtb("6f1c1f5e-0000-4000-8000-00000000000a")}})
+	a := runCommandAgent(t, s, func(c *Config) { c.Actuator = &countingActuator{}; c.TelemetryInterval = 20 * time.Millisecond })
+	testutil.Eventually(t, 5*time.Second, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		var seen []string
+		for _, r := range s.batchReports {
+			seen = append(seen, r.State)
+		}
+		joined := strings.Join(seen, ",")
+		return strings.Contains(joined, "received") && strings.Contains(joined, "completed")
+	})
+	testutil.Eventually(t, 5*time.Second, func() bool { _, waiting := a.outbox.head(); return !waiting })
+	s.mu.Lock()
+	posts := s.posts
+	s.mu.Unlock()
+	// With a 1–5 ms backoff, a reporter still holding the report would have
+	// posted it a dozen times more by now.
+	time.Sleep(100 * time.Millisecond)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.posts > posts+1 { // at most the post already in flight
+		t.Fatalf("direct posts went on after the batch route confirmed: %d then %d", posts, s.posts)
+	}
+	if len(s.reports) != 0 || a.ReportsDropped() != 0 {
+		t.Fatalf("a refused post counted as taken, or %d reports dropped", a.ReportsDropped())
+	}
+}
+
+// The outbox keeps each unconfirmed report once, the newest size of them,
+// and lends the oldest to batches within a byte budget.
+func TestOutbox(t *testing.T) {
+	t.Parallel()
+	o := newOutbox(3)
+	rep := func(id, state string) contract.CommandReport {
+		return contract.CommandReport{CommandID: id, State: state, Timestamp: contract.NewTimestamp(time.Unix(0, 0))}
+	}
+	o.push(rep("a", "received"))
+	o.push(rep("a", "received")) // waiting already: not twice
+	o.push(rep("a", "completed"))
+	o.push(rep("b", "received"))
+	if len(o.pending) != 3 || o.droppedCount() != 0 {
+		t.Fatalf("pending %v", o.pending)
+	}
+	o.push(rep("b", "failed")) // full: the oldest gives way
+	if r, _ := o.head(); r.CommandID != "a" || r.State != "completed" || o.droppedCount() != 1 {
+		t.Fatalf("head %+v, dropped %d", r, o.droppedCount())
+	}
+	one, _ := json.Marshal(rep("a", "completed"))
+	if got := o.forBatch(2*len(one) + 2); len(got) != 2 || got[1].CommandID != "b" {
+		t.Fatalf("forBatch = %+v", got)
+	}
+	if got := o.forBatch(len(one)); len(got) != 0 {
+		t.Fatalf("forBatch past the budget = %+v", got)
+	}
+	o.confirm(rep("a", "completed"), rep("b", "failed"))
+	if len(o.pending) != 1 || o.pending[0].State != "received" {
+		t.Fatalf("after confirm %+v", o.pending)
+	}
+	o.confirm(rep("b", "received"))
+	if _, ok := o.head(); ok || o.waiting() {
+		t.Fatal("not empty")
+	}
+
+	// Full, a receipt whose result also waits gives way before anything
+	// older; without one, the oldest does.
+	o = newOutbox(3)
+	o.push(rep("x", "completed"))
+	o.push(rep("y", "received"))
+	o.push(rep("y", "failed"))
+	o.push(rep("z", "received"))
+	if len(o.pending) != 3 || o.pending[0].CommandID != "x" || o.pending[1].State != "failed" || o.pending[2].CommandID != "z" {
+		t.Fatalf("after evicting a receipt %+v", o.pending)
+	}
+	o.push(rep("w", "received"))
+	if o.pending[0].CommandID != "y" || o.droppedCount() != 2 {
+		t.Fatalf("after evicting the oldest %+v", o.pending)
+	}
+}
+
+// A batch answer may apply only some of its reports (the database failed
+// midway): the rest stay and ride again, until all are confirmed.
+func TestReportsABatchDidNotApplyRideAgain(t *testing.T) {
+	s := newCommandServer(t)
+	s.refuseReports = true
+	s.batchApplies = 0 // the database is down: batches apply nothing
+	s.queue(pollAnswer{status: 200, commands: []contract.Command{rtb("6f1c1f5e-0000-4000-8000-00000000000b")}})
+	a := runCommandAgent(t, s, func(c *Config) { c.Actuator = &countingActuator{}; c.TelemetryInterval = 20 * time.Millisecond })
+	carried := func(state string) int {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		n := 0
+		for _, r := range s.batchReports {
+			if r.State == state {
+				n++
+			}
+		}
+		return n
+	}
+	// Both ride, unapplied, again and again.
+	testutil.Eventually(t, 5*time.Second, func() bool { return carried(contract.CommandReceived) >= 2 && carried(contract.CommandCompleted) >= 2 })
+	if !a.outbox.waiting() {
+		t.Fatal("reports left the outbox unapplied")
+	}
+	s.mu.Lock()
+	s.batchApplies = 1 // back, one report per batch
+	s.mu.Unlock()
+	testutil.Eventually(t, 5*time.Second, func() bool { return !a.outbox.waiting() })
+}
+
+// A drone with nothing else to send still sends its waiting reports, in a
+// batch of their own, within BATCH_MAX_WAIT.
+func TestWaitingReportsAreABatchOfTheirOwn(t *testing.T) {
+	s := newCommandServer(t)
+	s.refuseReports = true
+	s.queue(pollAnswer{status: 200, commands: []contract.Command{rtb("6f1c1f5e-0000-4000-8000-00000000000c")}})
+	a := runCommandAgent(t, s, func(c *Config) {
+		c.Actuator = &countingActuator{}
+		c.BatchMaxWait = 20 * time.Millisecond // telemetry stays hourly
+	})
+	testutil.Eventually(t, 5*time.Second, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.batchReports) >= 2 && s.frames == 0
+	})
+	testutil.Eventually(t, 5*time.Second, func() bool { return !a.outbox.waiting() })
+	if len(s.got()) != 0 {
+		t.Fatal("a refused direct post counted as taken")
 	}
 }

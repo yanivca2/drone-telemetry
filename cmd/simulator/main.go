@@ -66,6 +66,9 @@ type Config struct {
 	CommandPollWait time.Duration
 	CommandDedupIDs int
 	CommandDedupTTL time.Duration
+	// CommandOutboxSize is COMMAND_OUTBOX_SIZE: the unconfirmed command
+	// reports each agent keeps, to post and to repeat in its batches.
+	CommandOutboxSize int
 	// FleetMix is FLEET_MIX: the scenarios' shares of the fleet, in percent.
 	FleetMix []simulator.Share
 	// Scenario is the --scenario flag: every drone's scenario, in place of
@@ -101,6 +104,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		CommandPollWait:   env.Duration("COMMAND_POLL_WAIT", agent.DefaultCommandPollWait),
 		CommandDedupIDs:   env.Int("COMMAND_DEDUP_IDS", agent.DefaultCommandDedupIDs, 1),
 		CommandDedupTTL:   env.Duration("COMMAND_DEDUP_TTL", agent.DefaultCommandDedupTTL),
+		CommandOutboxSize: env.Int("COMMAND_OUTBOX_SIZE", agent.DefaultCommandOutboxSize, 1),
 		ControlAddr:       env.String("CONTROL_ADDR", ":9090"),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 		ReadyFile:         env.String("READY_FILE", ""),
@@ -225,6 +229,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			CommandPollWait:   cfg.CommandPollWait,
 			CommandDedupIDs:   cfg.CommandDedupIDs,
 			CommandDedupTTL:   cfg.CommandDedupTTL,
+			CommandOutboxSize: cfg.CommandOutboxSize,
 		},
 		Seed:         cfg.SimSeed,
 		KernelRate:   cfg.KernelLogRate,

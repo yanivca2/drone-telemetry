@@ -472,7 +472,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   A long-poll loop per drone. A recent-ID set (1,000 IDs, 10 minutes) prevents running a command twice. Commands past `expires_at` are refused. Return to Base switches the model to RETURNING; Set Reporting Interval changes the ticker. The agent reports `received`, then `completed` or `failed`, retrying with backoff.
 
   *Done when:* a test delivers the same command three times and sees it run once with the same result three times. *Commit:* `feat(agent): command poller with dedup and expiry`
-- [ ] **E9.5 Second route for reports**
+- [x] **E9.5 Second route for reports**
 
   An outbox of unconfirmed reports rides in every batch as `command_reports` until either route is confirmed. The ingest handler passes them to the command service, which applies the same guarded updates.
 

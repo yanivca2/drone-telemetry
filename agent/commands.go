@@ -9,17 +9,21 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
 	"drone-telemetry/internal/contract"
 )
 
-// Command defaults (COMMAND_POLL_WAIT, COMMAND_DEDUP_IDS, COMMAND_DEDUP_TTL).
+// Command defaults (COMMAND_POLL_WAIT, COMMAND_DEDUP_IDS, COMMAND_DEDUP_TTL,
+// COMMAND_OUTBOX_SIZE).
 const (
 	DefaultCommandPollWait = 25 * time.Second
 	DefaultCommandDedupIDs = 1000
 	DefaultCommandDedupTTL = 10 * time.Minute
+	// DefaultCommandOutboxSize is COMMAND_OUTBOX_SIZE's default.
+	DefaultCommandOutboxSize = 1000
 )
 
 // The commands an agent runs, and Set Reporting Interval's range. They are
@@ -229,70 +233,144 @@ func (a *Agent) newReport(id, state, detail string) contract.CommandReport {
 	return contract.CommandReport{CommandID: id, State: state, Timestamp: contract.NewTimestamp(a.cfg.Clock.Now()), Detail: detail}
 }
 
-// reportQueue holds the reports waiting to be posted, oldest first.
-type reportQueue struct {
+// outbox holds the reports the server has not confirmed yet, oldest first,
+// at most size of them (edge layer design, "Report outbox"). Each is posted
+// directly and also rides in every data batch; it leaves once either route
+// is confirmed. A report already waiting is not queued twice.
+type outbox struct {
 	mu      sync.Mutex
+	size    int
 	pending []contract.CommandReport
+	dropped int64
 	notify  chan struct{} // one slot: something was queued
+	// onPush, if set, is called after a report is queued: it wakes the
+	// shipper, so the report rides in a batch even if nothing else waits.
+	onPush func()
 }
 
-func newReportQueue() *reportQueue { return &reportQueue{notify: make(chan struct{}, 1)} }
+func newOutbox(size int) *outbox { return &outbox{size: size, notify: make(chan struct{}, 1)} }
 
-func (q *reportQueue) push(r contract.CommandReport) {
-	q.mu.Lock()
-	q.pending = append(q.pending, r)
-	q.mu.Unlock()
+// waiting reports whether any report is unconfirmed.
+func (o *outbox) waiting() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return len(o.pending) > 0
+}
+
+// sameReport tells whether two reports are the same step of the same
+// command.
+func sameReport(a, b contract.CommandReport) bool {
+	return a.CommandID == b.CommandID && a.State == b.State
+}
+
+func (o *outbox) push(r contract.CommandReport) {
+	o.mu.Lock()
+	if !slices.ContainsFunc(o.pending, func(p contract.CommandReport) bool { return sameReport(p, r) }) {
+		o.pending = append(o.pending, r)
+		if len(o.pending) > o.size {
+			o.pending = slices.Delete(o.pending, o.evictee(), o.evictee()+1)
+			o.dropped++
+		}
+	}
+	o.mu.Unlock()
 	select {
-	case q.notify <- struct{}{}:
+	case o.notify <- struct{}{}:
 	default:
 	}
+	if o.onPush != nil {
+		o.onPush()
+	}
+}
+
+// evictee is the report that gives way when the outbox is full: the oldest
+// receipt whose command's result is also waiting (the result says more:
+// the server takes it from Pending too), else the oldest report. The
+// caller holds mu.
+func (o *outbox) evictee() int {
+	for i, r := range o.pending {
+		if r.State == contract.CommandReceived && slices.ContainsFunc(o.pending[i+1:], func(p contract.CommandReport) bool {
+			return p.CommandID == r.CommandID
+		}) {
+			return i
+		}
+	}
+	return 0
 }
 
 // head returns the oldest report waiting, if any.
-func (q *reportQueue) head() (contract.CommandReport, bool) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if len(q.pending) == 0 {
+func (o *outbox) head() (contract.CommandReport, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if len(o.pending) == 0 {
 		return contract.CommandReport{}, false
 	}
-	return q.pending[0], true
+	return o.pending[0], true
 }
 
-func (q *reportQueue) pop() {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	q.pending = q.pending[1:]
+// confirm takes reports out: the server has them.
+func (o *outbox) confirm(done ...contract.CommandReport) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.pending = slices.DeleteFunc(o.pending, func(p contract.CommandReport) bool {
+		return slices.ContainsFunc(done, func(d contract.CommandReport) bool { return sameReport(p, d) })
+	})
 }
 
-// report queues a report for the reporter to post.
-func (a *Agent) report(r contract.CommandReport) { a.reports.push(r) }
+// forBatch returns the oldest reports waiting whose JSON fits in budget
+// bytes, to ride in a batch; they stay in the outbox until confirmed.
+func (o *outbox) forBatch(budget int) []contract.CommandReport {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var out []contract.CommandReport
+	for _, r := range o.pending {
+		raw, _ := json.Marshal(r) //nolint:errchkjson // plain values
+		if budget -= len(raw) + 1; budget < 0 {
+			break
+		}
+		out = append(out, r)
+	}
+	return out
+}
 
-// reportLoop posts queued reports in order, each until the server settles
-// it: 200 (applied, a repeat, or late), or 400, 404 and 413, which no retry
-// can change. Anything else is retried with backoff. It runs until ctx is
-// done.
+// droppedCount returns how many reports the outbox has let go
+// unconfirmed, because it was full.
+func (o *outbox) droppedCount() int64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.dropped
+}
+
+// report puts a report in the outbox, for the reporter to post and the
+// shipper to repeat in batches.
+func (a *Agent) report(r contract.CommandReport) { a.outbox.push(r) }
+
+// reportLoop posts the outbox's reports directly, oldest first, each until
+// the server settles it: 200 (applied, a repeat, or late), or 400, 404 and
+// 413, which no retry can change. Anything else is retried with backoff;
+// meanwhile a batch that carried the report may confirm it. It runs until
+// ctx is done.
 func (a *Agent) reportLoop(ctx context.Context) {
 	attempt := 0
 	for {
-		r, ok := a.reports.head()
+		r, ok := a.outbox.head()
 		if !ok {
 			select {
 			case <-ctx.Done():
 				return
-			case <-a.reports.notify:
+			case <-a.outbox.notify:
 				continue
 			}
 		}
 		res := a.postReport(ctx, r)
 		switch {
 		case res.err == nil && res.status == http.StatusOK:
-			a.reports.pop()
+			a.outbox.confirm(r)
 			attempt = 0
 			continue
 		case res.err == nil && (res.status == http.StatusBadRequest || res.status == http.StatusNotFound ||
 			res.status == http.StatusRequestEntityTooLarge):
 			a.log.Warn("command report refused; dropping it", "command_id", r.CommandID, "state", r.State, "status", res.status)
-			a.reports.pop()
+			a.outbox.confirm(r)
 			attempt = 0
 			continue
 		}

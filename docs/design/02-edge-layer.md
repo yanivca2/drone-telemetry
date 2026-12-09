@@ -161,7 +161,7 @@ The agent may receive a command more than once but runs it only once. It reports
 3. Otherwise it posts `received` (the server marks the command **Delivered**), runs it, then posts `completed` or `failed` with a reason.
 4. A result post that fails is retried with the same backoff as shipping. The server ignores repeats, so retrying is always safe.
 
-**Report outbox.** Every report (`received`, `completed`, `failed`) is posted directly and also kept in a small outbox (the last 1,000 reports). Each data batch carries the outbox's unconfirmed reports in its `command_reports` field. A report leaves the outbox once either route is confirmed: a `200` on the direct post, or a `202` on a batch that carried it. The high-level design's command path explains why reports take both routes.
+**Report outbox.** Every report (`received`, `completed`, `failed`) is posted directly and also kept in a small outbox (the last 1,000 reports). Each data batch carries the outbox's unconfirmed reports in its `command_reports` field, oldest first, in at most half the batch's byte budget. A report leaves the outbox once either route is confirmed: a `200` on the direct post, or a `202` on a batch that carried it and counts it among its `command_reports_applied`. Reports waiting wake the shipper, so a batch goes out within `BATCH_MAX_WAIT` even when there is nothing else to send. When the outbox is full, a receipt whose command's result is also waiting gives way first, then the oldest report. The high-level design's command path explains why reports take both routes.
 
 | Command | Parameters | Completes when | Fails when |
 | --- | --- | --- | --- |
@@ -216,6 +216,7 @@ Every setting is an environment variable with a CLI flag of the same name, and t
 | `RETRY_BACKOFF_BASE` / `RETRY_BACKOFF_MAX` | `250ms` / `30s` | Retry backoff: full jitter, doubling from the base up to the maximum |
 | `COMMAND_POLL_WAIT` | `25s` | How long each command long-poll waits (the server reads the same setting) |
 | `COMMAND_DEDUP_IDS` / `COMMAND_DEDUP_TTL` | `1000` / `10m` | The recent command IDs each agent remembers, so a command delivered again runs once |
+| `COMMAND_OUTBOX_SIZE` | `1000` | Unconfirmed command reports each agent keeps (the report outbox) |
 | `SIM_SEED` | `42` | Seed for all randomness |
 | `CONTROL_ADDR` | `:9090` | Control API address |
 

@@ -77,6 +77,10 @@ type Config struct {
 	CommandPollWait time.Duration
 	CommandDedupIDs int
 	CommandDedupTTL time.Duration
+	// CommandOutboxSize is how many unconfirmed command reports the agent
+	// keeps to post and to repeat in batches. Zero means the default, 1000
+	// (COMMAND_OUTBOX_SIZE).
+	CommandOutboxSize int
 
 	// Optional.
 	// Actuator carries out Return to Base; without it that command fails.
@@ -138,7 +142,7 @@ type Agent struct {
 	// report posts.
 	pollURL, commandsURL string
 	recent               *recentCommands
-	reports              *reportQueue
+	outbox               *outbox
 	// intervals carries Set Reporting Interval to the telemetry loop.
 	intervals chan time.Duration
 	jitterMu  sync.Mutex // Jitter is called from the shipper, poller and reporter
@@ -188,7 +192,7 @@ func New(cfg Config) (*Agent, error) {
 		return nil, errors.New("agent: batch limits must not be negative")
 	case cfg.RetryBackoffBase < 0 || cfg.RetryBackoffMax < 0:
 		return nil, errors.New("agent: retry backoff must not be negative")
-	case cfg.CommandPollWait < 0 || cfg.CommandDedupIDs < 0 || cfg.CommandDedupTTL < 0:
+	case cfg.CommandPollWait < 0 || cfg.CommandDedupIDs < 0 || cfg.CommandDedupTTL < 0 || cfg.CommandOutboxSize < 0:
 		return nil, errors.New("agent: command settings must not be negative")
 	case cfg.RingLowDebugPct < 0 || cfg.RingLowDebugPct > 100:
 		return nil, fmt.Errorf("agent: RingLowDebugPct %d is outside 0–100", cfg.RingLowDebugPct)
@@ -230,22 +234,25 @@ func New(cfg Config) (*Agent, error) {
 	cfg.CommandPollWait = cmp.Or(cfg.CommandPollWait, DefaultCommandPollWait)
 	cfg.CommandDedupIDs = cmp.Or(cfg.CommandDedupIDs, DefaultCommandDedupIDs)
 	cfg.CommandDedupTTL = cmp.Or(cfg.CommandDedupTTL, DefaultCommandDedupTTL)
+	cfg.CommandOutboxSize = cmp.Or(cfg.CommandOutboxSize, DefaultCommandOutboxSize)
 	commandsURL := base.JoinPath("v1", "agents", cfg.DroneID, "commands")
 	poll := *commandsURL
 	poll.RawQuery = url.Values{"wait": {cfg.CommandPollWait.String()}}.Encode()
-	return &Agent{
+	a := &Agent{
 		cfg:         cfg,
 		ingestURL:   base.JoinPath("v1", "ingest").String(),
 		pollURL:     poll.String(),
 		commandsURL: commandsURL.String(),
 		recent:      newRecentCommands(cfg.CommandDedupIDs, cfg.CommandDedupTTL),
-		reports:     newReportQueue(),
+		outbox:      newOutbox(cfg.CommandOutboxSize),
 		intervals:   make(chan time.Duration),
 		bootID:      newUUID(),
 		home:        cfg.Sensors.Home(),
 		bufs:        newBuffers(cfg.RingHigh, cfg.RingLow, cfg.RingTelemetry, cfg.RingLowDebugPct),
 		log:         cfg.Logger.With("drone_id", cfg.DroneID),
-	}, nil
+	}
+	a.outbox.onPush = a.bufs.wake // a report waiting is worth a batch
+	return a, nil
 }
 
 // validLocation reports whether l is a position the server accepts.
@@ -271,6 +278,10 @@ func (a *Agent) LogsSent() int64 { return a.logsSent.Load() }
 
 // FramesSent is the number of telemetry frames the server has accepted.
 func (a *Agent) FramesSent() int64 { return a.framesSent.Load() }
+
+// ReportsDropped is the number of command reports the outbox let go
+// unconfirmed because it was full.
+func (a *Agent) ReportsDropped() int64 { return a.outbox.droppedCount() }
 
 // UnknownLevels is the number of kernel records so far, over every generator
 // connection, whose level the header doesn't define.

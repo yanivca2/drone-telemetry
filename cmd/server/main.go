@@ -193,7 +193,11 @@ func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *
 	ingester := &ingest.Handler{
 		MaxBody: cfg.IngestMaxBody, MaxDecompressed: cfg.IngestMaxInflated, ReadTimeout: cfg.IngestReadTimeout,
 		Router: shards, WritesBackedUp: writesBackedUp, Logger: logger,
-		ClockSkewMax: cfg.ClockSkewMax, MaxAge: cfg.Retention.Telemetry,
+		ClockSkewMax: cfg.ClockSkewMax, MaxAge: cfg.Retention.Telemetry, ReportTimeout: cfg.APIDBTimeout,
+	}
+	if db.commands != nil {
+		// Command reports riding in batches take the same guarded updates.
+		ingester.Reports = db.commands
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /v1/ingest", ingester)

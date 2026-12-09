@@ -127,6 +127,7 @@ services:
       COMMAND_POLL_WAIT: ${COMMAND_POLL_WAIT:-25s}
       COMMAND_DEDUP_IDS: ${COMMAND_DEDUP_IDS:-1000}
       COMMAND_DEDUP_TTL: ${COMMAND_DEDUP_TTL:-10m}
+      COMMAND_OUTBOX_SIZE: ${COMMAND_OUTBOX_SIZE:-1000}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       READY_FILE: /tmp/simulator.ready
     # The control API (kill, revive, burst, scenario) for drills on this

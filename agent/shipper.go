@@ -33,15 +33,17 @@ const (
 
 // wireBatch is a batch as sent: contract.Batch with its items already encoded.
 type wireBatch struct {
-	V         int               `json:"v"`
-	DroneID   string            `json:"drone_id"`
-	BootID    string            `json:"boot_id"`
-	BatchSeq  int64             `json:"batch_seq"`
-	Firmware  string            `json:"firmware_ver"`
-	Home      contract.Location `json:"home_location"`
-	Dropped   map[string]int64  `json:"dropped,omitempty"`
-	Logs      []json.RawMessage `json:"logs,omitempty"`
-	Telemetry []json.RawMessage `json:"telemetry,omitempty"`
+	V        int               `json:"v"`
+	DroneID  string            `json:"drone_id"`
+	BootID   string            `json:"boot_id"`
+	BatchSeq int64             `json:"batch_seq"`
+	Firmware string            `json:"firmware_ver"`
+	Home     contract.Location `json:"home_location"`
+	Dropped  map[string]int64  `json:"dropped,omitempty"`
+	// Reports repeats the command reports the server has not confirmed.
+	Reports   []contract.CommandReport `json:"command_reports,omitempty"`
+	Logs      []json.RawMessage        `json:"logs,omitempty"`
+	Telemetry []json.RawMessage        `json:"telemetry,omitempty"`
 }
 
 // envelopeSize is the most a batch's JSON can take besides its items and the
@@ -77,9 +79,11 @@ func (a *Agent) sendLoop(ctx context.Context) {
 	var lastFlush time.Time
 	for {
 		n, size := a.bufs.pending()
+		// Command reports waiting are worth a batch of their own, once due.
+		waiting := n > 0 || a.outbox.waiting()
 		now := a.cfg.Clock.Now()
 		due := lastFlush.Add(maxWait)
-		if n > 0 && (n >= maxItems || size+n > itemBytes || !now.Before(due)) {
+		if waiting && (n >= maxItems || size+n > itemBytes || !now.Before(due)) {
 			if timerC != nil {
 				timer.Stop()
 				timerC = nil
@@ -91,7 +95,7 @@ func (a *Agent) sendLoop(ctx context.Context) {
 			batchSeq++
 			continue
 		}
-		if n > 0 && timerC == nil {
+		if waiting && timerC == nil {
 			if timer == nil {
 				timer = a.cfg.Clock.NewTimer(due.Sub(now))
 			} else {
@@ -128,10 +132,18 @@ func (a *Agent) sendLoop(ctx context.Context) {
 // Backoff is exponential with full jitter, from RetryBackoffBase doubling to
 // RetryBackoffMax, so a fleet does not retry in lockstep after an outage.
 func (a *Agent) flush(ctx context.Context, batchSeq int64, maxItems, itemBytes int) bool {
-	t := a.bufs.take(maxItems, itemBytes)
+	// Unconfirmed command reports ride along, in at most half the items'
+	// room, so a backlog of them never pushes a batch past its size.
+	reports := a.outbox.forBatch(itemBytes / 2)
+	reportBytes := 0
+	if len(reports) > 0 {
+		raw, _ := json.Marshal(reports) //nolint:errchkjson // plain values
+		reportBytes = len(raw) + len(`,"command_reports":`)
+	}
+	t := a.bufs.take(maxItems, max(1, itemBytes-reportBytes))
 	body, _ := json.Marshal(wireBatch{ //nolint:errchkjson // the items are JSON from json.Marshal, so this cannot fail.
 		V: contract.Version, DroneID: a.cfg.DroneID, BootID: a.bootID, BatchSeq: batchSeq,
-		Firmware: firmwareVer, Home: a.home, Dropped: a.bufs.droppedLogs(), Logs: t.logs, Telemetry: t.frames,
+		Firmware: firmwareVer, Home: a.home, Dropped: a.bufs.droppedLogs(), Reports: reports, Logs: t.logs, Telemetry: t.frames,
 	})
 	body = gzipBody(body)
 	items := len(t.logs) + len(t.frames)
@@ -147,6 +159,9 @@ func (a *Agent) flush(ctx context.Context, batchSeq int64, maxItems, itemBytes i
 			a.logsSent.Add(int64(len(t.logs)))
 			a.framesSent.Add(int64(len(t.frames)))
 			a.bufs.settle(t, true)
+			// The server applied the first reportsApplied reports; the rest
+			// ride again in a later batch.
+			a.outbox.confirm(reports[:min(max(res.reportsApplied, 0), len(reports))]...)
 			return true
 		case res.err == nil && (res.status == http.StatusBadRequest || res.status == http.StatusRequestEntityTooLarge):
 			a.log.Error("ingest rejected the batch; dropped", "batch_seq", batchSeq, "status", res.status, "items", items)
@@ -215,6 +230,9 @@ type postResult struct {
 	status        int
 	retryAfter    time.Duration
 	hasRetryAfter bool
+	// reportsApplied is, for a batch the server took, how many of its
+	// command reports it applied (its answer's command_reports_applied).
+	reportsApplied int
 }
 
 func (r postResult) String() string {
@@ -239,8 +257,16 @@ func (a *Agent) post(ctx context.Context, body []byte) postResult {
 		return postResult{err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, resp.Body)
 	res := postResult{status: resp.StatusCode}
+	if resp.StatusCode/100 == 2 {
+		// An answer without the count (or unreadable) applied none: the
+		// reports stay in the outbox.
+		var answer contract.IngestAnswer
+		if json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&answer) == nil {
+			res.reportsApplied = answer.CommandReportsApplied
+		}
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	res.retryAfter, res.hasRetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), a.cfg.Clock.Now())
 	return res
 }

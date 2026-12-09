@@ -366,3 +366,61 @@ func TestAnAgentRunsACommandSentThroughTheAPI(t *testing.T) {
 		t.Fatalf("command %+v, ran %d times", got, drone.calls.Load())
 	}
 }
+
+// dropReports is a transport that loses every direct command report post
+// and passes everything else.
+type dropReports struct{ dropped atomic.Int32 }
+
+func (d *dropReports) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/result") {
+		d.dropped.Add(1)
+		return nil, errors.New("report lost on the way")
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
+// With every direct report post lost, commands still reach their final
+// states: the reports ride in the agent's batches.
+func TestCommandsFinishWhenEveryDirectReportIsLost(t *testing.T) {
+	cfg := dbConfig(t)
+	addr := startRun(t, cfg)
+	lossy := &dropReports{}
+	a, err := agent.New(agent.Config{DroneID: "drn-0005", ServerURL: "http://" + addr, TelemetryInterval: 100 * time.Millisecond,
+		RequestTimeout: 5 * time.Second, Sensors: idle{}, Actuator: &obeying{}, Commands: true, CommandPollWait: 5 * time.Second,
+		HTTPClient:   &http.Client{Transport: lossy},
+		KernelSource: func(context.Context) (io.ReadCloser, error) { return nil, errors.New("no kernel") },
+		Logger:       slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(ctx) }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+
+	send := func(body string) string {
+		var c commands.State
+		testutil.Eventually(t, 10*time.Second, func() bool {
+			code, b := sendCommandTo(t, addr, "drn-0005", "", body)
+			_ = json.Unmarshal(b, &c)
+			return code == http.StatusAccepted
+		})
+		return c.CommandID
+	}
+	rtb := send(`{"type": "RETURN_TO_BASE"}`)
+	sri := send(`{"type": "SET_REPORTING_INTERVAL", "params": {"interval_ms": 500}}`)
+	testutil.Eventually(t, 15*time.Second, func() bool {
+		return getCommand(t, addr, rtb).Status == commands.StatusCompleted && getCommand(t, addr, sri).Status == commands.StatusCompleted
+	})
+	if got := getCommand(t, addr, rtb); got.DeliveredAt == nil {
+		t.Fatalf("receipt never arrived: %+v", got)
+	}
+	if lossy.dropped.Load() == 0 {
+		t.Fatal("no direct report was even tried")
+	}
+}

@@ -31,3 +31,13 @@ type CommandResult struct {
 	V int `json:"v"`
 	CommandReport
 }
+
+// IngestAnswer is the body of the server's 202 to a batch
+// (POST /v1/ingest). The batch's items are taken; of its command reports,
+// the first CommandReportsApplied were applied (or will never apply, their
+// command being unknown), and the rest should ride again: the database may
+// have failed midway.
+type IngestAnswer struct {
+	V                     int `json:"v"`
+	CommandReportsApplied int `json:"command_reports_applied"`
+}

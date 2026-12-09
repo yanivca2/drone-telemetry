@@ -6,17 +6,21 @@ package ingest
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"drone-telemetry/internal/clock"
+	"drone-telemetry/internal/commands"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/shard"
 )
@@ -25,6 +29,11 @@ import (
 // queue is full it returns ErrBusy at once.
 type Router interface {
 	Route(b *contract.DecodedBatch) error
+}
+
+// Reporter applies command reports (commands.Service).
+type Reporter interface {
+	Report(ctx context.Context, droneID string, r contract.CommandReport) (commands.Outcome, error)
 }
 
 // ErrBusy is Route's answer when the batch's queue is full; the agent is told
@@ -47,7 +56,15 @@ type Stats struct {
 	Batches          map[string]int64
 	InvalidItems     int64
 	ClockSkewedItems map[string]int64 // by SkewFuture or SkewTooOld
+	// CommandReports counts the command reports batches carried, by
+	// outcome (applied, repeat, late), and "unknown" for those on a
+	// command their drone does not have.
+	CommandReports map[string]int64
 }
+
+// ReportUnknown counts, in Stats.CommandReports, a report on a command its
+// drone does not have.
+const ReportUnknown = "unknown"
 
 // Clock skew reasons, as counted by Handler.Stats.
 const (
@@ -76,15 +93,26 @@ type Handler struct {
 	// counted. Zero leaves that side unchecked.
 	ClockSkewMax time.Duration
 	MaxAge       time.Duration
-	Clock        clock.Clock // defaults to the real clock
-	Logger       *slog.Logger
+	// Reports applies the command reports a batch carries, with the same
+	// guarded updates as their direct posts, before the batch is taken: a
+	// 202 tells the agent they are in. ReportTimeout (API_DB_TIMEOUT)
+	// bounds that; if the database cannot apply them, the batch gets 503
+	// and comes back. Nil leaves reports unapplied.
+	Reports       Reporter
+	ReportTimeout time.Duration
+	Clock         clock.Clock // defaults to the real clock
+	Logger        *slog.Logger
 
 	draining     atomic.Bool
 	batches      [len(resultOrder)]atomic.Int64 // by result, in resultOrder
 	invalidItems atomic.Int64
 	skewFuture   atomic.Int64
 	skewTooOld   atomic.Int64
+	reports      [len(reportOrder)]atomic.Int64 // by outcome, in reportOrder
 }
+
+// reportOrder indexes Handler.reports.
+var reportOrder = [...]string{string(commands.Applied), string(commands.Repeat), string(commands.Late), ReportUnknown}
 
 // resultOrder lists the results in the order of their statuses in resultIndex.
 var resultOrder = [...]string{ResultAccepted, ResultInvalid, ResultTooLarge, ResultBusy, ResultUnavailable}
@@ -115,18 +143,19 @@ func (h *Handler) Stats() Stats {
 	for i, r := range resultOrder {
 		st.Batches[r] = h.batches[i].Load()
 	}
+	st.CommandReports = make(map[string]int64, len(reportOrder))
+	for i, o := range reportOrder {
+		st.CommandReports[o] = h.reports[i].Load()
+	}
 	return st
 }
 
-// answer writes status with msg and counts the batch under its result.
+// answer refuses a batch with status and msg, and counts it under its
+// result. An accepted batch is answered in ServeHTTP.
 func (h *Handler) answer(w http.ResponseWriter, status int, msg string) {
 	h.batches[resultIndex(status)].Add(1)
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		w.Header().Set("Retry-After", "1")
-	}
-	if status == http.StatusAccepted {
-		w.WriteHeader(status)
-		return
 	}
 	http.Error(w, msg, status)
 }
@@ -212,9 +241,46 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// most hourly, so a stuck clock is not logged per batch here.
 	h.skewFuture.Add(int64(batch.ClockAhead.Count))
 	h.skewTooOld.Add(int64(batch.ClockTooOld.Count))
+	// Command reports after the items are taken: a database that cannot
+	// apply them must not hold up the drone's live state (high-level
+	// design, "Failure modes"). The answer says how many were applied; the
+	// agent sends the rest again.
+	applied := h.applyReports(r.Context(), &batch)
 	h.logger().Debug("ingest: batch accepted", "drone_id", batch.DroneID, "batch_seq", batch.BatchSeq,
-		"logs", len(batch.Logs), "telemetry", len(batch.Telemetry))
-	h.answer(w, http.StatusAccepted, "")
+		"logs", len(batch.Logs), "telemetry", len(batch.Telemetry), "command_reports_applied", applied)
+	h.batches[resultIndex(http.StatusAccepted)].Add(1)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusAccepted)
+	_ = json.NewEncoder(w).Encode(contract.IngestAnswer{V: contract.Version, CommandReportsApplied: applied})
+}
+
+// applyReports applies the batch's command reports in order and returns how
+// many are settled: applied, or skipped because their command is unknown
+// (no retry can change that). The first other failure stops it; that report
+// and the rest come again in a later batch.
+func (h *Handler) applyReports(ctx context.Context, b *contract.DecodedBatch) int {
+	if h.Reports == nil || len(b.CommandReports) == 0 {
+		return 0
+	}
+	if h.ReportTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, h.ReportTimeout)
+		defer cancel()
+	}
+	for i, r := range b.CommandReports {
+		outcome, err := h.Reports.Report(ctx, b.DroneID, r)
+		switch {
+		case errors.Is(err, commands.ErrUnknownCommand), errors.Is(err, commands.ErrInvalid):
+			// Validation drops reports the service would call invalid.
+			outcome = ReportUnknown
+		case err != nil:
+			h.logger().Warn("ingest: command reports not applied; the agent sends them again", "drone_id", b.DroneID,
+				"applied", i, "left", len(b.CommandReports)-i, "err", err)
+			return i
+		}
+		h.reports[slices.Index(reportOrder[:], string(outcome))].Add(1)
+	}
+	return len(b.CommandReports)
 }
 
 // window is the span of item timestamps taken now.
