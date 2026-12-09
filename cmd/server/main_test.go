@@ -58,8 +58,22 @@ func testHandler(t *testing.T) (http.Handler, *stream.Broker) {
 	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins})
 	shards := shard.New(shard.Config{Count: 2, Inbox: 8, StaleAfter: cfg.StaleAfter, Sink: discardSink{}, Publisher: broker})
 	t.Cleanup(func() { _ = shards.Close(context.Background()) })
-	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil)
+	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil, nil)
 	return handler, broker
+}
+
+// The dashboard API is served under /api/, with CORS for the dashboard.
+func TestAPIRoutesAreServed(t *testing.T) {
+	handler, _ := testHandler(t)
+	for _, path := range []string{"/api/fleet/summary", "/api/drones", "/api/openapi.json"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		req.Header.Set("Origin", "http://localhost:3000")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || rec.Header().Get("Access-Control-Allow-Origin") != "http://localhost:3000" {
+			t.Fatalf("%s: %d %v", path, rec.Code, rec.Header())
+		}
+	}
 }
 
 func TestPostedBatchReachesWebSocketClients(t *testing.T) {
@@ -123,7 +137,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.DroneRowInterval != 5*time.Second || cfg.ClockSkewMax != 5*time.Minute ||
 		cfg.ClockSkewLog != time.Hour || cfg.OfflineAfter != 10*time.Second || cfg.PresenceSweep != time.Second ||
 		cfg.WSPingInterval != 15*time.Second || cfg.WSWriteTimeout != 10*time.Second || cfg.WSMaxSubs != 64 ||
-		cfg.FleetDeltas != 250*time.Millisecond || cfg.FleetSummary != time.Second {
+		cfg.FleetDeltas != 250*time.Millisecond || cfg.FleetSummary != time.Second || cfg.APIPageSize != 100 || cfg.APIDBTimeout != 5*time.Second {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {

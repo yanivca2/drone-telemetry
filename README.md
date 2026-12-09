@@ -54,7 +54,7 @@ make down     # stop, keeping the data
 make reset    # stop and delete the data volume
 ```
 
-Then open the dashboard at http://localhost:3000: kernel log lines from the simulated drones `drn-0001` … `drn-1000` arrive live (`DRONE_COUNT` and `DRONE_ID_OFFSET` in `deploy/.env` set how many and from which number; set a smaller `DRONE_COUNT` in the untracked `deploy/.env.local` for a lighter run). The server listens on http://localhost:8080 (`/healthz`, `/v1/ingest`, `/ws`). On every start it first brings the database schema up to date: plain SQL migrations in `internal/store/migrations`, built into the server binary and applied with `golang-migrate` (an already up-to-date database is left as it is).
+Then open the dashboard at http://localhost:3000: kernel log lines from the simulated drones `drn-0001` … `drn-1000` arrive live (`DRONE_COUNT` and `DRONE_ID_OFFSET` in `deploy/.env` set how many and from which number; set a smaller `DRONE_COUNT` in the untracked `deploy/.env.local` for a lighter run). The server listens on http://localhost:8080 (`/healthz`, `/v1/ingest`, `/ws`, and the dashboard API under `/api/`, described by `/api/openapi.json`). On every start it first brings the database schema up to date: plain SQL migrations in `internal/store/migrations`, built into the server binary and applied with `golang-migrate` (an already up-to-date database is left as it is).
 
 The simulator's control API listens on http://localhost:9090 (reachable from this machine only):
 

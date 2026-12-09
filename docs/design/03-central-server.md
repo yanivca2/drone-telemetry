@@ -248,7 +248,7 @@ REST serves snapshots, history and operator actions; WebSocket only carries what
 | Method and path | Purpose | Notes |
 | --- | --- | --- |
 | `GET /api/fleet/summary` | Counts: total, online, offline, with active alerts | Read from shard views, no SQL |
-| `GET /api/drones?status=&q=&has_alert=&bbox=&cursor=` | Filterable drone list | Cursor pagination, 100 per page |
+| `GET /api/drones?status=&q=&has_alert=&bbox=&cursor=` | Filterable drone list, in drone ID order; each drone has the fleet stream's drone shape | Cursor pagination, `API_PAGE_SIZE` (100) per page |
 | `GET /api/drones/{id}` | One drone's latest state and open alerts |  |
 | `GET /api/drones/{id}/telemetry?metric=&from=&to=&bucket=` | History for charts | Averaged into time buckets server-side; at most 500 points |
 | `GET /api/logs?drone_id=&severity=&source=&before=&limit=` | Older log lines, to backfill the live view | Newest first |
@@ -257,7 +257,9 @@ REST serves snapshots, history and operator actions; WebSocket only carries what
 | `POST /api/drones/{id}/commands` | Send a command: `{"type": "RETURN_TO_BASE"}` or `{"type": "SET_REPORTING_INTERVAL", "params": {"interval_ms": 5000}}` | `202` with the Pending command; `Idempotency-Key` header respected |
 | `GET /api/drones/{id}/commands?limit=20` | Recent commands for the Inspector |  |
 
-- Errors use `application/problem+json` (RFC 9457) with a stable `type`, so the dashboard can show a clear message.
+- Errors use `application/problem+json` (RFC 9457) with a stable `type` (`urn:drone-telemetry:problem:invalid-parameter`, `drone-not-found`, `not-found`, `method-not-allowed`, `unavailable`), so the dashboard can show a clear message.
+- The OpenAPI spec is served at `/api/openapi.json`; the handler tests check every response against it.
+- The dashboard's origins (`WS_ALLOWED_ORIGINS`) may call the API from the browser (CORS).
 - `POST /commands` honours an `Idempotency-Key` header. A double click or a browser retry returns the first command instead of sending two.
 
 `GET /api/alert-rules` returns the loaded rules with their breach and clear thresholds. The Drone Inspector draws its chart lines from it, so they always match the alert engine.
@@ -291,6 +293,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `WS_CLIENT_BUFFER` / `WS_LOG_RATE` | `1024` / `200/s` | Per-client buffer and log rate |
 | `WS_PING_INTERVAL` / `WS_WRITE_TIMEOUT` | `15s` / `10s` | How often each dashboard client is pinged (two missed pongs close it), and how long one write to it may take |
 | `WS_MAX_SUBSCRIPTIONS` | `64` | Subscriptions one connection may hold |
+| `API_PAGE_SIZE` / `API_DB_TIMEOUT` | `100` / `5s` | Drones per page of `GET /api/drones`, and the time a dashboard request's database query (an area search) may take before it answers `503` |
 | `FLEET_DELTA_INTERVAL` / `FLEET_SUMMARY_INTERVAL` | `250ms` / `1s` | How often the fleet stream carries each changed drone's newest state, and the fleet's counts |
 | `SEED` | `true` | Load demo data when the database is empty |
 

@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"drone-telemetry/internal/api"
 	"drone-telemetry/internal/clock"
 	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/ingest"
@@ -53,6 +54,8 @@ type Config struct {
 	WSMaxSubs         int             // WS_MAX_SUBSCRIPTIONS: subscriptions one dashboard connection may hold
 	FleetDeltas       time.Duration   // FLEET_DELTA_INTERVAL: how often each changed drone's newest state goes to the fleet stream
 	FleetSummary      time.Duration   // FLEET_SUMMARY_INTERVAL: how often the fleet's counts go to the fleet stream
+	APIPageSize       int             // API_PAGE_SIZE: drones per page of GET /api/drones
+	APIDBTimeout      time.Duration   // API_DB_TIMEOUT: time allowed for a dashboard request's database query
 	WSAllowedOrigins  []string        // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
 	ShutdownTimeout   time.Duration   // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
 	LogLevel          string          // LOG_LEVEL: debug, info, warn or error; debug logs every batch
@@ -94,6 +97,8 @@ func loadConfig(env *config.Env) (Config, error) {
 		WSMaxSubs:         env.Int("WS_MAX_SUBSCRIPTIONS", stream.DefaultMaxSubscriptions, 1),
 		FleetDeltas:       env.Duration("FLEET_DELTA_INTERVAL", stream.DefaultDeltaInterval),
 		FleetSummary:      env.Duration("FLEET_SUMMARY_INTERVAL", stream.DefaultSummaryInterval),
+		APIPageSize:       env.Int("API_PAGE_SIZE", api.DefaultPageSize, 1),
+		APIDBTimeout:      env.Duration("API_DB_TIMEOUT", api.DefaultDBTimeout),
 		WSAllowedOrigins:  env.List("WS_ALLOWED_ORIGINS", []string{"localhost:3000", "127.0.0.1:3000"}),
 		ShutdownTimeout:   env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
@@ -136,17 +141,21 @@ func runUntilSignal(logger *slog.Logger, cfg Config) error {
 	return run(ctx, logger, cfg)
 }
 
-// newHandler wires the server's routes: ingest hands batches to router,
-// and writesBackedUp tells it when the database writer is full.
-func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, router ingest.Router, writesBackedUp func() bool) (http.Handler, *ingest.Handler) {
+// newHandler wires the server's routes: ingest hands batches to shards,
+// and writesBackedUp tells it when the database writer is full; the
+// dashboard API reads the shards' views and asks area for area searches.
+func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *shard.Shards, area api.AreaSearch, writesBackedUp func() bool) (http.Handler, *ingest.Handler) {
 	ingester := &ingest.Handler{
 		MaxBody: cfg.IngestMaxBody, MaxDecompressed: cfg.IngestMaxInflated, ReadTimeout: cfg.IngestReadTimeout,
-		Router: router, WritesBackedUp: writesBackedUp, Logger: logger,
+		Router: shards, WritesBackedUp: writesBackedUp, Logger: logger,
 		ClockSkewMax: cfg.ClockSkewMax, MaxAge: cfg.Retention.Telemetry,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /v1/ingest", ingester)
 	mux.Handle("GET /ws", broker)
+	mux.Handle("/api/", api.New(api.Config{
+		Fleet: shards, Area: area, PageSize: cfg.APIPageSize, DBTimeout: cfg.APIDBTimeout, AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger,
+	}))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
@@ -253,7 +262,8 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
 	}
-	handler, ingester := newHandler(cfg, logger, broker, shards, writer.Full)
+	area := func(ctx context.Context, b store.Box) ([]string, error) { return store.DronesInBox(ctx, pool, b) }
+	handler, ingester := newHandler(cfg, logger, broker, shards, area, writer.Full)
 	// No ReadTimeout or WriteTimeout: they would cut off WebSockets. The ingest
 	// handler bounds its own body read instead.
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: cfg.IdleTimeout}

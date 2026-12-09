@@ -115,6 +115,10 @@ func RestoreDroneState(id string, keys int, r Restored, watchFrom time.Time) *Dr
 	return d
 }
 
+// LatestBoot returns the boot of the latest applied frame, or false before
+// the first.
+func (d *DroneState) LatestBoot() (string, bool) { return d.latest.BootID, d.hasLatest }
+
 // Presence returns whether the drone is Online, Offline or Unknown.
 func (d *DroneState) Presence() Presence { return d.presence }
 
@@ -228,6 +232,9 @@ type DroneView struct {
 	Latest     *Frame
 	LastSeenAt time.Time // when the last batch arrived; zero if never
 	Presence   Presence
+	// FirmwareVer is the firmware the drone reports, from the boot holding
+	// its latest frame; set by its shard worker.
+	FirmwareVer string
 	// UpdatedAt is the view's version: the server time its shard worker
 	// published it, strictly increasing per drone. Clients compare it to
 	// keep an older snapshot or event from overwriting a newer one.

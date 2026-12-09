@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -302,7 +303,7 @@ func New(cfg Config) *Shards {
 		d := &drone{state: state, firmware: k.FirmwareVer, version: started}
 		s.workers[shardOf(k.DroneID, cfg.Count)].drones[k.DroneID] = d
 		v := state.View()
-		v.UpdatedAt = started
+		v.UpdatedAt, v.FirmwareVer = started, k.FirmwareVer
 		s.storeView(v)
 	}
 	s.cfg.Known = nil // loaded; let the rows go
@@ -343,6 +344,17 @@ func (s *Shards) View(droneID string) (*fleet.DroneView, bool) {
 		return nil, false
 	}
 	return p.(*atomic.Pointer[fleet.DroneView]).Load(), true //nolint:forcetypeassert // only these are stored
+}
+
+// Views returns the newest view of every drone, in drone ID order.
+func (s *Shards) Views() []*fleet.DroneView {
+	var views []*fleet.DroneView
+	s.views.Range(func(_, p any) bool {
+		views = append(views, p.(*atomic.Pointer[fleet.DroneView]).Load()) //nolint:forcetypeassert // only these are stored
+		return true
+	})
+	slices.SortFunc(views, func(a, b *fleet.DroneView) int { return strings.Compare(a.DroneID, b.DroneID) })
+	return views
 }
 
 // Summary counts the fleet from the drones' views.
@@ -509,12 +521,12 @@ func (w *worker) process(m message) {
 			s.cfg.Publisher.Publish(StreamTelemetry, FrameEvent{DroneID: b.DroneID, BootID: b.BootID, TelemetryFrame: f.TelemetryFrame})
 		}
 	}
-	v := w.publishView(d, now)
 	// Only the boot holding the latest frame speaks for the firmware: a late
 	// batch of a boot left behind carries the old one.
-	if (v.Latest == nil || v.Latest.BootID == b.BootID) && b.FirmwareVer != d.firmware {
+	if boot, ok := d.state.LatestBoot(); (!ok || boot == b.BootID) && b.FirmwareVer != d.firmware {
 		d.firmware, row.FirmwareChanged = b.FirmwareVer, true
 	}
+	v := w.publishView(d, now)
 	if d.dirty && now.Sub(d.rowAt) >= s.cfg.RowInterval {
 		row.Latest, d.rowAt, d.dirty = v.Latest, now, false
 	}
@@ -567,7 +579,7 @@ func (w *worker) publishView(d *drone, now time.Time) *fleet.DroneView {
 	}
 	d.version = now
 	v := d.state.View()
-	v.UpdatedAt = now
+	v.UpdatedAt, v.FirmwareVer = now, d.firmware
 	p, _ := w.s.views.Load(v.DroneID)
 	p.(*atomic.Pointer[fleet.DroneView]).Store(v) //nolint:forcetypeassert // only these are stored
 	return v

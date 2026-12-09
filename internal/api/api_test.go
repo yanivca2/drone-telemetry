@@ -1,0 +1,396 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/getkin/kin-openapi/openapi3"
+	"github.com/getkin/kin-openapi/openapi3filter"
+	"github.com/getkin/kin-openapi/routers"
+	"github.com/getkin/kin-openapi/routers/legacy"
+
+	"drone-telemetry/internal/contract"
+	"drone-telemetry/internal/fleet"
+	"drone-telemetry/internal/shard"
+	"drone-telemetry/internal/store"
+)
+
+var t0 = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+// fakeFleet is the shards' views, in drone ID order.
+type fakeFleet struct{ views []*fleet.DroneView }
+
+func (f *fakeFleet) Summary() shard.FleetSummary {
+	return shard.FleetSummary{Kind: shard.KindSummary, Total: len(f.views), Online: 1, At: t0}
+}
+
+func (f *fakeFleet) View(id string) (*fleet.DroneView, bool) {
+	for _, v := range f.views {
+		if v.DroneID == id {
+			return v, true
+		}
+	}
+	return nil, false
+}
+
+func (f *fakeFleet) Views() []*fleet.DroneView { return f.views }
+
+// testFleet has drn-0001 … drn-0250: every third Offline, every fifth never
+// heard from since the start (Unknown, no frame), the rest Online.
+func testFleet() *fakeFleet {
+	f := &fakeFleet{}
+	for i := 1; i <= 250; i++ {
+		v := &fleet.DroneView{DroneID: fmt.Sprintf("drn-%04d", i), Presence: fleet.Online, LastSeenAt: t0, UpdatedAt: t0.Add(time.Duration(i)), FirmwareVer: "1.2.0"}
+		switch {
+		case i%5 == 0:
+			v.Presence, v.LastSeenAt = fleet.Unknown, time.Time{}
+		case i%3 == 0:
+			v.Presence = fleet.Offline
+		}
+		if v.Presence != fleet.Unknown {
+			v.Latest = &fleet.Frame{BootID: "6f1c1f5e-0000-4000-8000-000000000001", TelemetryFrame: contract.TelemetryFrame{
+				Seq: int64(i), Timestamp: contract.NewTimestamp(t0), Location: contract.Location{Lat: 52.3, Lon: 4.8},
+				BatteryPct: 50, SignalDBm: -60, MotorTempC: 40, Status: contract.StatusFlying,
+			}}
+		}
+		f.views = append(f.views, v)
+	}
+	return f
+}
+
+var spec = func() *openapi3.T {
+	doc, err := openapi3.NewLoader().LoadFromData(Spec)
+	if err != nil {
+		panic(err)
+	}
+	return doc
+}()
+
+var router = func() routers.Router {
+	r, err := legacy.NewRouter(spec)
+	if err != nil {
+		panic(err)
+	}
+	return r
+}()
+
+func TestTheSpecIsValid(t *testing.T) {
+	if err := spec.Validate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// call serves a GET of target and checks the response against the spec.
+func call(t *testing.T, h http.Handler, target string) (int, []byte) {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, target, nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	body := rec.Body.Bytes()
+
+	route, params, err := router.FindRoute(req)
+	if err != nil {
+		t.Fatalf("%s: not in the spec: %v", target, err)
+	}
+	in := &openapi3filter.RequestValidationInput{Request: req, PathParams: params, Route: route}
+	out := &openapi3filter.ResponseValidationInput{RequestValidationInput: in, Status: rec.Code, Header: rec.Header(),
+		Options: &openapi3filter.Options{IncludeResponseStatus: true}}
+	out.SetBodyBytes(body)
+	if err := openapi3filter.ValidateResponse(context.Background(), out); err != nil {
+		t.Fatalf("%s: response %d %s does not match the spec: %v", target, rec.Code, body, err)
+	}
+	return rec.Code, body
+}
+
+func newAPI(f Fleet, area AreaSearch) http.Handler {
+	return New(Config{Fleet: f, Area: area, PageSize: 100, AllowedOrigins: []string{"localhost:3000"}})
+}
+
+func TestSummary(t *testing.T) {
+	status, body := call(t, newAPI(testFleet(), nil), "/api/fleet/summary")
+	var s shard.FleetSummary
+	if status != http.StatusOK || json.Unmarshal(body, &s) != nil || s.Total != 250 || s.Kind != "summary" {
+		t.Fatalf("%d %s", status, body)
+	}
+}
+
+type page struct {
+	Drones []struct {
+		DroneID    string   `json:"drone_id"`
+		Status     string   `json:"status"`
+		BatteryPct *float64 `json:"battery_pct"`
+		Version    time.Time
+	} `json:"drones"`
+	NextCursor *string `json:"next_cursor"`
+}
+
+func list(t *testing.T, h http.Handler, query string) page {
+	t.Helper()
+	status, body := call(t, h, "/api/drones"+query)
+	var p page
+	if status != http.StatusOK || json.Unmarshal(body, &p) != nil {
+		t.Fatalf("%s: %d %s", query, status, body)
+	}
+	return p
+}
+
+func ids(p page) []string {
+	var out []string
+	for _, d := range p.Drones {
+		out = append(out, d.DroneID)
+	}
+	return out
+}
+
+// Pages of 100 in drone ID order, each with the cursor to the next, the
+// last with none.
+func TestDroneListPages(t *testing.T) {
+	h := newAPI(testFleet(), nil)
+	var all []string
+	cursor := ""
+	for pages := 0; ; pages++ {
+		q := ""
+		if cursor != "" {
+			q = "?cursor=" + cursor
+		}
+		p := list(t, h, q)
+		all = append(all, ids(p)...)
+		if p.NextCursor == nil {
+			if pages != 2 || len(p.Drones) != 50 {
+				t.Fatalf("last page %d has %d drones", pages, len(p.Drones))
+			}
+			break
+		}
+		if len(p.Drones) != 100 {
+			t.Fatalf("page %d has %d drones", pages, len(p.Drones))
+		}
+		cursor = *p.NextCursor
+	}
+	if len(all) != 250 || !slices.IsSorted(all) || all[0] != "drn-0001" {
+		t.Fatalf("listed %d drones: %v…", len(all), all[:3])
+	}
+	// A drone's state is the same shape as a fleet delta.
+	first := list(t, h, "?q=drn-0001").Drones[0]
+	if first.Status != "ONLINE" || first.BatteryPct == nil || *first.BatteryPct != 50 || !first.Version.Equal(t0.Add(1)) {
+		t.Fatalf("drn-0001 = %+v", first)
+	}
+	if p := list(t, h, "?q=drn-0005"); p.Drones[0].BatteryPct != nil {
+		t.Fatalf("a drone with no frame has a battery: %+v", p.Drones[0])
+	}
+	// An exactly full last page has no next cursor.
+	if p := list(t, New(Config{Fleet: testFleet(), PageSize: 125}), "?cursor="+base64.RawURLEncoding.EncodeToString([]byte("drn-0125"))); p.NextCursor != nil || len(p.Drones) != 125 {
+		t.Fatalf("exact last page: %d drones, cursor %v", len(p.Drones), p.NextCursor)
+	}
+}
+
+// Each filter, alone and combined.
+func TestDroneListFilters(t *testing.T) {
+	h := newAPI(testFleet(), nil)
+	for query, check := range map[string]func([]string) bool{
+		"?status=offline": func(got []string) bool { return len(got) == 34 && got[0] == "drn-0003" }, // multiples of 3, not of 5: 83-16=67… first page
+		"?status=OFFLINE,unknown&q=DRN-001": func(got []string) bool {
+			return slices.Equal(got, []string{"drn-0010", "drn-0012", "drn-0015", "drn-0018"})
+		},
+		"?q=0042":            func(got []string) bool { return slices.Equal(got, []string{"drn-0042"}) },
+		"?has_alert=true":    func(got []string) bool { return len(got) == 0 },
+		"?has_alert=false":   func(got []string) bool { return len(got) == 100 },
+		"?q=nothing-like-it": func(got []string) bool { return len(got) == 0 },
+	} {
+		p := list(t, h, query)
+		if query == "?status=offline" {
+			// 67 offline drones: a full first page is not needed; check the count over all pages.
+			n := len(p.Drones)
+			for p.NextCursor != nil {
+				p = list(t, h, query+"&cursor="+*p.NextCursor)
+				n += len(p.Drones)
+			}
+			if n != 67 {
+				t.Fatalf("%s: %d drones, want 67", query, n)
+			}
+			continue
+		}
+		if !check(ids(p)) {
+			t.Fatalf("%s: got %v", query, ids(p))
+		}
+	}
+}
+
+// The area search: the drones the database finds inside the box, with the
+// other filters applied on top.
+func TestDroneListAreaSearch(t *testing.T) {
+	var asked store.Box
+	area := func(_ context.Context, b store.Box) ([]string, error) {
+		asked = b
+		return []string{"drn-0001", "drn-0003", "drn-0004", "drn-9999"}, nil
+	}
+	h := newAPI(testFleet(), area)
+	if got := ids(list(t, h, "?bbox=4.8,52.0,5.2,52.5")); !slices.Equal(got, []string{"drn-0001", "drn-0003", "drn-0004"}) {
+		t.Fatalf("in the area: %v", got)
+	}
+	if asked != (store.Box{MinLon: 4.8, MinLat: 52.0, MaxLon: 5.2, MaxLat: 52.5}) {
+		t.Fatalf("asked for %+v", asked)
+	}
+	if got := ids(list(t, h, "?bbox=4.8,52.0,5.2,52.5&status=online")); !slices.Equal(got, []string{"drn-0001", "drn-0004"}) {
+		t.Fatalf("online in the area: %v", got)
+	}
+
+	down := newAPI(testFleet(), func(context.Context, store.Box) ([]string, error) { return nil, errors.New("connection refused") })
+	if status, body := call(t, down, "/api/drones?bbox=4.8,52.0,5.2,52.5"); status != http.StatusServiceUnavailable ||
+		!strings.Contains(string(body), "urn:drone-telemetry:problem:unavailable") {
+		t.Fatalf("database down: %d %s", status, body)
+	}
+}
+
+// Bad parameters are 400 problems that say what is wrong.
+func TestDroneListRefusesBadParameters(t *testing.T) {
+	h := newAPI(testFleet(), func(context.Context, store.Box) ([]string, error) { return nil, nil })
+	for query, detail := range map[string]string{
+		"?status=flying":                `status "flying"`,
+		"?q=" + strings.Repeat("x", 65): "q: at most 64",
+		"?has_alert=maybe":              `has_alert "maybe"`,
+		"?cursor=!!!":                   "cursor",
+		"?cursor=" + base64.RawURLEncoding.EncodeToString([]byte("-bad")): "cursor",
+		"?bbox=1,2,3":      "bbox: want",
+		"?bbox=1,2,x,4":    `"x" is not a number`,
+		"?bbox=-181,0,0,0": "-180 to 180",
+		"?bbox=0,-91,0,0":  "-180 to 180",
+		"?bbox=0,0,181,0":  "-180 to 180",
+		"?bbox=0,0,0,91":   "-180 to 180",
+		"?bbox=5,0,4,1":    "minimums",
+		"?bbox=0,5,1,4":    "minimums",
+		"?bbox=NaN,0,1,1":  `"NaN" is not a number`,
+		"?bbox=0,0,Inf,1":  `"Inf" is not a number`,
+	} {
+		status, body := call(t, h, "/api/drones"+query)
+		var p problemBody
+		if status != http.StatusBadRequest || json.Unmarshal(body, &p) != nil || p.Type != "urn:drone-telemetry:problem:invalid-parameter" ||
+			p.Status != 400 || !strings.Contains(p.Detail, detail) {
+			t.Errorf("%s: %d %s, want 400 saying %q", query, status, body, detail)
+		}
+	}
+}
+
+func TestOneDrone(t *testing.T) {
+	h := newAPI(testFleet(), nil)
+	status, body := call(t, h, "/api/drones/drn-0001")
+	var d struct {
+		Drone struct {
+			DroneID string `json:"drone_id"`
+		}
+		FirmwareVer string `json:"firmware_ver"`
+		Latest      *struct {
+			BootID string `json:"boot_id"`
+			Seq    int64
+		}
+		Alerts []any
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &d) != nil || d.Drone.DroneID != "drn-0001" || d.FirmwareVer != "1.2.0" || d.Latest == nil ||
+		d.Latest.Seq != 1 || d.Latest.BootID == "" || d.Alerts == nil || len(d.Alerts) != 0 {
+		t.Fatalf("%d %s", status, body)
+	}
+	if status, body = call(t, h, "/api/drones/drn-0005"); status != http.StatusOK || !strings.Contains(string(body), `"latest":null`) {
+		t.Fatalf("a drone with no frame: %d %s", status, body)
+	}
+	status, body = call(t, h, "/api/drones/drn-9999")
+	if status != http.StatusNotFound || !strings.Contains(string(body), "urn:drone-telemetry:problem:drone-not-found") {
+		t.Fatalf("unknown drone: %d %s", status, body)
+	}
+}
+
+func TestSpecIsServed(t *testing.T) {
+	rec := httptest.NewRecorder()
+	newAPI(testFleet(), nil).ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/openapi.json", nil))
+	if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "application/json" || !bytes.Equal(rec.Body.Bytes(), Spec) {
+		t.Fatalf("%d %s", rec.Code, rec.Header())
+	}
+}
+
+func TestUnknownEndpointsAndMethodsAreProblems(t *testing.T) {
+	for _, tc := range []struct {
+		method, path string
+		status       int
+		kind, allow  string
+	}{
+		{http.MethodGet, "/api/nothing", http.StatusNotFound, "not-found", ""},
+		{http.MethodPost, "/api/nothing", http.StatusNotFound, "not-found", ""},
+		{http.MethodPost, "/api/drones", http.StatusMethodNotAllowed, "method-not-allowed", "GET"},
+		{http.MethodDelete, "/api/drones/drn-0001", http.StatusMethodNotAllowed, "method-not-allowed", "GET"},
+	} {
+		rec := httptest.NewRecorder()
+		newAPI(testFleet(), nil).ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), tc.method, tc.path, nil))
+		if rec.Code != tc.status || rec.Header().Get("Content-Type") != "application/problem+json" ||
+			rec.Header().Get("Allow") != tc.allow || !strings.Contains(rec.Body.String(), "problem:"+tc.kind) {
+			t.Errorf("%s %s: %d %v %s", tc.method, tc.path, rec.Code, rec.Header(), rec.Body)
+		}
+	}
+}
+
+// q is at most 64 characters, not bytes.
+func TestQueryLengthCountsCharacters(t *testing.T) {
+	h := newAPI(testFleet(), nil)
+	if p := list(t, h, "?q="+strings.Repeat("é", 64)); len(p.Drones) != 0 {
+		t.Fatalf("got %v", ids(p))
+	}
+	if status, _ := call(t, h, "/api/drones?q="+strings.Repeat("é", 65)); status != http.StatusBadRequest {
+		t.Fatalf("65 characters: %d", status)
+	}
+}
+
+// An area search that takes longer than DBTimeout gives a 503 problem.
+func TestAreaSearchHasATimeLimit(t *testing.T) {
+	slow := func(ctx context.Context, _ store.Box) ([]string, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	h := New(Config{Fleet: testFleet(), Area: slow, DBTimeout: 20 * time.Millisecond})
+	if status, _ := call(t, h, "/api/drones?bbox=0,0,1,1"); status != http.StatusServiceUnavailable {
+		t.Fatalf("status %d", status)
+	}
+}
+
+// The dashboard's origin may call the API from the browser; others get no
+// CORS headers.
+func TestCORS(t *testing.T) {
+	h := newAPI(testFleet(), nil)
+	for origin, allowed := range map[string]bool{"http://localhost:3000": true, "http://LOCALHOST:3000": true, "http://evil.example": false, "%zz": false, "": false} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/fleet/summary", nil)
+		req.Header.Set("Origin", origin)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if got := rec.Header().Get("Access-Control-Allow-Origin"); (got != "" && got == origin) != allowed || rec.Code != http.StatusOK ||
+			rec.Header().Get("Vary") != "Origin" {
+			t.Errorf("%s: allow-origin %q, status %d", origin, got, rec.Code)
+		}
+	}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodOptions, "/api/drones", nil)
+	req.Header.Set("Origin", "http://localhost:3000")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent || !strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "Idempotency-Key") ||
+		len(rec.Header().Values("Vary")) != 3 {
+		t.Fatalf("preflight: %d %v", rec.Code, rec.Header())
+	}
+	body, _ := io.ReadAll(rec.Body)
+	if len(body) != 0 {
+		t.Fatalf("preflight body %s", body)
+	}
+}
+
+func TestNewAppliesDefaults(t *testing.T) {
+	h := New(Config{Fleet: testFleet()})
+	p := list(t, h, "")
+	if len(p.Drones) != DefaultPageSize {
+		t.Fatalf("default page: %d", len(p.Drones))
+	}
+}

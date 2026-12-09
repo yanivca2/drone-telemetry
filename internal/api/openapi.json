@@ -1,0 +1,184 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Drone telemetry dashboard API",
+    "version": "1.0.0",
+    "description": "REST snapshots for the dashboard; live changes follow on the WebSocket at /ws. Errors are application/problem+json (RFC 9457)."
+  },
+  "paths": {
+    "/api/fleet/summary": {
+      "get": {
+        "operationId": "getFleetSummary",
+        "summary": "Fleet counts, read from the shards' in-memory views",
+        "responses": {
+          "200": {
+            "description": "The fleet's counts",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FleetSummary" } } }
+          }
+        }
+      }
+    },
+    "/api/drones": {
+      "get": {
+        "operationId": "listDrones",
+        "summary": "Filterable drone list, in drone ID order, one page at a time",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Comma-separated presences to keep (online, offline, unknown; any case)",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Keep drones whose ID contains this text (any case)",
+            "schema": { "type": "string", "maxLength": 64 }
+          },
+          {
+            "name": "has_alert",
+            "in": "query",
+            "description": "true keeps drones with an open alert; false those without",
+            "schema": { "type": "boolean" }
+          },
+          {
+            "name": "bbox",
+            "in": "query",
+            "description": "minLon,minLat,maxLon,maxLat: keep drones whose latest known position (at most DRONE_ROW_INTERVAL old) is inside. Each page asks again, so a drone crossing the edge between pages can be missed or listed twice.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "next_cursor from the previous page",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of drones",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DronePage" } } }
+          },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "503": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
+    "/api/drones/{id}": {
+      "get": {
+        "operationId": "getDrone",
+        "summary": "One drone's latest state and open alerts",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "The drone",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DroneDetail" } } }
+          },
+          "404": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "Problem": {
+        "description": "An error",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      }
+    },
+    "schemas": {
+      "Presence": { "type": "string", "enum": ["ONLINE", "OFFLINE", "UNKNOWN"] },
+      "FleetSummary": {
+        "type": "object",
+        "required": ["kind", "total", "online", "offline", "unknown", "active_alerts", "at"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["summary"] },
+          "total": { "type": "integer", "minimum": 0 },
+          "online": { "type": "integer", "minimum": 0 },
+          "offline": { "type": "integer", "minimum": 0 },
+          "unknown": { "type": "integer", "minimum": 0 },
+          "active_alerts": { "type": "integer", "minimum": 0 },
+          "at": { "type": "string", "format": "date-time" }
+        },
+        "additionalProperties": false
+      },
+      "DroneState": {
+        "description": "A drone's newest state; the same shape as a fleet stream delta. version only increases, so a client keeps the newer of two.",
+        "type": "object",
+        "required": ["kind", "drone_id", "status", "open_alerts", "version"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["drone"] },
+          "drone_id": { "type": "string" },
+          "status": { "$ref": "#/components/schemas/Presence" },
+          "flight_status": { "type": "string" },
+          "battery_pct": { "type": "number" },
+          "motor_temp_c": { "type": "number" },
+          "open_alerts": { "type": "integer", "minimum": 0 },
+          "last_seen_at": { "type": "string", "format": "date-time" },
+          "version": { "type": "string", "format": "date-time" }
+        },
+        "additionalProperties": false
+      },
+      "DronePage": {
+        "type": "object",
+        "required": ["drones", "next_cursor"],
+        "properties": {
+          "drones": { "type": "array", "items": { "$ref": "#/components/schemas/DroneState" } },
+          "next_cursor": { "type": "string", "nullable": true, "description": "null on the last page" }
+        },
+        "additionalProperties": false
+      },
+      "Location": {
+        "type": "object",
+        "required": ["lat", "lon"],
+        "properties": { "lat": { "type": "number" }, "lon": { "type": "number" } },
+        "additionalProperties": false
+      },
+      "Frame": {
+        "description": "The newest telemetry frame applied as the drone's state",
+        "type": "object",
+        "required": ["boot_id", "seq", "timestamp", "location", "battery_pct", "signal_dbm", "motor_temp_c", "status"],
+        "properties": {
+          "boot_id": { "type": "string" },
+          "seq": { "type": "integer" },
+          "timestamp": { "type": "string", "format": "date-time" },
+          "location": { "$ref": "#/components/schemas/Location" },
+          "battery_pct": { "type": "number" },
+          "signal_dbm": { "type": "number" },
+          "motor_temp_c": { "type": "number" },
+          "status": { "type": "string" },
+          "logs_dropped": { "type": "integer", "minimum": 0 }
+        },
+        "additionalProperties": false
+      },
+      "Alert": {
+        "description": "An open alert (the alert engine fills these in from E8)",
+        "type": "object"
+      },
+      "DroneDetail": {
+        "type": "object",
+        "required": ["drone", "firmware_ver", "latest", "alerts"],
+        "properties": {
+          "drone": { "$ref": "#/components/schemas/DroneState" },
+          "firmware_ver": { "type": "string", "description": "From the boot holding the latest frame" },
+          "latest": { "allOf": [{ "$ref": "#/components/schemas/Frame" }], "nullable": true },
+          "alerts": { "type": "array", "items": { "$ref": "#/components/schemas/Alert" } }
+        },
+        "additionalProperties": false
+      },
+      "Problem": {
+        "description": "RFC 9457 problem details; type is stable",
+        "type": "object",
+        "required": ["type", "title", "status"],
+        "properties": {
+          "type": { "type": "string" },
+          "title": { "type": "string" },
+          "status": { "type": "integer" },
+          "detail": { "type": "string" }
+        }
+      }
+    }
+  }
+}

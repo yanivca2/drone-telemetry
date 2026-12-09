@@ -1,6 +1,7 @@
 package shard
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -74,5 +75,36 @@ func TestSummaryCountsDronesByPresence(t *testing.T) {
 	testutil.Eventually(t, 5*time.Second, func() bool { return s.Summary().Offline == 2 })
 	if got := s.Summary(); got.Total != 4 || got.Online != 2 || got.Offline != 2 || got.Unknown != 0 || !got.At.Equal(clk.Now()) {
 		t.Fatalf("summary = %+v", got)
+	}
+}
+
+func TestViewsListsEveryDroneInOrder(t *testing.T) {
+	t.Parallel()
+	s, _ := presenceShards(t, &recorder{}, KnownDrone{DroneID: "drn-0003"}, KnownDrone{DroneID: "drn-0001"})
+	route(t, s, batchOf("drn-0002", bootA, 0, nil, nil))
+	drain(t, s, 1)
+	var ids []string
+	for _, v := range s.Views() {
+		ids = append(ids, v.DroneID)
+	}
+	if fmt.Sprint(ids) != "[drn-0001 drn-0002 drn-0003]" {
+		t.Fatalf("views = %v", ids)
+	}
+}
+
+// A view carries the firmware of the boot holding the latest frame, from the
+// batch that brought it; a known drone starts with its stored firmware.
+func TestViewsCarryTheFirmware(t *testing.T) {
+	t.Parallel()
+	s, _ := presenceShards(t, &recorder{}, KnownDrone{DroneID: "drn-0001", FirmwareVer: "0.9.0"})
+	if v, _ := s.View("drn-0001"); v.FirmwareVer != "0.9.0" {
+		t.Fatalf("restored firmware = %q", v.FirmwareVer)
+	}
+	b := batchOf("drn-0001", bootB, 0, nil, []item{{0, 0}})
+	b.FirmwareVer = "2.0.0"
+	route(t, s, b)
+	drain(t, s, 1)
+	if v, _ := s.View("drn-0001"); v.FirmwareVer != "2.0.0" {
+		t.Fatalf("firmware after the batch = %q", v.FirmwareVer)
 	}
 }

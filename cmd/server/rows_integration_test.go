@@ -529,3 +529,42 @@ func TestPresenceAcrossARestart(t *testing.T) {
 		t.Fatalf("last_seq = %d after a late frame, want 10", *r.lastSeq)
 	}
 }
+
+// The area search end to end: a batch's position reaches the drone's row,
+// and GET /api/drones?bbox finds the drone there, through the database.
+func TestAreaSearchFindsADroneByItsLatestPosition(t *testing.T) {
+	cfg := dbConfig(t)
+	cfg.DroneRowInterval = 10 * time.Millisecond
+	addr := startRun(t, cfg)
+	client := &http.Client{Timeout: 5 * time.Second}
+	const boot = "6f1c1f5e-0000-4000-8000-0000000000a1"
+	// loadBatch puts the drone at 52.37, 4.89 (Amsterdam).
+	if status := postBatch(client, addr, loadBatch("drn-0001", boot, 0, "1.0.0", contract.Location{Lat: 52.3, Lon: 4.8}, 0, 1)); status != http.StatusAccepted {
+		t.Fatalf("post: status %d", status)
+	}
+	inBox := func(bbox string) []string {
+		t.Helper()
+		resp, err := client.Get("http://" + addr + "/api/drones?bbox=" + bbox) //nolint:noctx // test
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var page struct {
+			Drones []struct {
+				DroneID string `json:"drone_id"`
+			} `json:"drones"`
+		}
+		if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&page) != nil {
+			t.Fatalf("bbox %s: status %d", bbox, resp.StatusCode)
+		}
+		var ids []string
+		for _, d := range page.Drones {
+			ids = append(ids, d.DroneID)
+		}
+		return ids
+	}
+	testutil.Eventually(t, 10*time.Second, func() bool { return fmt.Sprint(inBox("4.8,52.3,5.0,52.4")) == "[drn-0001]" })
+	if got := inBox("5.0,51.0,6.0,52.0"); len(got) != 0 {
+		t.Fatalf("outside the box: %v", got)
+	}
+}

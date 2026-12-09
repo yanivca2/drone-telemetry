@@ -347,7 +347,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Drone deltas (status, battery, open-alert count) coalesced every 250 ms to the newest change per drone, plus a `summary` message with the counts every 1 s.
 
   *Done when:* a test sends 1,000 changes in 250 ms and sees at most one delta per drone. *Commit:* `feat(stream): coalesced fleet deltas and summary`
-- [ ] **E6.4 Dashboard REST v1**
+- [x] **E6.4 Dashboard REST v1**
 
   `GET /api/fleet/summary`, `GET /api/drones` (with `status`, `q`, `has_alert`, `bbox`, cursor pagination), `GET /api/drones/{id}`, and errors as `application/problem+json`. Handler tests validate every response against the OpenAPI spec, published at `/api/openapi.json`. `bbox` reads `drones.location` through the GiST index.
 
