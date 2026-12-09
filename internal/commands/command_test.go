@@ -154,19 +154,19 @@ func TestStateOf(t *testing.T) {
 	}
 	want := `{"command_id":"id","drone_id":"drn-0001","type":"SET_REPORTING_INTERVAL","params":{"interval_ms":5000},` +
 		`"status":"PENDING","created_at":"2026-12-09T10:00:00Z","expires_at":"2026-12-09T10:00:30Z",` +
-		`"delivered_at":null,"finished_at":null,"detail":null}`
+		`"delivered_at":null,"finished_at":null,"detail":null,"idempotency_key":null}`
 	if string(raw) != want {
 		t.Fatalf("pending:\n got %s\nwant %s", raw, want)
 	}
 
 	c.Type, c.Params, c.Status = ReturnToBase, Params{}, StatusFailed
-	c.DeliveredAt, c.FinishedAt, c.Detail = at.Add(time.Second), at.Add(2*time.Second), "battery below 5%"
+	c.DeliveredAt, c.FinishedAt, c.Detail, c.IdempotencyKey = at.Add(time.Second), at.Add(2*time.Second), "battery below 5%", "k1"
 	s := StateOf(&c)
 	s.Kind = KindCommand
 	raw, _ = json.Marshal(s)
 	want = `{"kind":"command","command_id":"id","drone_id":"drn-0001","type":"RETURN_TO_BASE","params":{},` +
 		`"status":"FAILED","created_at":"2026-12-09T10:00:00Z","expires_at":"2026-12-09T10:00:30Z",` +
-		`"delivered_at":"2026-12-09T10:00:01Z","finished_at":"2026-12-09T10:00:02Z","detail":"battery below 5%"}`
+		`"delivered_at":"2026-12-09T10:00:01Z","finished_at":"2026-12-09T10:00:02Z","detail":"battery below 5%","idempotency_key":"k1"}`
 	if string(raw) != want {
 		t.Fatalf("failed:\n got %s\nwant %s", raw, want)
 	}

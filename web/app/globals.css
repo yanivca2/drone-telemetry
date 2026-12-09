@@ -18,6 +18,7 @@
   --color-status-warning: var(--status-warning);
   --color-status-critical: var(--status-critical);
   --color-status-offline: var(--status-offline);
+  --color-status-info: var(--status-info);
   --color-chart-5: var(--chart-5);
   --color-chart-4: var(--chart-4);
   --color-chart-3: var(--chart-3);
@@ -78,6 +79,7 @@
   --status-warning: oklch(0.555 0.163 48.998);
   --status-critical: oklch(0.505 0.213 27.518);
   --status-offline: oklch(0.446 0.043 257.281);
+  --status-info: oklch(0.488 0.243 264.376);
 }
 
 /* The dark theme is the default: next-themes puts this class on <html>. */
@@ -110,6 +112,7 @@
   --status-warning: oklch(0.828 0.189 84.429);
   --status-critical: oklch(0.704 0.191 22.216);
   --status-offline: oklch(0.704 0.04 256.788);
+  --status-info: oklch(0.707 0.165 254.624);
 }
 
 @layer base {

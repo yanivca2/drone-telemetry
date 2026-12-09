@@ -33,4 +33,11 @@ export const handlers: RequestHandler[] = [
   http.get(`${API_URL}/api/logs`, () => HttpResponse.json({ lines: [], next_before: null })),
   http.get(`${API_URL}/api/alerts`, () => HttpResponse.json({ alerts: testAlerts, next_cursor: null })),
   http.get(`${API_URL}/api/alert-rules`, () => HttpResponse.json({ rules: testRules })),
+  http.get(`${API_URL}/api/drones/:id`, ({ params }) => {
+    const drone = testDrones.find((d) => d.drone_id === params.id);
+    return drone
+      ? HttpResponse.json({ drone, firmware_ver: "1.0.0", latest: null, alerts: [] })
+      : HttpResponse.json({ type: "urn:drone-telemetry:problem:drone-not-found", title: "Drone not found", status: 404 }, { status: 404 });
+  }),
+  http.get(`${API_URL}/api/drones/:id/commands`, () => HttpResponse.json({ commands: [] })),
 ];

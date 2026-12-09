@@ -157,7 +157,11 @@ describe("LiveSocket", () => {
         opened_at: "2026-12-09T10:00:00Z", acknowledged_at: "2026-12-09T10:01:00Z", resolved_at: null, first_value: 86, last_value: 90, peak_value: 91,
         breach_count: 3, last_breach_at: "2026-12-09T10:00:30Z", version: "2026-12-09T10:01:00Z",
       },
-      s5: { id: "c1" },
+      s5: {
+        kind: "command", command_id: "c1", drone_id: "drn-0001", type: "SET_REPORTING_INTERVAL", params: { interval_ms: 500 }, status: "DELIVERED",
+        created_at: "2026-12-09T10:00:00Z", expires_at: "2026-12-09T10:00:30Z", delivered_at: "2026-12-09T10:00:01Z", finished_at: null,
+        detail: null, idempotency_key: "k1",
+      },
     };
     let seq = 0;
     for (const [sub, d] of Object.entries(data)) server.send({ type: "event", sub, seq: ++seq, data: d });

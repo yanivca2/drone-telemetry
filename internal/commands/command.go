@@ -208,6 +208,9 @@ type State struct {
 	DeliveredAt *time.Time `json:"delivered_at"` // null until the agent confirms receipt
 	FinishedAt  *time.Time `json:"finished_at"`  // null until final
 	Detail      *string    `json:"detail"`       // null without one
+	// IdempotencyKey is the creating request's key, so the dashboard can
+	// match the command to the click that sent it; null without one.
+	IdempotencyKey *string `json:"idempotency_key"`
 }
 
 // KindCommand marks a command on the commands stream.
@@ -234,6 +237,10 @@ func StateOf(c *Command) State {
 	if c.Detail != "" {
 		d := c.Detail
 		s.Detail = &d
+	}
+	if c.IdempotencyKey != "" {
+		k := c.IdempotencyKey
+		s.IdempotencyKey = &k
 	}
 	return s
 }

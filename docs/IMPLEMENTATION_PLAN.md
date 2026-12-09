@@ -477,7 +477,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   An outbox of unconfirmed reports rides in every batch as `command_reports` until either route is confirmed. The ingest handler passes them to the command service, which applies the same guarded updates.
 
   *Done when:* a test drops every direct report post and the commands still reach their final states. *Commit:* `feat: command reports also travel in ingest batches`
-- [ ] **E9.6 Command panel**
+- [x] **E9.6 Command panel**
 
   On `/drones/[id]` (still a simple page until E10): Return to Base and Set Reporting Interval with inline validation. A row appears at once as "Sending", then follows each state with timers and reasons. A UUID `Idempotency-Key` is reused on retry and for double clicks within 500 ms. Show a warning for Offline drones and the last 20 commands.
 

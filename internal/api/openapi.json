@@ -403,7 +403,7 @@
       "Command": {
         "description": "A command to one drone. PENDING until the agent confirms receipt, then DELIVERED until it reports a result; COMPLETED, FAILED and TIMED_OUT are final and never change again. Times are the server's, in UTC. On the commands stream it carries kind \"command\".",
         "type": "object",
-        "required": ["command_id", "drone_id", "type", "params", "status", "created_at", "expires_at", "delivered_at", "finished_at", "detail"],
+        "required": ["command_id", "drone_id", "type", "params", "status", "created_at", "expires_at", "delivered_at", "finished_at", "detail", "idempotency_key"],
         "properties": {
           "kind": { "type": "string", "enum": ["command"], "description": "On the commands stream only" },
           "command_id": { "type": "string", "format": "uuid" },
@@ -415,7 +415,8 @@
           "expires_at": { "type": "string", "format": "date-time", "description": "created_at + COMMAND_TIMEOUT: the command times out unless final by then" },
           "delivered_at": { "type": "string", "format": "date-time", "nullable": true, "description": "When the agent confirmed receipt" },
           "finished_at": { "type": "string", "format": "date-time", "nullable": true, "description": "When it reached its final state" },
-          "detail": { "type": "string", "nullable": true, "description": "The agent's reason, for a failure" }
+          "detail": { "type": "string", "nullable": true, "description": "The agent's reason, for a failure" },
+          "idempotency_key": { "type": "string", "nullable": true, "description": "The Idempotency-Key of the request that sent it, so the dashboard can match it to the click; null without one" }
         },
         "additionalProperties": false
       },

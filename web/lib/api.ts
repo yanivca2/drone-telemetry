@@ -14,6 +14,9 @@ export type Alert = components["schemas"]["Alert"];
 export type AlertPage = components["schemas"]["AlertPage"];
 export type AlertRule = components["schemas"]["AlertRule"];
 export type AlertQuery = NonNullable<operations["listAlerts"]["parameters"]["query"]>;
+export type Command = components["schemas"]["Command"];
+export type CommandRequest = components["schemas"]["CommandRequest"];
+export type CommandStatus = Command["status"];
 
 /** A request the server answered with an error: its RFC 9457 problem. */
 export class ApiError extends Error {
@@ -77,6 +80,23 @@ export class ApiClient {
     return (await this.get<{ rules: AlertRule[] }>("/api/alert-rules", {}, signal)).rules;
   }
 
+  /**
+   * Sends a command to a drone; the server answers at once with it Pending.
+   * key is the Idempotency-Key: a retry with the same key returns the first
+   * command instead of sending another.
+   */
+  sendCommand(droneId: string, command: CommandRequest, key: string, signal?: AbortSignal): Promise<Command> {
+    return this.request("POST", `/api/drones/${encodeURIComponent(droneId)}/commands`, {}, signal, {
+      body: command,
+      headers: { "Idempotency-Key": key },
+    });
+  }
+
+  /** A drone's newest commands, newest first. */
+  async droneCommands(droneId: string, limit = 20, signal?: AbortSignal): Promise<Command[]> {
+    return (await this.get<{ commands: Command[] }>(`/api/drones/${encodeURIComponent(droneId)}/commands`, { limit }, signal)).commands;
+  }
+
   /** Stored log lines (INFO and up), newest first. */
   logs(query: LogQuery = {}, signal?: AbortSignal): Promise<LogPage> {
     return this.get("/api/logs", query, signal);
@@ -86,12 +106,20 @@ export class ApiClient {
     return this.request("GET", path, query, signal);
   }
 
-  private async request<T>(method: "GET" | "POST", path: string, query: Record<string, string | number | boolean | undefined>, signal?: AbortSignal): Promise<T> {
+  private async request<T>(
+    method: "GET" | "POST",
+    path: string,
+    query: Record<string, string | number | boolean | undefined>,
+    signal?: AbortSignal,
+    send?: { body: unknown; headers?: Record<string, string> },
+  ): Promise<T> {
     const url = new URL(path, this.baseUrl);
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined && value !== "") url.searchParams.set(key, String(value));
     }
-    const res = await fetch(url, { method, signal, headers: { Accept: "application/json" } });
+    const headers: Record<string, string> = { Accept: "application/json", ...send?.headers };
+    if (send) headers["Content-Type"] = "application/json";
+    const res = await fetch(url, { method, signal, headers, body: send ? JSON.stringify(send.body) : undefined });
     if (!res.ok) throw new ApiError(res.status, await problemOf(res));
     return (await res.json()) as T;
   }

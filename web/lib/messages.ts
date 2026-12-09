@@ -5,7 +5,7 @@
  * crashing a view.
  */
 
-import type { Alert, DroneState, FleetSummary } from "./api";
+import type { Alert, Command, DroneState, FleetSummary } from "./api";
 import type { LogLine, TelemetryFrame } from "./live";
 import type { StreamName } from "./socket";
 
@@ -132,13 +132,44 @@ export function isAlertEvent(v: unknown): v is AlertEvent {
   return isObj(v) && v.kind === "alert" && alertEvents.includes(v.event as string) && isAlert(v);
 }
 
-/** Each stream's event data check. Streams the dashboard does not read yet take any object. */
+/** A command change on the commands stream: the command as it stands. */
+export type CommandEvent = Command & { kind: "command" };
+
+const commandTypes = ["RETURN_TO_BASE", "SET_REPORTING_INTERVAL"];
+const commandStatuses = ["PENDING", "DELIVERED", "COMPLETED", "FAILED", "TIMED_OUT"];
+const isNullableStr = (v: unknown) => v === null || isStr(v);
+
+/** A command, as the API and the commands stream send it. */
+export function isCommand(v: unknown): v is Command {
+  return (
+    isObj(v) &&
+    isStr(v.command_id) &&
+    isStr(v.drone_id) &&
+    commandTypes.includes(v.type as string) &&
+    isObj(v.params) &&
+    optional(v.params.interval_ms, isInt) &&
+    commandStatuses.includes(v.status as string) &&
+    isStr(v.created_at) &&
+    isStr(v.expires_at) &&
+    isNullableStr(v.delivered_at) &&
+    isNullableStr(v.finished_at) &&
+    isNullableStr(v.detail) &&
+    isNullableStr(v.idempotency_key)
+  );
+}
+
+/** A commands stream event. */
+export function isCommandEvent(v: unknown): v is CommandEvent {
+  return isObj(v) && v.kind === "command" && isCommand(v);
+}
+
+/** Each stream's event data check. */
 const eventData: Record<StreamName, (v: unknown) => boolean> = {
   logs: isLogLine,
   fleet: isFleetData,
   telemetry: isTelemetryFrame,
   alerts: isAlertEvent,
-  commands: isObj,
+  commands: isCommandEvent,
 };
 
 /** Whether data is a valid event of stream. */

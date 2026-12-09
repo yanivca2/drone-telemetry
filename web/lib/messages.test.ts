@@ -1,8 +1,8 @@
 import { describe, expect, test } from "vitest";
 
-import { alert } from "@/test/fixtures";
+import { alert, command } from "@/test/fixtures";
 
-import { isAlertEvent, isEventData, isFleetData } from "./messages";
+import { isAlertEvent, isCommandEvent, isEventData, isFleetData } from "./messages";
 
 const drone = { kind: "drone", drone_id: "drn-0001", status: "ONLINE", open_alerts: 1, version: "2026-12-09T10:00:00Z" };
 const summary = { kind: "summary", total: 3, online: 1, offline: 1, unknown: 1, open_alerts: 2, unacknowledged_alerts: 1, at: "2026-12-09T10:00:00Z" };
@@ -47,6 +47,38 @@ describe("alerts stream messages", () => {
       "alert",
     ]) {
       expect(isAlertEvent(bad)).toBe(false);
+    }
+  });
+});
+
+describe("commands stream messages", () => {
+  test("a command event is a command with kind command", () => {
+    const e = { ...command("c1"), kind: "command" };
+    expect(isCommandEvent(e)).toBe(true);
+    expect(isEventData("commands", e)).toBe(true);
+    const done = { ...e, status: "FAILED", type: "SET_REPORTING_INTERVAL", params: { interval_ms: 500 }, delivered_at: "x", finished_at: "y", detail: "expired", idempotency_key: "k" };
+    expect(isCommandEvent(done)).toBe(true);
+  });
+
+  test("anything else is refused", () => {
+    const e = { ...command("c1"), kind: "command" };
+    for (const bad of [
+      { ...e, kind: "alert" },
+      { ...e, command_id: 1 },
+      { ...e, drone_id: undefined },
+      { ...e, type: "LAND" },
+      { ...e, params: null },
+      { ...e, params: { interval_ms: 1.5 } },
+      { ...e, status: "DONE" },
+      { ...e, created_at: 0 },
+      { ...e, expires_at: undefined },
+      { ...e, delivered_at: undefined },
+      { ...e, finished_at: 5 },
+      { ...e, detail: undefined },
+      { ...e, idempotency_key: 1 },
+      "command",
+    ]) {
+      expect(isCommandEvent(bad)).toBe(false);
     }
   });
 });

@@ -93,4 +93,25 @@ describe("ApiClient", () => {
     await expect(client.drone("x")).rejects.toMatchObject({ status: 503, message: "HTTP 503" });
     fetchSpy.mockRestore();
   });
+
+  test("sends a command as JSON with its Idempotency-Key, and lists a drone's commands", async () => {
+    let got: { key: string | null; type: string | null; body: unknown; path: string } | undefined;
+    let limit: string | null = null;
+    msw.use(
+      http.post(`${BASE}/api/drones/:id/commands`, async ({ request, params }) => {
+        got = { key: request.headers.get("Idempotency-Key"), type: request.headers.get("Content-Type"), body: await request.json(), path: String(params.id) };
+        return HttpResponse.json({ command_id: "c1" }, { status: 202 });
+      }),
+      http.get(`${BASE}/api/drones/:id/commands`, ({ request }) => {
+        limit = new URL(request.url).searchParams.get("limit");
+        return HttpResponse.json({ commands: [{ command_id: "c1" }] });
+      }),
+    );
+    expect(await client.sendCommand("drn/1", { type: "SET_REPORTING_INTERVAL", params: { interval_ms: 500 } }, "k-1")).toEqual({ command_id: "c1" });
+    expect(got).toEqual({ key: "k-1", type: "application/json", body: { type: "SET_REPORTING_INTERVAL", params: { interval_ms: 500 } }, path: "drn/1" });
+    expect(await client.droneCommands("drn-0001")).toEqual([{ command_id: "c1" }]);
+    expect(limit).toBe("20");
+    await client.droneCommands("drn-0001", 5);
+    expect(limit).toBe("5");
+  });
 });
