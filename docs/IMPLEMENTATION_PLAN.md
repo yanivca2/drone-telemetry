@@ -263,7 +263,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   The agent gzips batches with pooled writers at `BestSpeed`. The server accepts `Content-Encoding: gzip`, rejects bodies over 1 MB compressed (`413`) and stops decompressing past 16 MB.
 
   *Done when:* a gzip-bomb test is rejected without memory growth. *Commit:* `feat: gzip batches with server-side size limits`
-- [ ] **E4.5 Retries and backoff**
+- [x] **E4.5 Retries and backoff**
 
   One request in flight per drone, 10 s timeout, exponential backoff with full jitter (250 ms up to 30 s), and `Retry-After` honoured. Items are committed only on `2xx`. A malformed-batch `4xx` is dropped and logged as CRITICAL. A retry resends identical bytes and `batch_seq`.
 

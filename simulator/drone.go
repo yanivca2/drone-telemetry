@@ -15,6 +15,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"os"
 	"os/exec"
@@ -88,6 +89,9 @@ func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 		cfg.Agent.SocketPath = filepath.Join(cfg.SocketDir, cfg.Agent.DroneID+".sock")
 	}
 	cfg.Agent.Logger = logger
+	if cfg.Agent.Jitter == nil {
+		cfg.Agent.Jitter = retryJitter(cfg.Seed, cfg.Agent.DroneID)
+	}
 	if cfg.Agent.Sensors == nil {
 		cfg.Agent.Sensors = newModelSensors(model.New(cfg.Agent.DroneID, cfg.Seed))
 	}
@@ -130,6 +134,16 @@ func kernelSeed(seed uint64, droneID string) uint64 {
 	_, _ = h.Write([]byte(droneID)) // hash writes never fail
 	return seed ^ h.Sum64()
 }
+
+// retryJitter returns a drone's source of retry jitter, seeded from SIM_SEED
+// and the drone ID like its kernel, but on its own stream, so a run replays
+// the same retry timing.
+func retryJitter(seed uint64, droneID string) func() float64 {
+	return rand.New(rand.NewPCG(kernelSeed(seed, droneID), retryJitterStream)).Float64 //nolint:gosec // simulation, not security
+}
+
+// retryJitterStream keeps retry jitter apart from other seeded randomness.
+const retryJitterStream = 0x7265747279 // "retry"
 
 // superviseGenerator runs the generator and restarts it after RestartDelay
 // whenever it exits, until ctx is done.

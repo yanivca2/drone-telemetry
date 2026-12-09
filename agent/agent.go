@@ -2,8 +2,9 @@
 // log records from the kernel's Unix socket, enriches them and ships them to
 // the central server, together with telemetry frames.
 //
-// Logs and frames wait in bounded priority rings (buffers), and the shipper
-// sends them in batches. There is no gzip or retrying yet.
+// Logs and frames wait in bounded priority rings (buffers). The shipper sends
+// them in gzipped batches, one request at a time, and resends a batch with
+// backoff until the server takes it.
 package agent
 
 import (
@@ -14,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -59,6 +61,11 @@ type Config struct {
 	// BATCH_MAX_WAIT).
 	BatchMaxItems, BatchMaxBytes int
 	BatchMaxWait                 time.Duration
+	// RetryBackoffBase and RetryBackoffMax bound the wait before resending a
+	// batch: a random time up to the base, doubling per attempt to the
+	// maximum (full jitter). Zero means the default: 250ms and 30s
+	// (RETRY_BACKOFF_BASE, RETRY_BACKOFF_MAX).
+	RetryBackoffBase, RetryBackoffMax time.Duration
 
 	// Optional.
 	// KernelSource, if set, opens the stream of kernel records in place of
@@ -67,8 +74,11 @@ type Config struct {
 	KernelSource    func(ctx context.Context) (io.ReadCloser, error)
 	OnKernelConnect func()       // called each time a kernel connection delivers its first record
 	HTTPClient      *http.Client // default: a new client
-	Clock           clock.Clock  // default: clock.Real()
-	Logger          *slog.Logger // default: slog.Default()
+	// Jitter returns a random number in [0, 1) for retry backoff; it is
+	// called from one goroutine. Default: math/rand/v2's Float64.
+	Jitter func() float64
+	Clock  clock.Clock  // default: clock.Real()
+	Logger *slog.Logger // default: slog.Default()
 }
 
 // Sensors reports the drone's physical state.
@@ -146,6 +156,8 @@ func New(cfg Config) (*Agent, error) {
 		return nil, errors.New("agent: ring sizes must not be negative")
 	case cfg.BatchMaxItems < 0 || cfg.BatchMaxBytes < 0 || cfg.BatchMaxWait < 0:
 		return nil, errors.New("agent: batch limits must not be negative")
+	case cfg.RetryBackoffBase < 0 || cfg.RetryBackoffMax < 0:
+		return nil, errors.New("agent: retry backoff must not be negative")
 	case cfg.RingLowDebugPct < 0 || cfg.RingLowDebugPct > 100:
 		return nil, fmt.Errorf("agent: RingLowDebugPct %d is outside 0–100", cfg.RingLowDebugPct)
 	}
@@ -178,6 +190,11 @@ func New(cfg Config) (*Agent, error) {
 	cfg.BatchMaxItems = cmp.Or(cfg.BatchMaxItems, DefaultBatchMaxItems)
 	cfg.BatchMaxBytes = cmp.Or(cfg.BatchMaxBytes, DefaultBatchMaxBytes)
 	cfg.BatchMaxWait = cmp.Or(cfg.BatchMaxWait, DefaultBatchMaxWait)
+	cfg.RetryBackoffBase = cmp.Or(cfg.RetryBackoffBase, DefaultRetryBackoffBase)
+	cfg.RetryBackoffMax = max(cmp.Or(cfg.RetryBackoffMax, DefaultRetryBackoffMax), cfg.RetryBackoffBase)
+	if cfg.Jitter == nil {
+		cfg.Jitter = mrand.Float64
+	}
 	return &Agent{
 		cfg:       cfg,
 		ingestURL: base.JoinPath("v1", "ingest").String(),

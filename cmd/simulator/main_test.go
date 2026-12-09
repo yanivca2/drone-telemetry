@@ -43,7 +43,8 @@ func TestLoadConfig(t *testing.T) {
 		cfg.LogLevel != "info" || cfg.SimSeed != 42 || cfg.DroneCount != 1000 || cfg.DroneIDOffset != 0 ||
 		cfg.CKernelDrones != nil || cfg.KernelLogRate != 5 || cfg.ControlAddr != ":9090" ||
 		cfg.RingHigh != 50000 || cfg.RingLow != 10000 || cfg.RingTelemetry != 600 || cfg.RingLowDebugPct != 80 ||
-		cfg.BatchMaxItems != 500 || cfg.BatchMaxBytes != 256<<10 || cfg.BatchMaxWait != time.Second {
+		cfg.BatchMaxItems != 500 || cfg.BatchMaxBytes != 256<<10 || cfg.BatchMaxWait != time.Second ||
+		cfg.RetryBackoffBase != 250*time.Millisecond || cfg.RetryBackoffMax != 30*time.Second {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if cfg, err := loadConfig(config.FromMap(map[string]string{"SIM_SEED": "7"})); err != nil || cfg.SimSeed != 7 {
@@ -81,6 +82,10 @@ func TestLoadConfig(t *testing.T) {
 	}
 	if _, err := loadConfig(config.FromMap(map[string]string{"TELEMETRY_INTERVAL": "0s"})); err == nil {
 		t.Fatal("bad interval accepted")
+	}
+	if _, err := loadConfig(config.FromMap(map[string]string{"RETRY_BACKOFF_BASE": "1m", "RETRY_BACKOFF_MAX": "30s"})); err == nil ||
+		!strings.Contains(err.Error(), "RETRY_BACKOFF_BASE") {
+		t.Fatalf("retry base above max: %v", err)
 	}
 	if _, err := loadConfig(config.FromMap(map[string]string{"KERNEL_RECONNECT_MIN": "10s", "KERNEL_RECONNECT_MAX": "2s"})); err == nil ||
 		!strings.Contains(err.Error(), "KERNEL_RECONNECT_MIN") {

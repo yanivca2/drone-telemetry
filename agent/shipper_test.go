@@ -53,7 +53,8 @@ func TestTakeFillsInPriorityOrderWithinTheLimits(t *testing.T) {
 		maxItems := rapid.IntRange(1, 100).Draw(t, "max items")
 		maxBytes := rapid.IntRange(1, 4000).Draw(t, "max bytes")
 
-		logs, frames, commit := b.take(maxItems, maxBytes)
+		tk := b.take(maxItems, maxBytes)
+		logs, frames, commit := tk.logs, tk.frames, tk.commit
 		// Rebuild the batch in fill order: high logs, frames, low logs.
 		nHigh := min(len(logs), len(highs))
 		var got []string
@@ -287,7 +288,8 @@ func TestAFullBatchStaysWithinMaxBytes(t *testing.T) {
 			b.pushFrame(contract.TelemetryFrame{Seq: int64(i), Status: contract.StatusFlying, LogsDropped: math.MaxInt64})
 		}
 		maxBytes := rapid.IntRange(1, 30000).Draw(t, "max bytes")
-		logs, frames, _ := b.take(DefaultBatchMaxItems, max(1, maxBytes-envelopeSize(droneID, bootID)))
+		tk := b.take(DefaultBatchMaxItems, max(1, maxBytes-envelopeSize(droneID, bootID)))
+		logs, frames := tk.logs, tk.frames
 		dropped := map[string]int64{}
 		for _, level := range allLevels {
 			dropped[level] = math.MaxInt64

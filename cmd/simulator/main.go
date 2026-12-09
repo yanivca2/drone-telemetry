@@ -52,9 +52,13 @@ type Config struct {
 	// BATCH_MAX_BYTES and BATCH_MAX_WAIT: a batch goes out at whichever comes first.
 	BatchMaxItems, BatchMaxBytes int
 	BatchMaxWait                 time.Duration
-	ControlAddr                  string // CONTROL_ADDR: control API address
-	LogLevel                     string // LOG_LEVEL: debug, info, warn or error
-	ReadyFile                    string // READY_FILE: if set, created once the simulator is ready (for health checks)
+	// RetryBackoffBase and RetryBackoffMax are RETRY_BACKOFF_BASE and
+	// RETRY_BACKOFF_MAX: a failed batch is resent after a random wait up to
+	// the base, doubling per attempt up to the maximum.
+	RetryBackoffBase, RetryBackoffMax time.Duration
+	ControlAddr                       string // CONTROL_ADDR: control API address
+	LogLevel                          string // LOG_LEVEL: debug, info, warn or error
+	ReadyFile                         string // READY_FILE: if set, created once the simulator is ready (for health checks)
 }
 
 func loadConfig(env *config.Env) (Config, error) {
@@ -77,6 +81,8 @@ func loadConfig(env *config.Env) (Config, error) {
 		BatchMaxItems:     env.Int("BATCH_MAX_ITEMS", agent.DefaultBatchMaxItems, 1),
 		BatchMaxBytes:     env.Bytes("BATCH_MAX_BYTES", agent.DefaultBatchMaxBytes),
 		BatchMaxWait:      env.Duration("BATCH_MAX_WAIT", agent.DefaultBatchMaxWait),
+		RetryBackoffBase:  env.Duration("RETRY_BACKOFF_BASE", agent.DefaultRetryBackoffBase),
+		RetryBackoffMax:   env.Duration("RETRY_BACKOFF_MAX", agent.DefaultRetryBackoffMax),
 		ControlAddr:       env.String("CONTROL_ADDR", ":9090"),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 		ReadyFile:         env.String("READY_FILE", ""),
@@ -104,6 +110,9 @@ func loadConfig(env *config.Env) (Config, error) {
 	err := errors.Join(env.Err(), cmdErr, cErr, rateErr)
 	if cfg.RingLowDebugPct > 100 {
 		err = errors.Join(err, fmt.Errorf("RING_LOW_DEBUG_PCT (%d) is above 100", cfg.RingLowDebugPct))
+	}
+	if cfg.RetryBackoffBase > cfg.RetryBackoffMax {
+		err = errors.Join(err, fmt.Errorf("RETRY_BACKOFF_BASE (%s) is above RETRY_BACKOFF_MAX (%s)", cfg.RetryBackoffBase, cfg.RetryBackoffMax))
 	}
 	if cfg.ReconnectMin > cfg.ReconnectMax {
 		err = errors.Join(err, fmt.Errorf("KERNEL_RECONNECT_MIN (%s) is above KERNEL_RECONNECT_MAX (%s)", cfg.ReconnectMin, cfg.ReconnectMax))
@@ -163,6 +172,8 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			BatchMaxItems:     cfg.BatchMaxItems,
 			BatchMaxBytes:     cfg.BatchMaxBytes,
 			BatchMaxWait:      cfg.BatchMaxWait,
+			RetryBackoffBase:  cfg.RetryBackoffBase,
+			RetryBackoffMax:   cfg.RetryBackoffMax,
 		},
 		Seed:         cfg.SimSeed,
 		KernelRate:   cfg.KernelLogRate,

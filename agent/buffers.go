@@ -167,7 +167,7 @@ func (b *buffers) pending() (n, bytes int) {
 // that would take the items past maxBytes (counting a comma per item). The
 // first item is always taken, however large, so one big item cannot stall
 // the drone. commit removes the taken items from their rings.
-func (b *buffers) take(maxItems, maxBytes int) (logs, frames []json.RawMessage, commit func()) {
+func (b *buffers) take(maxItems, maxBytes int) taken {
 	n, size, full := 0, 0, false
 	fits := func(data []byte) bool {
 		if full || n == maxItems || (n > 0 && size+len(data)+1 > maxBytes) {
@@ -183,23 +183,43 @@ func (b *buffers) take(maxItems, maxBytes int) (logs, frames []json.RawMessage, 
 	high, highAt := b.high.peek(nil, maxItems, fitsLog)
 	frameItems, framesAt := b.frames.peek(nil, maxItems, fitsFrame)
 	low, lowAt := b.low.peek(nil, maxItems, fitsLog)
-	frames = make([]json.RawMessage, len(frameItems))
+	frames := make([]json.RawMessage, len(frameItems))
+	t := taken{frames: frames, logs: make([]json.RawMessage, 0, len(high)+len(low)), levels: make([]string, 0, len(high)+len(low))}
 	for i, f := range frameItems {
 		frames[i] = f.json
+		t.logsDropped += f.logsDropped
 	}
-	logs = make([]json.RawMessage, 0, len(high)+len(low))
-	for _, l := range high {
-		logs = append(logs, l.json)
-	}
-	for _, l := range low {
-		logs = append(logs, l.json)
+	for _, l := range append(high, low...) {
+		t.logs, t.levels = append(t.logs, l.json), append(t.levels, l.level)
 	}
 	nh, nf, nl := uint64(len(high)), uint64(len(frames)), uint64(len(low))
-	return logs, frames, func() {
+	t.commit = func() {
 		b.high.commit(highAt + nh)
 		b.frames.commit(framesAt + nf)
 		b.low.commit(lowAt + nl)
 	}
+	return t
+}
+
+// taken is the content of one batch, peeked from the rings.
+type taken struct {
+	logs, frames []json.RawMessage
+	levels       []string // each log's level
+	logsDropped  int64    // the frames' logs_dropped, summed
+	commit       func()   // removes the items from their rings
+}
+
+// countRejected counts the items of a batch the server refused as dropped;
+// like a lost frame, a refused frame hands its logs_dropped on to the next.
+func (b *buffers) countRejected(t taken) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, level := range t.levels {
+		b.dropped[level]++
+		b.sinceFrame++
+	}
+	b.framesDropped += int64(len(t.frames))
+	b.sinceFrame += t.logsDropped
 }
 
 // droppedLogs returns the logs dropped so far, per level.

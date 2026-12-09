@@ -7,11 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
+	"drone-telemetry/internal/clock"
 	"drone-telemetry/internal/contract"
 )
 
@@ -20,6 +23,12 @@ const (
 	DefaultBatchMaxItems = 500
 	DefaultBatchMaxBytes = 256 << 10
 	DefaultBatchMaxWait  = time.Second
+)
+
+// Retry defaults (RETRY_BACKOFF_BASE, RETRY_BACKOFF_MAX).
+const (
+	DefaultRetryBackoffBase = 250 * time.Millisecond
+	DefaultRetryBackoffMax  = 30 * time.Second
 )
 
 // wireBatch is a batch as sent: contract.Batch with its items already encoded.
@@ -57,9 +66,10 @@ func envelopeSize(droneID, bootID string) int {
 func (a *Agent) sendLoop(ctx context.Context) {
 	maxItems, maxWait := a.cfg.BatchMaxItems, a.cfg.BatchMaxWait
 	itemBytes := max(1, a.cfg.BatchMaxBytes-envelopeSize(a.cfg.DroneID, a.bootID))
-	timer := a.cfg.Clock.NewTimer(maxWait)
-	timer.Stop()
-	armed := false
+	// The flush timer is made the first time it is needed, so an idle shipper
+	// holds no timer.
+	var timer clock.Timer
+	var timerC <-chan time.Time // nil while the timer is not armed
 	var batchSeq int64
 	var lastFlush time.Time
 	for {
@@ -67,9 +77,9 @@ func (a *Agent) sendLoop(ctx context.Context) {
 		now := a.cfg.Clock.Now()
 		due := lastFlush.Add(maxWait)
 		if n > 0 && (n >= maxItems || size+n > itemBytes || !now.Before(due)) {
-			if armed {
+			if timerC != nil {
 				timer.Stop()
-				armed = false
+				timerC = nil
 			}
 			lastFlush = now
 			if !a.flush(ctx, batchSeq, maxItems, itemBytes) {
@@ -78,9 +88,13 @@ func (a *Agent) sendLoop(ctx context.Context) {
 			batchSeq++
 			continue
 		}
-		if n > 0 && !armed {
-			timer.Reset(due.Sub(now))
-			armed = true
+		if n > 0 && timerC == nil {
+			if timer == nil {
+				timer = a.cfg.Clock.NewTimer(due.Sub(now))
+			} else {
+				timer.Reset(due.Sub(now))
+			}
+			timerC = timer.C()
 		}
 		if a.onShipperIdle != nil {
 			a.onShipperIdle(n)
@@ -89,34 +103,86 @@ func (a *Agent) sendLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-a.bufs.ready:
-		case <-timer.C():
-			armed = false
+		case <-timerC:
+			timerC = nil
 		}
 	}
 }
 
-// flush takes the next batch from the buffers and posts it. It returns false
-// if ctx ended during the post.
+// flush takes the next batch from the buffers and posts it until the server
+// takes it, resending the same bytes with the same batch_seq. It returns
+// false if ctx ended first.
+//
+// The server's answer decides what happens (edge design, "Retries"):
+//   - 2xx: the items leave their rings.
+//   - 429 or 503: wait Retry-After if given, else back off, and resend.
+//   - a network error, a timeout or another 5xx: back off and resend.
+//   - another 4xx (a malformed batch): drop the batch, count its items as
+//     dropped and log a CRITICAL agent event, so one bad batch cannot block
+//     the drone forever.
+//
+// Backoff is exponential with full jitter, from RetryBackoffBase doubling to
+// RetryBackoffMax, so a fleet does not retry in lockstep after an outage.
 func (a *Agent) flush(ctx context.Context, batchSeq int64, maxItems, itemBytes int) bool {
-	logs, frames, commit := a.bufs.take(maxItems, itemBytes)
-	body, err := json.Marshal(wireBatch{
+	t := a.bufs.take(maxItems, itemBytes)
+	body, _ := json.Marshal(wireBatch{ //nolint:errchkjson // the items are JSON from json.Marshal, so this cannot fail.
 		V: contract.Version, DroneID: a.cfg.DroneID, BootID: a.bootID, BatchSeq: batchSeq,
-		Dropped: a.bufs.droppedLogs(), Logs: logs, Telemetry: frames,
+		Dropped: a.bufs.droppedLogs(), Logs: t.logs, Telemetry: t.frames,
 	})
-	if err == nil {
-		err = a.post(ctx, gzipBody(body))
+	body = gzipBody(body)
+	items := len(t.logs) + len(t.frames)
+	for attempt := 0; ; attempt++ {
+		res := a.post(ctx, body)
+		switch {
+		case ctx.Err() != nil:
+			return false
+		case res.err == nil && res.status/100 == 2:
+			if attempt > 0 {
+				a.log.Info("ingest recovered", "batch_seq", batchSeq, "attempts", attempt+1)
+			}
+			a.logsSent.Add(int64(len(t.logs)))
+			a.framesSent.Add(int64(len(t.frames)))
+			t.commit()
+			return true
+		case res.err == nil && res.status/100 == 4 &&
+			res.status != http.StatusTooManyRequests && res.status != http.StatusRequestTimeout:
+			a.log.Error("ingest rejected the batch; dropped", "batch_seq", batchSeq, "status", res.status, "items", items)
+			a.bufs.countRejected(t)
+			t.commit()
+			a.agentLog(contract.LevelCritical, fmt.Sprintf("batch %d rejected by the server (%d); %d items dropped", batchSeq, res.status, items))
+			return true
+		}
+		// Retry-After raises the wait but never lowers it below the jittered
+		// backoff, so "Retry-After: 0" from a proxy cannot make a fleet retry
+		// in a tight loop; either way the wait stops at RetryBackoffMax.
+		wait := a.backoff(attempt)
+		if res.hasRetryAfter {
+			wait = min(max(wait, res.retryAfter), a.cfg.RetryBackoffMax)
+		}
+		level := slog.LevelDebug
+		if attempt == 0 {
+			level = slog.LevelWarn
+		}
+		a.log.Log(ctx, level, "ingest failed; retrying", "batch_seq", batchSeq, "attempt", attempt+1, "wait", wait,
+			"status", res.status, "err", res.err)
+		timer := a.cfg.Clock.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false
+		case <-timer.C():
+		}
 	}
-	switch {
-	case err == nil:
-		a.logsSent.Add(int64(len(logs)))
-		a.framesSent.Add(int64(len(frames)))
-	case ctx.Err() != nil:
-		return false
-	default:
-		a.log.Warn("ingest failed; batch dropped", "batch_seq", batchSeq, "items", len(logs)+len(frames), "err", err)
+}
+
+// backoff returns the wait before retry number attempt+1: a random duration
+// up to RetryBackoffBase × 2^attempt, capped at RetryBackoffMax (full jitter).
+func (a *Agent) backoff(attempt int) time.Duration {
+	ceiling, base := a.cfg.RetryBackoffMax, a.cfg.RetryBackoffBase
+	if attempt < 63 && base <= ceiling>>attempt { // base << attempt fits under the maximum, without overflow
+		ceiling = base << attempt
 	}
-	commit()
-	return true
+	return time.Duration(a.cfg.Jitter() * float64(ceiling))
 }
 
 // gzipWriters reuses gzip writers, which are costly to create, across batches.
@@ -138,24 +204,54 @@ func gzipBody(body []byte) []byte {
 	return buf.Bytes()
 }
 
+// postResult is the outcome of one post: an error, or the server's status
+// and its Retry-After, if it sent a readable one.
+type postResult struct {
+	err           error
+	status        int
+	retryAfter    time.Duration
+	hasRetryAfter bool
+}
+
+func (r postResult) String() string {
+	if r.err != nil {
+		return r.err.Error()
+	}
+	return fmt.Sprintf("server answered %d %s", r.status, http.StatusText(r.status))
+}
+
 // post sends a gzipped batch.
-func (a *Agent) post(ctx context.Context, body []byte) error {
+func (a *Agent) post(ctx context.Context, body []byte) postResult {
 	ctx, cancel := context.WithTimeout(ctx, a.cfg.RequestTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.ingestURL, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return postResult{err: err}
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Content-Encoding", "gzip")
 	resp, err := a.cfg.HTTPClient.Do(req)
 	if err != nil {
-		return err
+		return postResult{err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("server answered %s", resp.Status)
+	res := postResult{status: resp.StatusCode}
+	res.retryAfter, res.hasRetryAfter = parseRetryAfter(resp.Header.Get("Retry-After"), a.cfg.Clock.Now())
+	return res
+}
+
+// parseRetryAfter reads a Retry-After header: delay seconds or an HTTP date.
+// ok is false when the header is absent or unreadable.
+func parseRetryAfter(v string, now time.Time) (d time.Duration, ok bool) {
+	if v == "" {
+		return 0, false
 	}
-	return nil
+	if secs, err := strconv.ParseInt(v, 10, 64); err == nil && secs >= 0 {
+		return time.Duration(min(secs, math.MaxInt64/int64(time.Second))) * time.Second, true
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return max(at.Sub(now), 0), true
+	}
+	return 0, false
 }

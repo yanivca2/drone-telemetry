@@ -438,3 +438,20 @@ func TestKernelSeedsDifferPerDroneAndSeed(t *testing.T) {
 		t.Fatalf("got %d distinct kernel seeds for 2 drones x 2 seeds", len(seeds))
 	}
 }
+
+// Retry jitter replays for the same SIM_SEED and drone, and differs between drones.
+func TestRetryJitterIsSeededPerDrone(t *testing.T) {
+	sequence := func(seed uint64, id string) []float64 {
+		j := retryJitter(seed, id)
+		return []float64{j(), j(), j()}
+	}
+	a, again, other := sequence(42, "drn-0001"), sequence(42, "drn-0001"), sequence(42, "drn-0002")
+	if !slices.Equal(a, again) || slices.Equal(a, other) {
+		t.Fatalf("drn-0001: %v then %v; drn-0002: %v", a, again, other)
+	}
+	for _, v := range a {
+		if v < 0 || v >= 1 {
+			t.Fatalf("jitter %v outside [0, 1)", v)
+		}
+	}
+}

@@ -85,7 +85,9 @@ func (s *scriptedSensors) readTimes() []time.Time {
 type ingestServer struct {
 	mu      sync.Mutex
 	batches []contract.Batch
+	raw     [][]byte // each request's body as sent (gzipped)
 	status  int
+	replies []reply // answered in turn, before falling back to status
 	url     string
 	gate    chan struct{} // while set, requests wait for it to close
 	held    chan struct{} // receives a signal when a request starts waiting
@@ -106,6 +108,8 @@ func newIngestServer(t *testing.T) *ingestServer {
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
+		raw, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(raw))
 		body, err := testutil.ReadBody(r)
 		if err != nil {
 			http.Error(w, "invalid gzip", http.StatusBadRequest)
@@ -117,10 +121,22 @@ func newIngestServer(t *testing.T) *ingestServer {
 			return
 		}
 		s.mu.Lock()
-		s.batches = append(s.batches, decoded.Batch)
-		status := s.status
+		s.batches, s.raw = append(s.batches, decoded.Batch), append(s.raw, raw)
+		rep := reply{status: s.status}
+		if len(s.replies) > 0 {
+			rep, s.replies = s.replies[0], s.replies[1:]
+		}
 		s.mu.Unlock()
-		w.WriteHeader(status)
+		if rep.delay > 0 {
+			select {
+			case <-time.After(rep.delay):
+			case <-r.Context().Done():
+			}
+		}
+		if rep.retryAfter != "" {
+			w.Header().Set("Retry-After", rep.retryAfter)
+		}
+		w.WriteHeader(rep.status)
 	}))
 	t.Cleanup(srv.Close)
 	s.url = srv.URL
@@ -131,6 +147,27 @@ func (s *ingestServer) received() []contract.Batch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]contract.Batch(nil), s.batches...)
+}
+
+// reply is a scripted answer of the ingest server.
+type reply struct {
+	status     int
+	retryAfter string        // Retry-After header, if set
+	delay      time.Duration // real time to wait before answering
+}
+
+// script makes the server answer the next requests with replies, in turn.
+func (s *ingestServer) script(replies ...reply) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.replies = append(s.replies, replies...)
+}
+
+// bodies returns every request's body as sent.
+func (s *ingestServer) bodies() [][]byte {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([][]byte(nil), s.raw...)
 }
 
 // hold makes requests wait until release.
@@ -551,22 +588,29 @@ func TestKernelLogsBeforeTheFirstFrameCarryTheStartLocation(t *testing.T) {
 	}
 }
 
-func TestAgentKeepsGoingWhenTheServerFails(t *testing.T) {
+func TestAgentResendsABatchTheServerFailed(t *testing.T) {
 	h := startAgent(t)
 	h.server.setStatus(http.StatusInternalServerError)
 	conn := h.accept(t)
-	if _, err := conn.Write(encodeRecord(time.Unix(1, 0), 1, 0, 1, "lost")); err != nil {
+	if _, err := conn.Write(encodeRecord(time.Unix(1, 0), 1, 0, 1, "retried")); err != nil {
 		t.Fatal(err)
 	}
 	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == 1 })
 
 	h.server.setStatus(http.StatusAccepted)
-	if _, err := conn.Write(encodeRecord(time.Unix(2, 0), 1, 0, 2, "delivered")); err != nil {
+	h.clock.WaitForWaiters(t, 2, 2*time.Second) // the telemetry ticker and the retry timer
+	h.clock.Advance(DefaultRetryBackoffBase)    // the first wait is at most the base
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == 2 })
+	if _, err := conn.Write(encodeRecord(time.Unix(2, 0), 1, 0, 2, "next")); err != nil {
 		t.Fatal(err)
 	}
-	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == 2 })
-	if b := h.server.received()[1]; b.BatchSeq != 1 || b.Logs[0].Message != "delivered" {
-		t.Fatalf("second batch = %+v", b)
+	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == 3 })
+	got := h.server.received()
+	if got[1].BatchSeq != 0 || got[1].Logs[0].Message != "retried" || got[2].BatchSeq != 1 || got[2].Logs[0].Message != "next" {
+		t.Fatalf("batches = %+v", got)
+	}
+	if h.agent.LogsSent() != 2 {
+		t.Fatalf("logs sent = %d", h.agent.LogsSent())
 	}
 }
 
@@ -632,7 +676,8 @@ func TestShipperTakesHighThenTelemetryThenLow(t *testing.T) {
 	a.enqueueLog(&Event{Level: contract.LevelCritical})
 	var order []string
 	for {
-		logs, frames, commit := a.bufs.take(1, 1<<20)
+		tk := a.bufs.take(1, 1<<20)
+		logs, frames, commit := tk.logs, tk.frames, tk.commit
 		switch {
 		case len(frames) == 1:
 			order = append(order, "telemetry")
@@ -659,6 +704,7 @@ func TestNewChecksTheConfig(t *testing.T) {
 		"drone":    func(c *Config) { c.DroneID = "" },
 		"ring":     func(c *Config) { c.RingLow = -1 },
 		"batch":    func(c *Config) { c.BatchMaxWait = -time.Second },
+		"retry":    func(c *Config) { c.RetryBackoffBase = -time.Second },
 		"pct low":  func(c *Config) { c.RingLowDebugPct = -1 },
 		"pct high": func(c *Config) { c.RingLowDebugPct = 101 },
 		"socket":   func(c *Config) { c.SocketPath = "" },
@@ -857,12 +903,12 @@ func TestPostReportsEachKindOfFailure(t *testing.T) {
 	}
 	ok := []byte(`{"v":1,"drone_id":"d","boot_id":"b","batch_seq":0}`)
 
-	if err := a.post(t.Context(), ok); err == nil {
+	if res := a.post(t.Context(), ok); res.err == nil {
 		t.Error("post to a stopped server succeeded")
 	}
 
 	a.ingestURL = "http://bad host/"
-	if err := a.post(t.Context(), ok); err == nil {
+	if res := a.post(t.Context(), ok); res.err == nil {
 		t.Error("post to an invalid URL succeeded")
 	}
 }
