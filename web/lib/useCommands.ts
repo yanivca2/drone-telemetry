@@ -25,8 +25,16 @@ export type Commands = ReadonlyMap<string, Command>;
  */
 const progress: Record<Command["status"], number> = { PENDING: 0, DELIVERED: 1, COMPLETED: 2, FAILED: 2, TIMED_OUT: 2 };
 
-/** Whether incoming should replace have. */
-const replaces = (incoming: Command, have: Command | undefined) => !have || progress[incoming.status] > progress[have.status];
+/** When a late result came, as a number (times are compared parsed: their text forms vary). */
+const lateAt = (c: Command) => (c.late_result ? Date.parse(c.late_result.received_at) : -Infinity);
+
+/**
+ * Whether incoming should replace have: further along, or as far with a
+ * late result kept since (the server keeps the latest: a result replaces a
+ * receipt, a failure a completion).
+ */
+const replaces = (incoming: Command, have: Command | undefined) =>
+  !have || progress[incoming.status] > progress[have.status] || (incoming.status === have.status && lateAt(incoming) > lateAt(have));
 
 /** Newest first: by creation, then by ID (time-ordered). */
 export const newestFirst = (a: Command, b: Command) => b.created_at.localeCompare(a.created_at) || b.command_id.localeCompare(a.command_id);

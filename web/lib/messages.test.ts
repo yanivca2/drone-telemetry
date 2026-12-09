@@ -58,6 +58,8 @@ describe("commands stream messages", () => {
     expect(isEventData("commands", e)).toBe(true);
     const done = { ...e, status: "FAILED", type: "SET_REPORTING_INTERVAL", params: { interval_ms: 500 }, delivered_at: "x", finished_at: "y", detail: "expired", idempotency_key: "k" };
     expect(isCommandEvent(done)).toBe(true);
+    const late = { ...e, status: "TIMED_OUT", late_result: { state: "failed", detail: "expired", received_at: "z" } };
+    expect(isCommandEvent(late)).toBe(true);
   });
 
   test("anything else is refused", () => {
@@ -76,6 +78,10 @@ describe("commands stream messages", () => {
       { ...e, finished_at: 5 },
       { ...e, detail: undefined },
       { ...e, idempotency_key: 1 },
+      { ...e, late_result: undefined },
+      { ...e, late_result: { state: "done", received_at: "z" } },
+      { ...e, late_result: { state: "completed" } },
+      { ...e, late_result: { state: "completed", received_at: "z", detail: 1 } },
       "command",
     ]) {
       expect(isCommandEvent(bad)).toBe(false);

@@ -357,7 +357,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			return store.AlertStatus(ctx, pool, id)
 		},
 		commands: commands.New(commands.Config{
-			Store: store.Commands{Pool: pool}, Publisher: broker, Timeout: cfg.CommandTimeout,
+			Store: store.Commands{DB: pool}, Publisher: broker, Timeout: cfg.CommandTimeout,
 			PollWait: cfg.CommandPollWait, MaxPollWait: cfg.CommandPollMax, QueryTimeout: cfg.APIDBTimeout,
 			SweepInterval: cfg.CommandSweep, Clock: clock.Real(), Logger: logger,
 		}),

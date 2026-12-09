@@ -190,8 +190,22 @@ function StatusDetail({ command: c, sentAt }: { command: Command; sentAt?: numbe
       return <>in {fmtSeconds(seconds(c.created_at, c.finished_at ?? c.created_at))}</>;
     case "FAILED":
       return <>{c.detail ?? "no reason given"}</>;
-    case "TIMED_OUT":
-      return <>No final answer from the drone within {Math.round(seconds(c.created_at, c.expires_at))} s</>;
+    case "TIMED_OUT": {
+      const late = c.late_result;
+      return (
+        <>
+          No final answer from the drone within {Math.round(seconds(c.created_at, c.expires_at))} s
+          {late && (
+            <>
+              ; drone reported {late.state}
+              {Date.parse(late.received_at) >= Date.parse(c.expires_at) ? ` ${fmtSeconds(seconds(c.expires_at, late.received_at))}` : ""} after the
+              deadline
+              {late.detail ? ` (${late.detail})` : ""}
+            </>
+          )}
+        </>
+      );
+    }
   }
 }
 

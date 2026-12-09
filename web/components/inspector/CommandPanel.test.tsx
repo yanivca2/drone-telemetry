@@ -373,6 +373,38 @@ describe("CommandPanel", () => {
     await waitFor(() => expect(rowTexts()[0]).toBe("Return to BasePendingwaiting 3 s"));
   });
 
+  test("a Timed Out command shows a late result, as it comes", async () => {
+    serve(() => [command("c1", { status: "TIMED_OUT", finished_at: t(30) })]);
+    const { send } = await renderPanel();
+    await screen.findByRole("list", { name: "Commands" });
+    expect(rowTexts()).toEqual(["Return to BaseTimed outNo final answer from the drone within 30 s"]);
+    act(() => send(command("c1", { status: "TIMED_OUT", finished_at: t(30), late_result: { state: "completed", received_at: "2026-12-09T10:00:30.400Z" } })));
+    await waitFor(() =>
+      expect(rowTexts()).toEqual(["Return to BaseTimed outNo final answer from the drone within 30 s; drone reported completed 0.4 s after the deadline"]),
+    );
+    act(() => send(command("c1", { status: "TIMED_OUT", finished_at: t(30) }))); // an older copy: no going back
+    act(() => send(command("c1", { status: "TIMED_OUT", finished_at: t(30), late_result: { state: "received", received_at: "2026-12-09T10:00:30.1Z" } }))); // older
+    await new Promise((r) => setTimeout(r, 20));
+    expect(rowTexts()[0]).toMatch(/drone reported completed 0.4 s after the deadline$/);
+    // A later late report the server kept in its place replaces it, its time written another way.
+    act(() => send(command("c1", { status: "TIMED_OUT", finished_at: t(30), late_result: { state: "failed", detail: "expired", received_at: "2026-12-09T10:00:45.000000+00:00" } })));
+    await waitFor(() => expect(rowTexts()[0]).toMatch(/drone reported failed 15 s after the deadline \(expired\)$/));
+  });
+
+  test("a late result without its time still says what came", async () => {
+    serve(() => [command("c1", { status: "TIMED_OUT", finished_at: t(30), late_result: { state: "completed", received_at: "0001-01-01T00:00:00Z" } })]);
+    await renderPanel();
+    await screen.findByRole("list", { name: "Commands" });
+    expect(rowTexts()[0]).toMatch(/drone reported completed after the deadline$/);
+  });
+
+  test("a late failure shows its reason", async () => {
+    serve(() => [command("c1", { status: "TIMED_OUT", finished_at: t(30), late_result: { state: "failed", detail: "expired", received_at: t(42) } })]);
+    await renderPanel();
+    await screen.findByRole("list", { name: "Commands" });
+    expect(rowTexts()[0]).toMatch(/drone reported failed 12 s after the deadline \(expired\)$/);
+  });
+
   test("shows at most the 20 newest commands", async () => {
     serve(() => Array.from({ length: 25 }, (_, i) => command(`c${String(i).padStart(2, "0")}`, { created_at: t(i) })));
     await renderPanel();

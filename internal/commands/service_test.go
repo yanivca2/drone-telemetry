@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -14,9 +15,12 @@ import (
 	"drone-telemetry/internal/testutil"
 )
 
-// memStore is a Store in memory, keeping idempotency keys per drone.
+// memStore is a Store in memory, keeping idempotency keys per drone. Like
+// the database, it has its own clock (now; the service's clock by
+// default), which sets command times and decides deadlines.
 type memStore struct {
 	mu    sync.Mutex
+	now   func() time.Time
 	cmds  []Command
 	err   error
 	looks int // Pending calls
@@ -25,7 +29,14 @@ type memStore struct {
 	moveErr, lateErr, sweepErr error
 }
 
-func (m *memStore) Create(_ context.Context, c Command) (Command, bool, error) {
+func (m *memStore) clock() time.Time {
+	if m.now == nil {
+		return t0
+	}
+	return m.now().UTC()
+}
+
+func (m *memStore) Create(_ context.Context, c Command, timeout time.Duration) (Command, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.err != nil {
@@ -38,6 +49,8 @@ func (m *memStore) Create(_ context.Context, c Command) (Command, bool, error) {
 			return m.cmds[i], false, nil
 		}
 	}
+	c.CreatedAt = m.clock()
+	c.ExpiresAt = c.CreatedAt.Add(timeout)
 	m.cmds = append(m.cmds, c)
 	return c, true, nil
 }
@@ -65,7 +78,7 @@ func (m *memStore) Recent(_ context.Context, droneID string, limit int) ([]Comma
 	return out, m.err
 }
 
-func (m *memStore) Pending(_ context.Context, droneID string, now time.Time) ([]Command, error) {
+func (m *memStore) Pending(_ context.Context, droneID string) ([]Command, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.looks++
@@ -74,57 +87,63 @@ func (m *memStore) Pending(_ context.Context, droneID string, now time.Time) ([]
 	}
 	var out []Command
 	for _, c := range m.cmds {
-		if c.DroneID == droneID && c.Status == StatusPending && c.ExpiresAt.After(now) {
+		if c.DroneID == droneID && c.Status == StatusPending && c.ExpiresAt.After(m.clock()) {
 			out = append(out, c)
 		}
 	}
 	return out, nil
 }
 
-func (m *memStore) Move(_ context.Context, id, droneID string, to Status, at time.Time, detail string) (Command, bool, error) {
+func (m *memStore) Move(_ context.Context, id, droneID string, to Status, detail string) (Command, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.moveErr != nil {
 		return Command{}, false, m.moveErr
 	}
+	now := m.clock()
 	for i := range m.cmds {
 		c := &m.cmds[i]
-		if c.ID != id || c.DroneID != droneID || !Move(c.Status, to) {
+		if c.ID != id || c.DroneID != droneID || !Move(c.Status, to) || !c.ExpiresAt.After(now) {
 			continue
 		}
 		c.Status = to
 		if to == StatusDelivered {
-			c.DeliveredAt = at
+			c.DeliveredAt = now
 		} else {
-			c.FinishedAt, c.Detail = at, detail
+			c.FinishedAt, c.Detail = now, detail
 		}
 		return *c, true, nil
 	}
 	return Command{}, false, nil
 }
 
-func (m *memStore) RecordLate(_ context.Context, id, state string, report []byte) (bool, error) {
+func (m *memStore) RecordLate(_ context.Context, id, state string, report []byte) (Command, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.lateErr != nil {
-		return false, m.lateErr
+		return Command{}, false, m.lateErr
 	}
 	if m.late == nil {
 		m.late, m.lateState = map[string]string{}, map[string]string{}
 	}
 	if old, ok := m.lateState[id]; ok && (old == state || state == "received") {
-		return false, nil
+		return Command{}, false, nil
 	}
 	m.late[id], m.lateState[id] = string(report), state
-	return true, nil
+	i := slices.IndexFunc(m.cmds, func(x Command) bool { return x.ID == id })
+	var r struct{ Detail string }
+	_ = json.Unmarshal(report, &r)
+	m.cmds[i].LateResult = &LateResult{State: state, Detail: r.Detail, ReceivedAt: m.clock()}
+	return m.cmds[i], true, nil
 }
 
-func (m *memStore) Sweep(_ context.Context, now time.Time) ([]Command, error) {
+func (m *memStore) Sweep(_ context.Context) ([]Command, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.sweepErr != nil {
 		return nil, m.sweepErr
 	}
+	now := m.clock()
 	var out []Command
 	for i := range m.cmds {
 		c := &m.cmds[i]
@@ -162,6 +181,9 @@ var t0 = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 
 func newService(st Store, pub Publisher) (*Service, *testutil.FakeClock) {
 	clk := testutil.NewFakeClock(t0)
+	if m, ok := st.(*memStore); ok && m.now == nil {
+		m.now = clk.Now // the store's clock, kept in step with the service's in tests
+	}
 	return New(Config{Store: st, Publisher: pub, Timeout: 30 * time.Second, Clock: clk}), clk
 }
 

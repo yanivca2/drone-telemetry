@@ -15,6 +15,7 @@ export function alert(id: string, over: Partial<Alert> = {}): Alert {
 export function command(id: string, over: Partial<Command> = {}): Command {
   return {
     command_id: id, drone_id: "drn-0001", type: "RETURN_TO_BASE", params: {}, status: "PENDING",
-    created_at: v(0), expires_at: v(30), delivered_at: null, finished_at: null, detail: null, idempotency_key: null, ...over,
+    created_at: v(0), expires_at: v(30), delivered_at: null, finished_at: null, detail: null, idempotency_key: null,
+    late_result: null, ...over,
   };
 }

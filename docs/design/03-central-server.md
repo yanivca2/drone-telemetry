@@ -161,34 +161,35 @@ rules:
 
 ## Command service
 
-A command stays Pending until the agent confirms receipt, then Delivered until the agent reports a result. It becomes Timed Out if neither happens by its deadline. Once a command reaches a final state, it never changes again.
+A command stays Pending until the agent confirms receipt, then Delivered until the agent reports a result. It becomes Timed Out if neither happens before its deadline. Once a command reaches a final state, it never changes again. The database's clock (`now()`) sets every command time and decides every deadline, so the report updates and the sweeper always agree on whether one has passed.
 
 &#91;embedded content: command lifecycle · 2 open states, 3 final states\]
 
 **Lifecycle**
 
-1. **Create.** `POST /api/drones/{id}/commands` validates the type and parameters, inserts a `PENDING` row with `expires_at = now + COMMAND_TIMEOUT`, publishes it, and answers `202`. Commands to an Offline drone are accepted; the dashboard warns that they may time out.
+1. **Create.** `POST /api/drones/{id}/commands` validates the type and parameters, inserts a `PENDING` row with `created_at = now()` and `expires_at = now() + COMMAND_TIMEOUT`, publishes it, and answers `202`. Commands to an Offline drone are accepted; the dashboard warns that they may time out.
 2. **Deliver.** The agent's long-poll returns the drone's unexpired `PENDING` commands, oldest first, at once if there are any; otherwise it waits up to `wait` (at most `COMMAND_POLL_MAX_WAIT`; `COMMAND_POLL_WAIT` if not given) and answers with an empty list. A new command wakes a waiting long-poll through an in-memory signal channel per drone. When shutdown begins, waiting long-polls answer at once with an empty list, so they never hold it up. Handing a command out does *not* change its state: on a flaky network the response can be lost, so only the agent's `received` report counts.
-3. **Report.** The agent's result posts move the command forward with guarded updates. A repeat or a late result matches zero rows and changes nothing.
+3. **Report.** The agent's result posts move the command forward with guarded updates, and only before its deadline. A repeat or a late result matches zero rows and changes nothing.
 4. **Sweep.** Every `COMMAND_SWEEP_INTERVAL` (1 s), open commands whose `expires_at` has come become `TIMED_OUT`.
 
 ```sql
--- $now is the server's clock, which also set expires_at
 -- receipt
-UPDATE commands SET status = 'DELIVERED', delivered_at = $now
- WHERE command_id = $1 AND drone_id = $2 AND status = 'PENDING';
+UPDATE commands SET status = 'DELIVERED', delivered_at = now()
+ WHERE command_id = $1 AND drone_id = $2 AND status = 'PENDING'
+   AND expires_at > now();
 
 -- result (receipt may have been lost, so PENDING is allowed too)
-UPDATE commands SET status = $3, finished_at = $now, result = $4
- WHERE command_id = $1 AND drone_id = $2 AND status IN ('PENDING', 'DELIVERED');
+UPDATE commands SET status = $3, finished_at = now(), result = $4
+ WHERE command_id = $1 AND drone_id = $2 AND status IN ('PENDING', 'DELIVERED')
+   AND expires_at > now();
 
 -- timeout sweeper
-UPDATE commands SET status = 'TIMED_OUT', finished_at = $now
- WHERE status IN ('PENDING', 'DELIVERED') AND expires_at <= $now
+UPDATE commands SET status = 'TIMED_OUT', finished_at = now()
+ WHERE status IN ('PENDING', 'DELIVERED') AND expires_at <= now()
  RETURNING …;
 ```
 
-A report that matches zero rows changes nothing. If it repeats what already happened (the same report again, or a receipt after the result) it is only counted as a repeat; if it reaches a command that ended otherwise (Timed Out, or finished with the other result) it is a late result, stored in `late_result` for debugging and counted in `command_late_results_total`. A repeat publishes the command again as it stands (its first copy's move may have committed with the answer lost), and a late result is kept and counted once, however many copies arrive; a receipt never replaces a kept result. Either way the agent gets `200`, so it stops sending it; a report for a command its drone does not have gets `404`. The direct post's body is a report with the format version, `{"v": 1, "command_id", "state", "timestamp", "detail"}`. Every successful transition is published on the `commands` stream.
+A report that matches zero rows changes nothing. If it repeats what already happened (the same report again, or a receipt after the result) it is only counted as a repeat. Otherwise it is a late result: it came after the deadline (even if the sweeper has not timed the command out yet) or after the command ended otherwise (Timed Out, or finished with the other result). A late result is stored in `late_result` with the time it came (`received_at`), counted in `command_late_results_total`, and published with the command, so the command panel can say "drone reported completed 0.4 s after the deadline". A repeat publishes the command again as it stands (its first copy's move may have committed with the answer lost), and a late result is kept, counted and published once, however many copies arrive; a receipt never replaces a kept result. Either way the agent gets `200`, so it stops sending it; a report for a command its drone does not have gets `404`. The direct post's body is a report with the format version, `{"v": 1, "command_id", "state", "timestamp", "detail"}`. Every successful transition is published on the `commands` stream.
 
 **Two routes for reports.** Agents post command reports directly, and also repeat any unconfirmed reports in their ingest batches (`command_reports`). Once the batch's items are taken, the ingest handler passes those to the command service, which applies them in order with the same guarded updates. A report on a command the drone does not have is skipped and counted. If the database fails midway (or takes longer than `API_DB_TIMEOUT`), the handler stops there, so a database outage never holds up the drone's live state: the `202` says how many reports were applied, `{"v": 1, "command_reports_applied": 2}`, and the agent keeps the rest in its outbox for the next batch. A report that arrives by both routes is therefore applied once. The high-level design's command path explains why agents send both.
 

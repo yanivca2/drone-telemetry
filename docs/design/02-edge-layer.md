@@ -165,7 +165,7 @@ The agent may receive a command more than once but runs it only once. It reports
 
 | Command | Parameters | Completes when | Fails when |
 | --- | --- | --- | --- |
-| `RETURN_TO_BASE` | — | The model has switched to `RETURNING` (arrival shows later in telemetry) | The drone is already `CHARGING`, or battery is below 5% (anomalous scenario) |
+| `RETURN_TO_BASE` | — | The model has switched to `RETURNING` (arrival shows later in telemetry) | The drone is already `CHARGING` ("already charging at base"), or its battery reads below 5% ("battery below 5%"). The simulator's drones never get that low (a battery sag dips to about 12%), so that rule is a guard, shown by a unit test |
 | `SET_REPORTING_INTERVAL` | `interval_ms` | The ticker runs at the new interval | `interval_ms` is outside 200–60,000 |
 
 Each command carries an `expires_at` set by the server. The agent refuses to run a command past that time and reports `failed: expired`. A command the operator saw time out therefore never runs later by surprise. The server alone decides Timed Out; the agent only refuses stale work.

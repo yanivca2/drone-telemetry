@@ -139,6 +139,9 @@ const commandTypes = ["RETURN_TO_BASE", "SET_REPORTING_INTERVAL"];
 const commandStatuses = ["PENDING", "DELIVERED", "COMPLETED", "FAILED", "TIMED_OUT"];
 const isNullableStr = (v: unknown) => v === null || isStr(v);
 
+const isLateResult = (v: unknown) =>
+  isObj(v) && ["received", "completed", "failed"].includes(v.state as string) && optional(v.detail, isStr) && isStr(v.received_at);
+
 /** A command, as the API and the commands stream send it. */
 export function isCommand(v: unknown): v is Command {
   return (
@@ -154,7 +157,8 @@ export function isCommand(v: unknown): v is Command {
     isNullableStr(v.delivered_at) &&
     isNullableStr(v.finished_at) &&
     isNullableStr(v.detail) &&
-    isNullableStr(v.idempotency_key)
+    isNullableStr(v.idempotency_key) &&
+    (v.late_result === null || isLateResult(v.late_result))
   );
 }
 

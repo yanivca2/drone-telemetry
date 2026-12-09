@@ -37,7 +37,7 @@ func newFakeCommands() *fakeCommands {
 
 type commandStore fakeCommands
 
-func (s *commandStore) Create(_ context.Context, c commands.Command) (commands.Command, bool, error) {
+func (s *commandStore) Create(_ context.Context, c commands.Command, timeout time.Duration) (commands.Command, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.err != nil {
@@ -48,6 +48,8 @@ func (s *commandStore) Create(_ context.Context, c commands.Command) (commands.C
 	}); i >= 0 {
 		return s.cmds[i], false, nil
 	}
+	c.CreatedAt = time.Now().UTC() // the database's clock sets the times
+	c.ExpiresAt = c.CreatedAt.Add(timeout)
 	s.cmds = append(s.cmds, c)
 	return c, true, nil
 }
@@ -75,20 +77,20 @@ func (s *commandStore) Recent(_ context.Context, droneID string, limit int) ([]c
 	return out, s.err
 }
 
-func (s *commandStore) Pending(context.Context, string, time.Time) ([]commands.Command, error) {
+func (s *commandStore) Pending(context.Context, string) ([]commands.Command, error) {
 	return nil, nil
 }
 
 // The agents' routes are not part of this API.
-func (s *commandStore) Move(context.Context, string, string, commands.Status, time.Time, string) (commands.Command, bool, error) {
+func (s *commandStore) Move(context.Context, string, string, commands.Status, string) (commands.Command, bool, error) {
 	return commands.Command{}, false, nil
 }
 
-func (s *commandStore) RecordLate(context.Context, string, string, []byte) (bool, error) {
-	return false, nil
+func (s *commandStore) RecordLate(context.Context, string, string, []byte) (commands.Command, bool, error) {
+	return commands.Command{}, false, nil
 }
 
-func (s *commandStore) Sweep(context.Context, time.Time) ([]commands.Command, error) { return nil, nil }
+func (s *commandStore) Sweep(context.Context) ([]commands.Command, error) { return nil, nil }
 
 func commandAPI(f *fakeCommands) http.Handler {
 	return New(Config{Fleet: testFleet(), Commands: f, PageSize: 100})

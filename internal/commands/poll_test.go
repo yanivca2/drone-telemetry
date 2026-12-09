@@ -233,7 +233,7 @@ func TestWaitersLeaveNothingBehind(t *testing.T) {
 // slowStore answers Pending only when its context ends.
 type slowStore struct{ memStore }
 
-func (s *slowStore) Pending(ctx context.Context, _ string, _ time.Time) ([]Command, error) {
+func (s *slowStore) Pending(ctx context.Context, _ string) ([]Command, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
 }

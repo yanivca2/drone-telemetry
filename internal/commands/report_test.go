@@ -76,7 +76,8 @@ func TestAResultWithoutAReceipt(t *testing.T) {
 }
 
 // A result after Timed Out changes nothing: the command stays Timed Out,
-// nothing is published, and the report is kept as late and counted.
+// and the report is kept as late, counted and published (with the command
+// as it stands) once.
 func TestALateResultAfterTimedOutChangesNothing(t *testing.T) {
 	t.Parallel()
 	st, pub := &memStore{}, &recorder{}
@@ -93,9 +94,13 @@ func TestALateResultAfterTimedOutChangesNothing(t *testing.T) {
 		t.Fatalf("completed after timeout = %s, %v", out, err)
 	}
 	got, _, _ := s.Get(t.Context(), c.ID)
-	if got.Status != StatusTimedOut || !got.FinishedAt.Equal(t0.Add(30*time.Second)) || len(pub.got) != published {
+	if got.Status != StatusTimedOut || !got.FinishedAt.Equal(t0.Add(30*time.Second)) || len(pub.got) != published+1 {
 		t.Fatalf("command %+v, %d published after the late result", got, len(pub.got)-published)
 	}
+	if ev := pub.got[published].data.(State); ev.Status != StatusTimedOut || ev.LateResult == nil || ev.LateResult.State != contract.CommandCompleted {
+		t.Fatalf("published %+v", ev)
+	}
+	published++
 	var kept contract.CommandReport
 	if err := json.Unmarshal([]byte(st.late[c.ID]), &kept); err != nil || kept.State != contract.CommandCompleted {
 		t.Fatalf("late_result %q", st.late[c.ID])
@@ -117,6 +122,10 @@ func TestALateResultAfterTimedOutChangesNothing(t *testing.T) {
 	if out, _ := s.Report(t.Context(), "drn-0001", report(c.ID, contract.CommandFailed, "expired")); out != Late ||
 		st.lateState[c.ID] != contract.CommandFailed || s.Stats().LateResults != 2 {
 		t.Fatalf("failed after the late completed = %s, kept %s", out, st.lateState[c.ID])
+	}
+	// Published with its reason.
+	if ev := pub.got[len(pub.got)-1].data.(State); ev.LateResult == nil || ev.LateResult.State != contract.CommandFailed || ev.LateResult.Detail != "expired" {
+		t.Fatalf("published %+v", ev.LateResult)
 	}
 }
 
@@ -235,5 +244,42 @@ func eventually(t *testing.T, cond func() bool) {
 			t.Fatal("condition not met in 5 s")
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+// The deadline decides, not the sweeper: a report just before expires_at
+// moves the command; one just after does not, though the sweeper has not
+// run yet, and is kept as a late result.
+func TestReportsAroundTheDeadline(t *testing.T) {
+	t.Parallel()
+	st := &memStore{}
+	s, clk := newService(st, nil)
+	before, _ := s.Create(t.Context(), "drn-0001", ReturnToBase, Params{}, "")
+	after, _ := s.Create(t.Context(), "drn-0001", ReturnToBase, Params{}, "")
+	clk.Advance(30*time.Second - time.Millisecond)
+	if out, _ := s.Report(t.Context(), "drn-0001", report(before.ID, contract.CommandCompleted, "")); out != Applied {
+		t.Fatalf("just before the deadline = %s", out)
+	}
+	clk.Advance(time.Millisecond) // exactly expires_at: too late
+	if out, _ := s.Report(t.Context(), "drn-0001", report(after.ID, contract.CommandReceived, "")); out != Late {
+		t.Fatalf("at the deadline = %s", out)
+	}
+	clk.Advance(400 * time.Millisecond)
+	if out, _ := s.Report(t.Context(), "drn-0001", report(after.ID, contract.CommandCompleted, "")); out != Late {
+		t.Fatalf("just after the deadline = %s", out)
+	}
+	got, _, _ := s.Get(t.Context(), after.ID)
+	if got.Status != StatusPending || got.LateResult == nil || got.LateResult.State != contract.CommandCompleted ||
+		!got.LateResult.ReceivedAt.Equal(t0.Add(30*time.Second+400*time.Millisecond)) {
+		t.Fatalf("command %+v, late %+v; want still Pending (no sweep yet) with the completion kept", got, got.LateResult)
+	}
+	if n := s.Sweep(t.Context()); n != 1 {
+		t.Fatalf("swept %d", n)
+	}
+	if got, _, _ := s.Get(t.Context(), before.ID); got.Status != StatusCompleted {
+		t.Fatalf("before: %s", got.Status)
+	}
+	if stats := s.Stats(); stats.LateResults != 2 || stats.Moved[StatusCompleted] != 1 {
+		t.Fatalf("stats %+v", stats)
 	}
 }

@@ -183,8 +183,8 @@ type Command struct {
 	Status  Status
 	// IdempotencyKey is the creating request's key; "" without one.
 	IdempotencyKey string
-	// CreatedAt and ExpiresAt are server times: the command must reach a
-	// final state by ExpiresAt, or it times out.
+	// CreatedAt and ExpiresAt are the database's times: the command must
+	// reach a final state before ExpiresAt, or it times out.
 	CreatedAt time.Time
 	ExpiresAt time.Time
 	// DeliveredAt and FinishedAt are zero until they happen.
@@ -193,6 +193,17 @@ type Command struct {
 	// Detail is the agent's word on the result (why it failed); "" with
 	// none.
 	Detail string
+	// LateResult is a report that came after the command's deadline or
+	// end, kept for debugging; nil with none.
+	LateResult *LateResult
+}
+
+// LateResult is a report that came too late to count: what the drone
+// said, and when the server heard it.
+type LateResult struct {
+	State      string    `json:"state"`
+	Detail     string    `json:"detail,omitempty"`
+	ReceivedAt time.Time `json:"received_at"`
 }
 
 // State is a command as the API and the commands stream show it.
@@ -211,6 +222,8 @@ type State struct {
 	// IdempotencyKey is the creating request's key, so the dashboard can
 	// match the command to the click that sent it; null without one.
 	IdempotencyKey *string `json:"idempotency_key"`
+	// LateResult is a report that came too late to count; null with none.
+	LateResult *LateResult `json:"late_result"`
 }
 
 // KindCommand marks a command on the commands stream.
@@ -242,5 +255,6 @@ func StateOf(c *Command) State {
 		k := c.IdempotencyKey
 		s.IdempotencyKey = &k
 	}
+	s.LateResult = c.LateResult
 	return s
 }

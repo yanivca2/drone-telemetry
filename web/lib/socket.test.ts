@@ -160,7 +160,7 @@ describe("LiveSocket", () => {
       s5: {
         kind: "command", command_id: "c1", drone_id: "drn-0001", type: "SET_REPORTING_INTERVAL", params: { interval_ms: 500 }, status: "DELIVERED",
         created_at: "2026-12-09T10:00:00Z", expires_at: "2026-12-09T10:00:30Z", delivered_at: "2026-12-09T10:00:01Z", finished_at: null,
-        detail: null, idempotency_key: "k1",
+        detail: null, idempotency_key: "k1", late_result: { state: "completed", received_at: "2026-12-09T10:00:31Z" },
       },
     };
     let seq = 0;

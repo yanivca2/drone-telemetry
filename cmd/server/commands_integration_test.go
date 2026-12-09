@@ -292,8 +292,16 @@ func TestReportsAndTheSweeperThroughTheServer(t *testing.T) {
 	if code, body := postReport(t, addr, "drn-0003", lost.CommandID, "completed"); code != http.StatusOK || !strings.Contains(body, "late") {
 		t.Fatalf("late completed = %d %s", code, body)
 	}
-	if after := getCommand(t, addr, lost.CommandID); after.Status != commands.StatusTimedOut || !after.FinishedAt.Equal(*timedOut.FinishedAt) {
+	if after := getCommand(t, addr, lost.CommandID); after.Status != commands.StatusTimedOut || !after.FinishedAt.Equal(*timedOut.FinishedAt) ||
+		after.LateResult == nil || after.LateResult.State != "completed" || after.LateResult.ReceivedAt.Before(after.ExpiresAt) {
 		t.Fatalf("after a late result: %+v", after)
+	}
+	// The late result is published once, still Timed Out; a copy of it adds nothing.
+	if ev := next(); ev.Status != commands.StatusTimedOut || ev.LateResult == nil {
+		t.Fatalf("event %+v; want the late result", ev)
+	}
+	if code, body := postReport(t, addr, "drn-0003", lost.CommandID, "completed"); code != http.StatusOK || !strings.Contains(body, "late") {
+		t.Fatalf("late copy = %d %s", code, body)
 	}
 	ws.ExpectNoMessage(300 * time.Millisecond)
 	if n, err := pgxExec(t, cfg.DatabaseURL, `UPDATE commands SET late_result = late_result

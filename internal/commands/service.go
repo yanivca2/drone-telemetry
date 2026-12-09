@@ -29,30 +29,34 @@ const StreamCommands = "commands"
 // works.
 var ErrDroneNotStored = errors.New("the drone is not stored yet")
 
-// Store keeps commands (the commands table).
+// Store keeps commands (the commands table). The store's clock alone sets
+// command times and decides deadlines, so the moves and the sweeper always
+// agree on whether one has passed.
 type Store interface {
-	// Create inserts a Pending command. If the drone already has a command
-	// with the same idempotency key, it inserts nothing and returns that
-	// one, with created false. A drone without a row gives
-	// ErrDroneNotStored.
-	Create(ctx context.Context, c Command) (stored Command, created bool, err error)
+	// Create inserts a Pending command, created now and expiring timeout
+	// later. If the drone already has a command with the same idempotency
+	// key, it inserts nothing and returns that one, with created false. A
+	// drone without a row gives ErrDroneNotStored.
+	Create(ctx context.Context, c Command, timeout time.Duration) (stored Command, created bool, err error)
 	// Get returns a command, and false if there is no such command.
 	Get(ctx context.Context, id string) (Command, bool, error)
 	// Recent returns a drone's newest commands, newest first, at most limit.
 	Recent(ctx context.Context, droneID string, limit int) ([]Command, error)
-	// Pending returns a drone's Pending commands that expire after now,
-	// oldest first.
-	Pending(ctx context.Context, droneID string, now time.Time) ([]Command, error)
-	// Move moves a command of droneID to status to, at server time at, if
-	// From(to) allows it from its status now; moved is false otherwise.
-	Move(ctx context.Context, id, droneID string, to Status, at time.Time, detail string) (c Command, moved bool, err error)
-	// RecordLate keeps a report that came after its command ended, unless
-	// a report of the same state, or a result (completed or failed) when
-	// this is a receipt, is kept already; kept says whether it was.
-	RecordLate(ctx context.Context, id string, state string, report []byte) (kept bool, err error)
-	// Sweep times out every open command whose deadline is not after now
-	// and returns them.
-	Sweep(ctx context.Context, now time.Time) ([]Command, error)
+	// Pending returns a drone's Pending commands whose deadline has not
+	// come, oldest first.
+	Pending(ctx context.Context, droneID string) ([]Command, error)
+	// Move moves a command of droneID to status to, now, if From(to)
+	// allows it from its status and its deadline has not come; moved is
+	// false otherwise.
+	Move(ctx context.Context, id, droneID string, to Status, detail string) (c Command, moved bool, err error)
+	// RecordLate keeps a report that came after its command's deadline or
+	// end, unless one of the same state, or a result when this is a
+	// receipt, is kept already; kept says whether it was, and c is the
+	// command as it then stands.
+	RecordLate(ctx context.Context, id, state string, report []byte) (c Command, kept bool, err error)
+	// Sweep times out every open command whose deadline has come and
+	// returns them.
+	Sweep(ctx context.Context) ([]Command, error)
 }
 
 // Publisher sends live changes to dashboards (the WebSocket broker).
@@ -183,12 +187,8 @@ func newID() string { return uuid.Must(uuid.NewV7()).String() }
 // insert committed) may never have been, and a state stream takes a
 // repeated state harmlessly.
 func (s *Service) Create(ctx context.Context, droneID string, t Type, p Params, key string) (Command, error) {
-	now := s.cfg.Clock.Now().UTC()
-	c := Command{
-		ID: s.newID(), DroneID: droneID, Type: t, Params: p, Status: StatusPending, IdempotencyKey: key,
-		CreatedAt: now, ExpiresAt: now.Add(s.cfg.Timeout),
-	}
-	stored, _, err := s.cfg.Store.Create(ctx, c)
+	c := Command{ID: s.newID(), DroneID: droneID, Type: t, Params: p, Status: StatusPending, IdempotencyKey: key}
+	stored, _, err := s.cfg.Store.Create(ctx, c, s.cfg.Timeout)
 	if err != nil {
 		return Command{}, err
 	}
@@ -237,7 +237,7 @@ func (s *Service) pending(ctx context.Context, droneID string) ([]Command, error
 	defer cancel()
 	unlink := context.AfterFunc(s.stopped, cancel) //nolint:contextcheck // ctx stays the parent; Stop only cancels it
 	defer unlink()
-	pending, err := s.cfg.Store.Pending(ctx, droneID, s.cfg.Clock.Now())
+	pending, err := s.cfg.Store.Pending(ctx, droneID)
 	if err != nil && s.stopped.Err() != nil {
 		return nil, nil // canceled by Stop: the agent will ask again
 	}
@@ -305,16 +305,18 @@ var ErrUnknownCommand = errors.New("no such command for this drone")
 // Report applies an agent's report on one of its drone's commands, with a
 // guarded update: received moves Pending to Delivered; completed and failed
 // finish a Pending or Delivered command (its receipt may have been lost).
-// A move is published on the commands stream. A report matching no row
-// changes nothing: a repeat is only counted; one that came after its
-// command ended otherwise is kept in late_result and counted. The report's
-// own timestamp is the drone's; the command's times are the server's.
+// Only before the command's deadline: a report after it is late, even
+// before the sweeper has timed the command out. A move is published on the
+// commands stream. A report matching no row changes nothing: a repeat is
+// only counted; a late one is kept in late_result, counted and published
+// once. The report's own timestamp is the drone's; the command's times are
+// the database's.
 func (s *Service) Report(ctx context.Context, droneID string, r contract.CommandReport) (Outcome, error) {
 	to, ok := ReportStatus(r.State)
 	if !ok {
 		return "", fmt.Errorf("%w: report state %q: want received, completed or failed", ErrInvalid, r.State)
 	}
-	c, moved, err := s.cfg.Store.Move(ctx, r.CommandID, droneID, to, s.cfg.Clock.Now().UTC(), r.Detail)
+	c, moved, err := s.cfg.Store.Move(ctx, r.CommandID, droneID, to, r.Detail)
 	if err != nil {
 		return "", err
 	}
@@ -330,8 +332,9 @@ func (s *Service) Report(ctx context.Context, droneID string, r contract.Command
 	case !found || c.DroneID != droneID:
 		return "", ErrUnknownCommand
 	}
-	// Statuses only move forward, so a report that did not apply then
-	// cannot apply now: Judge says which kind of miss it was.
+	// It missed: a repeat of what happened, or late (the command ended
+	// otherwise, or its deadline came while it was still open, so Judge
+	// would have allowed the move).
 	if Judge(c.Status, to) == Repeat {
 		// Published again as it stands: the first copy's move may have
 		// committed with its answer lost, unpublished.
@@ -340,13 +343,14 @@ func (s *Service) Report(ctx context.Context, droneID string, r contract.Command
 		return Repeat, nil
 	}
 	raw, _ := json.Marshal(r) //nolint:errchkjson // plain values
-	kept, err := s.cfg.Store.RecordLate(ctx, r.CommandID, r.State, raw)
+	stood, kept, err := s.cfg.Store.RecordLate(ctx, r.CommandID, r.State, raw)
 	if err != nil {
 		return "", err
 	}
-	if kept { // counted once, however many copies arrive
+	if kept { // counted and published once, however many copies arrive
 		s.late.Add(1)
 		s.cfg.Logger.Info("commands: late result", "drone_id", droneID, "command_id", r.CommandID, "status", c.Status, "report", r.State)
+		s.publish(&stood)
 	}
 	return Late, nil
 }
@@ -374,7 +378,7 @@ func (s *Service) RunSweeper(ctx context.Context) {
 func (s *Service) Sweep(ctx context.Context) int {
 	qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.QueryTimeout)
 	defer cancel()
-	swept, err := s.cfg.Store.Sweep(qctx, s.cfg.Clock.Now().UTC())
+	swept, err := s.cfg.Store.Sweep(qctx)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.cfg.Logger.Warn("commands: timeout sweep failed", "err", err)

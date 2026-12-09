@@ -162,7 +162,7 @@ A click on a command never waits on the drone. The row appears instantly as Send
 | Delivered | Blue, with the time the drone acknowledged receipt |
 | Completed | Green, with the total time |
 | Failed | Red, with the drone's reason (for example "interval out of range" or "expired") |
-| Timed Out | Amber: "No final answer from the drone within 30 s" |
+| Timed Out | Amber: "No final answer from the drone within 30 s", and any report that came after the deadline ("drone reported completed 0.4 s after the deadline") |
 
 **Inputs**
 
