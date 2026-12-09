@@ -38,7 +38,7 @@ export DOCKER_HOST=$(docker context inspect --format '{{.Endpoints.docker.Host}}
 go test -race -tags integration ./...
 ```
 
-**Property tests** use [`pgregory.net/rapid`](https://pkg.go.dev/pgregory.net/rapid): `rapid.Check(t, func(t *rapid.T) { ... })`. A failing case is shrunk to a small example and saved under `testdata/rapid/`; plain reruns draw new random cases, so replay it with the `-rapid.failfile=...` flag that the failure message prints. **Fuzz tests** use Go's built-in fuzzing (`func FuzzX(f *testing.F)`); CI fuzzes for 30 s once fuzz targets exist.
+**Property tests** use [`pgregory.net/rapid`](https://pkg.go.dev/pgregory.net/rapid): `rapid.Check(t, func(t *rapid.T) { ... })`. A failing case is shrunk to a small example and saved under `testdata/rapid/`; plain reruns draw new random cases, so replay it with the `-rapid.failfile=...` flag that the failure message prints. Property tests run 100 cases by default; the shard package's `TestMain` raises that to 1,000 for the shuffle test (shuffled, duplicated and rebooted delivery must leave the same drone state and stored rows as in-order delivery), and `-rapid.checks=N` overrides either. **Fuzz tests** use Go's built-in fuzzing (`func FuzzX(f *testing.F)`); CI fuzzes for 30 s once fuzz targets exist.
 
 **Helpers** in `internal/testutil`:
 

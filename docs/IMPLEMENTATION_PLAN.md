@@ -305,7 +305,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `SHARD_COUNT` workers (default 32), picked by `fnv32a(drone_id)`, each owning its drones' state and reading a bounded inbox (256 batches). They do batch dedup on `(boot_id, batch_seq)`, item dedup with an LRU of 2,048 keys, and frame classification (Duplicate / HistoryOnly / CurrentButStale / Current, plus `oldBoots`). Each publishes an immutable `DroneView` through an `atomic.Pointer`.
 
   *Done when:* unit tests cover each classification, including a reboot and a late frame from an old boot. *Commit:* `feat(shard): single-owner workers with dedup and ordering`
-- [ ] **E5.6 Shuffle property test**
+- [x] **E5.6 Shuffle property test**
 
   Generate a frame sequence; shuffle it, duplicate part of it and split it across a reboot. Check that the final drone state and the stored rows equal those from clean, in-order delivery. Run 1,000 random cases.
 

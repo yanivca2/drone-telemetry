@@ -202,13 +202,15 @@ func TestDropCountsAreTotalsNotSums(t *testing.T) {
 	}
 }
 
-// A new boot starts the counts again from zero; a late batch of an earlier
-// boot does not touch them.
+// A new boot starts its counts from zero; a late batch of a boot the frames
+// have left does not touch the current boot's.
 func TestDropCountsStartAgainAfterAReboot(t *testing.T) {
 	t.Parallel()
 	d := NewDroneState("drn-0001", 16)
 	d.NoteDropped(bootA, map[string]int64{"DEBUG": 40})
+	d.Observe(frame(bootA, 0, 0), t0, staleAfter)
 	d.NoteDropped(bootB, nil)
+	d.Observe(frame(bootB, 0, time.Second), t0, staleAfter) // reboot: A is old
 	if boot, levels := dropsOf(d); boot != bootB || len(levels) != 0 {
 		t.Fatalf("after reboot: %s %v", boot, levels)
 	}
@@ -217,19 +219,54 @@ func TestDropCountsStartAgainAfterAReboot(t *testing.T) {
 	if boot, levels := dropsOf(d); boot != bootB || levels["DEBUG"] != 3 {
 		t.Fatalf("late batch of the old boot changed the counts: %s %v", boot, levels)
 	}
-	d.NoteDropped(bootC, map[string]int64{"INFO": 1})
+
+	// A boot known only from its frames, and left: its late batch adds no entry.
+	e := NewDroneState("drn-0002", 16)
+	e.Observe(frame(bootA, 0, 0), t0, staleAfter)
+	e.NoteDropped(bootB, nil)
+	e.Observe(frame(bootB, 0, time.Second), t0, staleAfter)
+	e.NoteDropped(bootA, map[string]int64{"DEBUG": 1})
+	if len(e.drops) != 1 {
+		t.Fatalf("%d boots' totals kept, want only the current boot's", len(e.drops))
+	}
+}
+
+// Boots arriving newest first, more than are kept: the current boot's
+// totals stay, and a boot let go comes back with its newest totals.
+func TestDropTotalsSurviveManyBootsInAnyOrder(t *testing.T) {
+	t.Parallel()
+	d := NewDroneState("drn-0001", 16)
+	boots := make([]string, keptDropBoots+3)
+	for i := range boots {
+		boots[i] = string(rune('d'+i)) + bootA[1:]
+	}
+	newest := boots[len(boots)-1]
+	d.NoteDropped(newest, map[string]int64{"DEBUG": 5})
+	d.Observe(frame(newest, 0, time.Hour), t0, staleAfter)
+	for i := len(boots) - 2; i >= 0; i-- { // older boots, late, newest first
+		d.NoteDropped(boots[i], map[string]int64{"DEBUG": int64(i)})
+		d.Observe(frame(boots[i], 0, time.Duration(i)*time.Minute), t0, staleAfter)
+	}
 	if len(d.drops) != keptDropBoots {
 		t.Fatalf("%d boots kept, want %d", len(d.drops), keptDropBoots)
 	}
-	d.NoteDropped(bootA, map[string]int64{"DEBUG": 50}) // a boot let go
-	if boot, levels := dropsOf(d); boot != bootC || levels["INFO"] != 1 || len(d.drops) != keptDropBoots {
-		t.Fatalf("a boot let go came back: %s %v", boot, levels)
+	if boot, levels := dropsOf(d); boot != newest || levels["DEBUG"] != 5 {
+		t.Fatalf("drops = %s %v, want the current boot's 5", boot, levels)
 	}
-	for i := range seenDropBoots + 4 {
-		d.NoteDropped(string(rune('d'+i))+bootA[1:], nil)
+	d.NoteDropped(newest, map[string]int64{"DEBUG": 7})
+	if _, levels := dropsOf(d); levels["DEBUG"] != 7 {
+		t.Fatalf("current boot's totals = %v, want 7", levels)
 	}
-	if len(d.dropBoots) != seenDropBoots {
-		t.Fatalf("%d boot IDs remembered, want %d", len(d.dropBoots), seenDropBoots)
+
+	// Before any frame, the view follows the newest arrival; a boot let go
+	// and heard from again starts from its batch's totals.
+	e := NewDroneState("drn-0002", 16)
+	for i, boot := range boots {
+		e.NoteDropped(boot, map[string]int64{"DEBUG": int64(i)})
+	}
+	e.NoteDropped(boots[0], map[string]int64{"DEBUG": 9})
+	if boot, levels := dropsOf(e); boot != boots[0] || levels["DEBUG"] != 9 {
+		t.Fatalf("drops = %s %v, want %s with 9", boot, levels, boots[0][:1])
 	}
 }
 
