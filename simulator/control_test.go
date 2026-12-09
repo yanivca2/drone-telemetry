@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -112,7 +113,10 @@ func TestControlListsKillsAndRevivesDrones(t *testing.T) {
 		return true
 	})
 	before := h.list(t)["drn-0002"]
-	if len(h.list(t)) != 3 || before.State != StateRunning || before.Kernel != "go" || before.Scenario != "nominal" {
+	// The flight status is the model's, one of its four.
+	if len(h.list(t)) != 3 || before.State != StateRunning || before.Kernel != "go" || before.Scenario != "nominal" ||
+		!slices.Contains([]string{contract.StatusIdle, contract.StatusFlying, contract.StatusReturning, contract.StatusCharging}, before.FlightStatus) ||
+		before.BatteryPct <= 0 || before.BatteryPct > 100 || before.HomeM < 0 {
 		t.Fatalf("drn-0002 = %+v", before)
 	}
 

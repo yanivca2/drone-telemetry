@@ -482,9 +482,9 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   On `/drones/[id]` (still a simple page until E10): Return to Base and Set Reporting Interval with inline validation. A row appears at once as "Sending", then follows each state with timers and reasons. A UUID `Idempotency-Key` is reused on retry and for double clicks within 500 ms. Show a warning for Offline drones and the last 20 commands.
 
   *Done when:* component tests cover every state and the retry path. *Commit:* `feat(web): command panel with live status`
-- [ ] **E9.7 Command drill \[E2E\]**
+- [x] **E9.7 Command drill \[E2E\]**
 
-  `tests/e2e/commands.sh`: Return to Base reaches Completed and the drone's telemetry shows RETURNING; an out-of-range interval reaches Failed; a command to a killed drone reaches Timed Out; and reviving the drone afterwards doesn't change that.
+  `tests/e2e/commands.sh`: Return to Base reaches Completed and the drone's telemetry shows RETURNING; Return to Base sent through the API to a drone that is CHARGING (picked from `GET /control/drones`, which lists each drone's `flight_status`, `battery_pct` and distance from home; when none is charging, which is so for about half an hour after a fleet starts, the drill makes one through the API by sending an idle drone, or the one nearest home, back to charge) reaches Failed with the reason "already charging at base", and the drone keeps charging; a command to a killed drone reaches Timed Out; and reviving the drone afterwards doesn't change that. The API refuses an out-of-range interval (400), so the agent's own range check, kept as defence in depth, is shown by an agent unit test: a Set Reporting Interval outside 200–60,000 ms reports failed with a reason and leaves the ticker as it was. Drills never write to the database directly.
 
   *Done when:* the script passes. *Commit:* `test(e2e): command lifecycle drill`
 

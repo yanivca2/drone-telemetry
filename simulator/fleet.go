@@ -122,12 +122,18 @@ type fleetDrone struct {
 
 // DroneInfo is a drone's state as the control API lists it.
 type DroneInfo struct {
-	DroneID  string        `json:"drone_id"`
-	State    string        `json:"state"` // StateRunning, StateStopping or StateKilled
-	BootID   string        `json:"boot_id,omitempty"`
-	Scenario string        `json:"scenario"`
-	Kernel   string        `json:"kernel"` // "c" or "go"
-	Counters DroneCounters `json:"counters"`
+	DroneID  string `json:"drone_id"`
+	State    string `json:"state"` // StateRunning, StateStopping or StateKilled
+	BootID   string `json:"boot_id,omitempty"`
+	Scenario string `json:"scenario"`
+	Kernel   string `json:"kernel"` // "c" or "go"
+	// FlightStatus (IDLE, FLYING, RETURNING or CHARGING), BatteryPct and
+	// HomeM (meters from its home base) are the model's at the agent's last
+	// reading, so drills can pick a drone in a given state.
+	FlightStatus string        `json:"flight_status"`
+	BatteryPct   float64       `json:"battery_pct"`
+	HomeM        float64       `json:"home_m"`
+	Counters     DroneCounters `json:"counters"`
 }
 
 // DroneCounters are a drone's counters since its agent last started; Revives
@@ -410,6 +416,7 @@ func (d *fleetDrone) info() DroneInfo {
 		DroneID: d.cfg.Agent.DroneID, State: d.state, Scenario: d.scenario, Kernel: "c",
 		Counters: DroneCounters{Revives: d.revives},
 	}
+	i.FlightStatus, i.BatteryPct, i.HomeM = d.sensors.flight()
 	if d.cfg.GoKernel {
 		i.Kernel = "go"
 	}

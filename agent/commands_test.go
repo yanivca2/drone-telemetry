@@ -616,3 +616,26 @@ func TestWaitingReportsAreABatchOfTheirOwn(t *testing.T) {
 		t.Fatal("a refused direct post counted as taken")
 	}
 }
+
+// The agent's own range check is defense in depth behind the server's: a
+// Set Reporting Interval outside 200–60,000 ms that reaches it anyway fails
+// with a reason, and the ticker is left as it was. Nothing receives on the
+// ticker's channel here, so a run that tried to change it would block.
+func TestAnOutOfRangeIntervalLeavesTheTicker(t *testing.T) {
+	t.Parallel()
+	a := newIdleAgent(t, "http://127.0.0.1:1", nil)
+	for _, ms := range []int{0, 199, 60_001} {
+		done := make(chan error, 1)
+		go func() {
+			done <- a.run(t.Context(), contract.Command{CommandID: "x", Type: cmdSetReportingInterval, Params: contract.CommandParams{IntervalMS: &ms}})
+		}()
+		select {
+		case err := <-done:
+			if err == nil || !strings.Contains(err.Error(), "outside 200–60000") {
+				t.Fatalf("%d ms: err = %v", ms, err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%d ms: the run tried to change the ticker", ms)
+		}
+	}
+}

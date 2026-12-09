@@ -139,12 +139,13 @@ images: ## Build the stack's Docker images without starting them
 # ---- Placeholders --------------------------------------------------------
 
 # Every [E2E] task adds its drill here, so one command runs them all.
-e2e: web-deps ## End-to-end drills: start the stack, then the smoke, ingest, control, presence, alerts and backpressure drills and browser tests (a 2-minute log storm)
+e2e: web-deps ## End-to-end drills: start the stack, then the smoke, ingest, control, presence, alerts, commands and backpressure drills and browser tests (a 2-minute log storm)
 	tests/e2e/smoke.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/ingest.sh
 	tests/e2e/control.sh
 	tests/e2e/presence.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/alerts.sh
+	tests/e2e/commands.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/backpressure.sh
 	pnpm --dir $(WEB) exec playwright install chromium
 	STORM_SECONDS=120 pnpm --dir $(WEB) e2e
@@ -159,6 +160,7 @@ e2e-quick: web-deps ## The e2e drills with a short (20 s) server outage and a 30
 	tests/e2e/control.sh
 	tests/e2e/presence.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/alerts.sh
+	tests/e2e/commands.sh
 	COMPOSE="$(COMPOSE)" QUICK=1 tests/e2e/backpressure.sh
 	pnpm --dir $(WEB) exec playwright install chromium
 	STORM_SECONDS=30 pnpm --dir $(WEB) e2e

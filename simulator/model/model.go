@@ -468,6 +468,10 @@ func (d *Drone) Snapshot() Snapshot {
 	return s
 }
 
+// HomeDistance returns how far the drone is from its home base now, in
+// meters (interpolated, like Snapshot).
+func (d *Drone) HomeDistance() float64 { return d.pos().dist(point{}) }
+
 // pos returns the interpolated position, in meters east and north of home.
 func (d *Drone) pos() point {
 	f := float64(d.sincePrev) / float64(gridStep)

@@ -368,3 +368,18 @@ func TestReturnToBaseRefusesWithAnEmptyBattery(t *testing.T) {
 		t.Fatalf("err = %v, status %s", err, d.Snapshot().Status)
 	}
 }
+
+// HomeDistance is the distance from home: zero at base, growing in flight.
+func TestHomeDistance(t *testing.T) {
+	d := New("drn-0001", 42)
+	if got := d.HomeDistance(); got != 0 {
+		t.Fatalf("at base: %v m", got)
+	}
+	if !stepUntil(d, contract.StatusFlying, time.Hour) {
+		t.Fatal("never took off")
+	}
+	d.Step(60 * time.Second)
+	if got := d.HomeDistance(); got < 500 {
+		t.Fatalf("a minute into the flight: %v m", got)
+	}
+}

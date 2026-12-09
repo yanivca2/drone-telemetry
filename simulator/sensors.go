@@ -48,6 +48,15 @@ func (m *modelSensors) stepTo(now time.Time) {
 	}
 }
 
+// flight is the model's flight status, battery and distance from home as
+// of the last reading; it does not advance the model.
+func (m *modelSensors) flight() (status string, batteryPct, homeM float64) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s := m.drone.Snapshot()
+	return s.Status, s.BatteryPct, m.drone.HomeDistance()
+}
+
 // newModelSensors returns sensors backed by drone.
 func newModelSensors(drone *model.Drone) *modelSensors { return &modelSensors{drone: drone} }
 
