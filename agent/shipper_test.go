@@ -186,7 +186,7 @@ func TestShipperFlushesAtMaxBytes(t *testing.T) {
 	}
 	r := startShipper(t, func(c *Config) {
 		c.BatchMaxWait = time.Hour
-		c.BatchMaxBytes = envelopeSize("drn-0001", strings.Repeat("x", 36)) + 3*(len(one)+1) // exactly three logs
+		c.BatchMaxBytes = envelopeSize("drn-0001", strings.Repeat("x", 36), testHome) + 3*(len(one)+1) // exactly three logs
 	})
 	r.log(contract.LevelInfo, "first")
 	r.expectBatches(t, 0, 1)
@@ -288,7 +288,7 @@ func TestAFullBatchStaysWithinMaxBytes(t *testing.T) {
 			b.pushFrame(contract.TelemetryFrame{Seq: int64(i), Status: contract.StatusFlying, LogsDropped: math.MaxInt64})
 		}
 		maxBytes := rapid.IntRange(1, 30000).Draw(t, "max bytes")
-		tk := b.take(DefaultBatchMaxItems, max(1, maxBytes-envelopeSize(droneID, bootID)))
+		tk := b.take(DefaultBatchMaxItems, max(1, maxBytes-envelopeSize(droneID, bootID, testHome)))
 		logs, frames := tk.logs, tk.frames
 		dropped := map[string]int64{}
 		for _, level := range allLevels {
@@ -296,7 +296,7 @@ func TestAFullBatchStaysWithinMaxBytes(t *testing.T) {
 		}
 		body, err := json.Marshal(wireBatch{
 			V: contract.Version, DroneID: droneID, BootID: bootID, BatchSeq: math.MaxInt64,
-			Dropped: dropped, Logs: logs, Telemetry: frames,
+			Firmware: firmwareVer, Home: testHome, Dropped: dropped, Logs: logs, Telemetry: frames,
 		})
 		if err != nil {
 			t.Fatal(err)

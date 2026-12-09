@@ -113,6 +113,8 @@ Each drone sends one batch at a time, and a retry resends the same bytes, so the
 - `seq`: assigned to every log and every telemetry frame as it enters a ring, with one counter per stream.
 - `batch_seq`: one per batch. A retry keeps the same `batch_seq`, so the server can skip a whole repeated batch cheaply.
 
+**Drone identity.** Every batch carries the agent's `firmware_ver` and the drone's `home_location` (`{lat, lon}`, the home base its sensors report), so the server can create the drone's row from the first batch it sees.
+
 **Flush rules.** A batch goes out at whichever comes first: 500 items, 256 KB uncompressed, or 1 s since the last flush. It is filled high-priority logs first, then telemetry, then low-priority logs. That way, when the link is narrow, the important items travel first.
 
 **Compression.** `gzip` at `BestSpeed`, with writers reused from a `sync.Pool`. Repetitive JSON logs typically shrink 5–10×.

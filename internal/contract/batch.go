@@ -11,6 +11,11 @@ type Batch struct {
 	DroneID  string `json:"drone_id"`
 	BootID   string `json:"boot_id"`
 	BatchSeq int64  `json:"batch_seq"`
+	// FirmwareVer is the firmware the drone runs, and HomeLocation its home
+	// base. Every batch carries them, so the server can create the drone's
+	// row the first time it hears from it, whenever that is.
+	FirmwareVer  string   `json:"firmware_ver"`
+	HomeLocation Location `json:"home_location"`
 	// Dropped counts, per level, the logs the agent has dropped since it
 	// started (in this boot). Being totals, they stay right when a batch is
 	// repeated or arrives out of order. Absent when nothing was dropped.

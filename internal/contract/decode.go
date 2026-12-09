@@ -26,7 +26,7 @@ var ErrInvalidEnvelope = errors.New("contract: invalid batch envelope")
 // DecodeBatch decodes a received batch. Each item is decoded on its own, so a
 // malformed item, or one that lacks a required field, is dropped and counted
 // instead of failing the whole batch. An envelope that is not valid JSON or
-// lacks v, drone_id, boot_id or batch_seq returns an error wrapping
+// lacks v, drone_id, boot_id, batch_seq, firmware_ver or home_location returns an error wrapping
 // ErrInvalidEnvelope. Unknown fields are ignored, so newer senders can add some.
 //
 // It checks structure only; range checks such as battery 0-100 belong to the
@@ -36,10 +36,15 @@ var ErrInvalidEnvelope = errors.New("contract: invalid batch envelope")
 // request: keep it that way (no unsafe strings, no retained raw slices).
 func DecodeBatch(data []byte) (DecodedBatch, error) {
 	var wire struct {
-		V              *int              `json:"v"`
-		DroneID        *string           `json:"drone_id"`
-		BootID         *string           `json:"boot_id"`
-		BatchSeq       *int64            `json:"batch_seq"`
+		V            *int    `json:"v"`
+		DroneID      *string `json:"drone_id"`
+		BootID       *string `json:"boot_id"`
+		BatchSeq     *int64  `json:"batch_seq"`
+		FirmwareVer  *string `json:"firmware_ver"`
+		HomeLocation *struct {
+			Lat *float64 `json:"lat"`
+			Lon *float64 `json:"lon"`
+		} `json:"home_location"`
 		Dropped        map[string]int64  `json:"dropped"`
 		CommandReports []json.RawMessage `json:"command_reports"`
 		Logs           []json.RawMessage `json:"logs"`
@@ -57,10 +62,15 @@ func DecodeBatch(data []byte) (DecodedBatch, error) {
 		return DecodedBatch{}, fmt.Errorf("%w: missing boot_id", ErrInvalidEnvelope)
 	case wire.BatchSeq == nil:
 		return DecodedBatch{}, fmt.Errorf("%w: missing batch_seq", ErrInvalidEnvelope)
+	case wire.FirmwareVer == nil || *wire.FirmwareVer == "":
+		return DecodedBatch{}, fmt.Errorf("%w: missing firmware_ver", ErrInvalidEnvelope)
+	case wire.HomeLocation == nil || wire.HomeLocation.Lat == nil || wire.HomeLocation.Lon == nil:
+		return DecodedBatch{}, fmt.Errorf("%w: missing home_location", ErrInvalidEnvelope)
 	}
 
 	out := DecodedBatch{Batch: Batch{
-		V: *wire.V, DroneID: *wire.DroneID, BootID: *wire.BootID, BatchSeq: *wire.BatchSeq, Dropped: wire.Dropped,
+		V: *wire.V, DroneID: *wire.DroneID, BootID: *wire.BootID, BatchSeq: *wire.BatchSeq,
+		FirmwareVer: *wire.FirmwareVer, HomeLocation: Location{Lat: *wire.HomeLocation.Lat, Lon: *wire.HomeLocation.Lon}, Dropped: wire.Dropped,
 	}}
 	invalid := func(kind string, i int, err error) {
 		out.InvalidItems++

@@ -310,7 +310,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Generate a frame sequence; shuffle it, duplicate part of it and split it across a reboot. Check that the final drone state and the stored rows equal those from clean, in-order delivery. Run 1,000 random cases.
 
   *Done when:* the test passes under `-race`. *Commit:* `test(shard): shuffle and duplicate property test`
-- [ ] **E5.7 Drone rows and shutdown**
+- [x] **E5.7 Drone rows and shutdown**
 
   Create a drone's row on first sight. Write its latest frame and `location` at most every 5 s. On `SIGTERM`: answer `503`, drain the inboxes, flush the writer and close WebSockets with code 1001, all within 10 s.
 

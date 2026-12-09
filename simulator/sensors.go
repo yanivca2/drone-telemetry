@@ -19,6 +19,12 @@ type modelSensors struct {
 // newModelSensors returns sensors backed by drone.
 func newModelSensors(drone *model.Drone) *modelSensors { return &modelSensors{drone: drone} }
 
+// Home implements agent.Sensors: the model's home base.
+func (m *modelSensors) Home() contract.Location {
+	lat, lon := m.drone.Home()
+	return contract.Location{Lat: lat, Lon: lon}
+}
+
 // Read implements agent.Sensors.
 func (m *modelSensors) Read(now time.Time) agent.Reading {
 	if m.start.IsZero() {

@@ -19,7 +19,10 @@ const (
 	bootB = "bbbbbbbb-0000-4000-8000-000000000002"
 )
 
-var t0 = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+var (
+	t0       = time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	testHome = contract.Location{Lat: 52.3, Lon: 4.8}
+)
 
 // recorder is a Sink and a Publisher that records what it gets. A non-nil
 // gate makes it wait on each call, to hold a worker busy.
@@ -29,6 +32,19 @@ type recorder struct {
 	frames    []string // "drone/boot/seq"
 	logs      []string
 	published []any
+	rows      []DroneRow
+}
+
+func (r *recorder) Drone(row DroneRow) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rows = append(r.rows, row)
+}
+
+func (r *recorder) droneRows() []DroneRow {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]DroneRow(nil), r.rows...)
 }
 
 func (r *recorder) wait() {
@@ -81,7 +97,8 @@ type item struct {
 }
 
 func batchOf(drone, boot string, batchSeq int64, logs, frames []item) *contract.DecodedBatch {
-	b := &contract.DecodedBatch{Batch: contract.Batch{V: 1, DroneID: drone, BootID: boot, BatchSeq: batchSeq}}
+	b := &contract.DecodedBatch{Batch: contract.Batch{V: 1, DroneID: drone, BootID: boot, BatchSeq: batchSeq,
+		FirmwareVer: "1.0.0", HomeLocation: testHome}}
 	for _, l := range logs {
 		b.Logs = append(b.Logs, contract.LogEntry{Seq: l.seq, Source: contract.SourceKernel, Level: contract.LevelInfo,
 			Timestamp: contract.NewTimestamp(t0.Add(l.at)), Message: "m"})
@@ -314,5 +331,99 @@ func TestViewsAreNeverEmpty(t *testing.T) {
 	testutil.Eventually(t, 5*time.Second, func() bool { _, ok := s.View("drn-0001"); return ok })
 	if v, _ := s.View("drn-0001"); v == nil || v.DroneID != "drn-0001" {
 		t.Fatalf("view while the first batch is processed = %+v", v)
+	}
+}
+
+func rowSummary(r DroneRow) string {
+	out := r.DroneID
+	if r.Create {
+		out += fmt.Sprintf(" create(%v,%v)", r.Home.Lat, r.FirmwareVer)
+	}
+	if r.FirmwareChanged {
+		out += " firmware=" + r.FirmwareVer
+	}
+	if r.Latest != nil {
+		out += fmt.Sprintf(" latest=%s/%d", r.Latest.BootID[:1], r.Latest.Seq)
+	}
+	return out
+}
+
+// Drone rows: created on first sight with the batch's firmware and home,
+// firmware written when it changes (not from a boot left behind), and the
+// latest state at most every RowInterval: on a batch when due, on the
+// worker's ticker for a drone gone quiet, and at Close for what is left.
+func TestDroneRows(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{}
+	clk := testutil.NewFakeClock(t0.Add(time.Minute))
+	s := New(Config{Count: 1, Inbox: 16, StaleAfter: time.Minute, RowInterval: 5 * time.Second, Sink: rec, Publisher: rec, Clock: clk})
+	clk.WaitForWaiters(t, 1, 5*time.Second) // the worker's ticker: 10:01:05, :10, ...
+	rows := func() int { return len(rec.droneRows()) }
+	step := func(b *contract.DecodedBatch) {
+		t.Helper()
+		route(t, s, b)
+		drain(t, s, s.Stats().Batches+1)
+	}
+	bootBBatch := func(seq int64, f item) *contract.DecodedBatch {
+		b := batchOf("drn-0001", bootB, seq, nil, []item{f})
+		b.FirmwareVer = "2.0.0" // the new boot runs new firmware
+		return b
+	}
+
+	step(batchOf("drn-0001", bootA, 0, nil, []item{{0, 0}})) // 10:01:00: create, first write
+	step(batchOf("drn-0001", bootA, 0, nil, []item{{0, 0}})) // a repeat: nothing new
+	clk.Advance(2 * time.Second)
+	moved := batchOf("drn-0001", bootA, 1, nil, []item{{1, time.Second}})
+	moved.HomeLocation = contract.Location{Lat: 10, Lon: 10} // ignored: home is written once
+	step(moved)                                              // 10:01:02: applied, not due
+	// Quiet until the ticker at 10:01:05, which writes it.
+	clk.Advance(3 * time.Second)
+	testutil.Eventually(t, 5*time.Second, func() bool { return rows() == 2 })
+	clk.Advance(time.Second)
+	step(bootBBatch(0, item{0, 2 * time.Second})) // 10:01:06: new firmware; state not due
+	late := batchOf("drn-0001", bootA, 2, nil, []item{{2, 3 * time.Second}})
+	step(late) // old boot, old firmware: history only, no change
+	if err := s.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	var got []string
+	for _, r := range rec.droneRows() {
+		got = append(got, rowSummary(r))
+	}
+	want := []string{
+		"drn-0001 create(52.3,1.0.0) firmware=1.0.0 latest=a/0",
+		"drn-0001 latest=a/1", // by the ticker
+		"drn-0001 firmware=2.0.0",
+		"drn-0001 latest=b/0", // at Close
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("rows =\n%v\nwant\n%v", got, want)
+	}
+}
+
+// After a restart the server may meet a drone's new boot first: a late batch
+// of the older boot, which never held the latest frame here, does not set
+// the firmware back, and neither does a drone first met through such a batch
+// once its current boot is known.
+func TestFirmwareFollowsTheCurrentBoot(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{}
+	s := New(Config{Count: 1, Inbox: 16, StaleAfter: time.Minute, RowInterval: time.Hour, Sink: rec, Publisher: rec,
+		Clock: testutil.NewFakeClock(t0.Add(time.Minute))})
+	current := batchOf("drn-0001", bootB, 0, nil, []item{{0, 10 * time.Second}})
+	current.FirmwareVer = "2.0.0"
+	route(t, s, current)
+	route(t, s, batchOf("drn-0001", bootA, 5, nil, []item{{7, 0}})) // the old boot, earlier frames
+	drain(t, s, 2)
+	if err := s.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, r := range rec.droneRows() {
+		got = append(got, rowSummary(r))
+	}
+	if want := []string{"drn-0001 create(52.3,2.0.0) firmware=2.0.0 latest=b/0"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("rows = %v, want %v", got, want)
 	}
 }

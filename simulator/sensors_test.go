@@ -79,3 +79,11 @@ func TestModelSensorsReportEveryChange(t *testing.T) {
 		t.Fatalf("one 4 h read reported %d changes, 1 s reads %d:\n%+v\n%+v", len(got), len(want), got, want)
 	}
 }
+
+func TestModelSensorsReportTheModelsHome(t *testing.T) {
+	d := model.New("drn-0001", 1)
+	lat, lon := d.Home()
+	if got := newModelSensors(d).Home(); got != (contract.Location{Lat: lat, Lon: lon}) {
+		t.Fatalf("Home = %+v, want (%v, %v)", got, lat, lon)
+	}
+}

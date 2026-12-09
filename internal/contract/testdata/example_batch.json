@@ -3,6 +3,8 @@
   "drone_id": "drn-0042",
   "boot_id": "5f1c9a3e-7b2d-4c1a-9e8f-0d6b5a4c3b21",
   "batch_seq": 913,
+  "firmware_ver": "1.4.2",
+  "home_location": {"lat": 52.35, "lon": 4.91},
   "command_reports": [
     {"command_id": "c81e728d-9d4c-4f63-8f8e-2b6a1d3c5e7f", "state": "received", "timestamp": "2026-12-07T10:41:02.870Z"}
   ],

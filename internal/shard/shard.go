@@ -19,10 +19,29 @@ import (
 )
 
 // Sink takes the rows to store: every telemetry frame and log line that is
-// not a duplicate. It must not block.
+// not a duplicate, and changes to drones' rows. It must not block.
 type Sink interface {
 	Telemetry(droneID string, f *fleet.Frame, receivedAt time.Time)
 	Log(droneID, bootID string, l *contract.LogEntry, receivedAt time.Time)
+	Drone(r DroneRow)
+}
+
+// DroneRow is a change to a drone's row in the database.
+type DroneRow struct {
+	DroneID string
+	// Create is set the first time this server sees the drone: the row is
+	// made from FirmwareVer and Home, unless it exists (a seeded drone, or
+	// one seen before a restart), and Home is never written again.
+	Create bool
+	Home   contract.Location
+	// FirmwareVer is the batch's firmware. A created row starts with it, and
+	// with FirmwareChanged (set only for the boot holding the latest frame)
+	// it is written where the stored value differs.
+	FirmwareVer     string
+	FirmwareChanged bool
+	// Latest is the newest applied frame, to write as the drone's latest
+	// state and location; nil when unchanged.
+	Latest *fleet.Frame
 }
 
 // Publisher takes live events; it must not block.
@@ -58,16 +77,29 @@ type Config struct {
 	Count      int           // SHARD_COUNT
 	Inbox      int           // SHARD_INBOX: batches each worker queues
 	StaleAfter time.Duration // STALE_AFTER: frames older than this skip alerts
-	DedupKeys  int           // keys remembered per drone and stream for dedup
-	Sink       Sink
-	Publisher  Publisher
-	Clock      clock.Clock
-	Logger     *slog.Logger
+	// RowInterval is the least time between two writes of a drone's latest
+	// state to its row (DRONE_ROW_INTERVAL). Workers also check their drones
+	// this often, so a drone that falls quiet still gets its newest state
+	// written, and at shutdown it is written in any case. Default 5 s.
+	RowInterval time.Duration
+	DedupKeys   int // keys remembered per drone and stream for dedup
+	Sink        Sink
+	Publisher   Publisher
+	Clock       clock.Clock
+	Logger      *slog.Logger
 }
 
 // DefaultDedupKeys is how many (boot_id, seq) keys each drone remembers per
 // stream (central server design, "Three layers of dedup").
 const DefaultDedupKeys = 2048
+
+// DefaultRowInterval is the least time between writes of a drone's latest
+// state (data layer design: "every 5 s at most").
+const DefaultRowInterval = 5 * time.Second
+
+// rowTicks is how many times per RowInterval a worker looks for drone rows
+// that are due.
+const rowTicks = 5
 
 // ErrBusy is Route's answer when the drone's shard inbox is full.
 var ErrBusy = errors.New("shard: inbox full")
@@ -115,13 +147,25 @@ type Shards struct {
 type worker struct {
 	s      *Shards
 	inbox  chan message
-	drones map[string]*fleet.DroneState
+	drones map[string]*drone
+}
+
+// drone is a worker's record of one drone: its state, and what its row in
+// the database last received.
+type drone struct {
+	state    *fleet.DroneState
+	firmware string
+	rowAt    time.Time // when the latest state was last written
+	dirty    bool      // a frame applied since then
 }
 
 // New starts cfg.Count workers.
 func New(cfg Config) *Shards {
 	if cfg.DedupKeys <= 0 {
 		cfg.DedupKeys = DefaultDedupKeys
+	}
+	if cfg.RowInterval <= 0 {
+		cfg.RowInterval = DefaultRowInterval
 	}
 	if cfg.Clock == nil {
 		cfg.Clock = clock.Real()
@@ -131,7 +175,7 @@ func New(cfg Config) *Shards {
 	}
 	s := &Shards{cfg: cfg}
 	for range cfg.Count {
-		w := &worker{s: s, inbox: make(chan message, cfg.Inbox), drones: make(map[string]*fleet.DroneState)}
+		w := &worker{s: s, inbox: make(chan message, cfg.Inbox), drones: make(map[string]*drone)}
 		s.workers = append(s.workers, w)
 		s.wg.Go(w.run)
 	}
@@ -206,37 +250,65 @@ func (s *Shards) Close(ctx context.Context) error {
 }
 
 func (w *worker) run() {
-	for m := range w.inbox {
-		w.process(m)
+	// Ticking a few times per RowInterval writes a quiet drone's state soon
+	// after it falls due, so a row lags its drone by little over RowInterval.
+	ticker := w.s.cfg.Clock.NewTicker(max(w.s.cfg.RowInterval/rowTicks, 1))
+	defer ticker.Stop()
+	for {
+		select {
+		case m, ok := <-w.inbox:
+			if !ok {
+				w.writeLatest(time.Time{}) // shutting down: everything not written yet
+				return
+			}
+			w.process(m)
+		case <-ticker.C():
+			w.writeLatest(w.s.cfg.Clock.Now())
+		}
 	}
 }
 
-// process applies one batch to its drone: batch dedup, then each log and
-// frame in order.
+// writeLatest writes the newest state of each drone with one not yet
+// written whose last write is at least RowInterval before now; a zero now
+// writes them all.
+func (w *worker) writeLatest(now time.Time) {
+	for id, d := range w.drones {
+		if d.dirty && (now.IsZero() || now.Sub(d.rowAt) >= w.s.cfg.RowInterval) {
+			w.s.cfg.Sink.Drone(DroneRow{DroneID: id, FirmwareVer: d.firmware, Latest: d.state.View().Latest})
+			d.rowAt, d.dirty = now, false
+		}
+	}
+}
+
+// process applies one batch to its drone: its row, batch dedup, then each
+// log and frame in order.
 func (w *worker) process(m message) {
 	s, b := w.s, m.batch
+	now := s.cfg.Clock.Now()
+	row := DroneRow{DroneID: b.DroneID, FirmwareVer: b.FirmwareVer}
 	d := w.drones[b.DroneID]
 	if d == nil {
-		d = fleet.NewDroneState(b.DroneID, s.cfg.DedupKeys)
+		d = &drone{state: fleet.NewDroneState(b.DroneID, s.cfg.DedupKeys)}
 		w.drones[b.DroneID] = d
 		// Readers only ever find a published view, never an empty pointer.
 		p := new(atomic.Pointer[fleet.DroneView])
-		p.Store(d.View())
+		p.Store(d.state.View())
 		s.views.Store(b.DroneID, p)
+		row.Create, row.Home = true, b.HomeLocation
 	}
 	// Counted once done, so Stats shows only batches fully applied.
 	defer s.batches.Add(1)
-	if !d.AcceptBatch(b.BootID, b.BatchSeq, m.receivedAt) {
+	if !d.state.AcceptBatch(b.BootID, b.BatchSeq, m.receivedAt) {
 		s.dupBatches.Add(1)
-		w.publishView(d)
+		w.publishView(d.state)
+		w.writeRow(row)
 		return
 	}
-	d.NoteDropped(b.BootID, b.Dropped)
+	d.state.NoteDropped(b.BootID, b.Dropped)
 
-	now := s.cfg.Clock.Now()
 	for i := range b.Logs {
 		l := &b.Logs[i]
-		if !d.AcceptLog(b.BootID, l.Seq) {
+		if !d.state.AcceptLog(b.BootID, l.Seq) {
 			s.logsDuplicate.Add(1)
 			continue
 		}
@@ -248,21 +320,39 @@ func (w *worker) process(m message) {
 	}
 	for i := range b.Telemetry {
 		f := &fleet.Frame{BootID: b.BootID, TelemetryFrame: b.Telemetry[i]}
-		class := d.Observe(f, now, s.cfg.StaleAfter)
+		class := d.state.Observe(f, now, s.cfg.StaleAfter)
 		s.frames[class].Add(1)
 		if class == fleet.Duplicate {
 			continue
 		}
 		s.cfg.Sink.Telemetry(b.DroneID, f, m.receivedAt)
 		if class == fleet.CurrentButStale || class == fleet.Current {
+			d.dirty = true
 			s.cfg.Publisher.Publish(StreamTelemetry, FrameEvent{DroneID: b.DroneID, BootID: b.BootID, TelemetryFrame: f.TelemetryFrame})
 		}
 	}
-	w.publishView(d)
+	v := w.publishView(d.state)
+	// Only the boot holding the latest frame speaks for the firmware: a late
+	// batch of a boot left behind carries the old one.
+	if (v.Latest == nil || v.Latest.BootID == b.BootID) && b.FirmwareVer != d.firmware {
+		d.firmware, row.FirmwareChanged = b.FirmwareVer, true
+	}
+	if d.dirty && now.Sub(d.rowAt) >= s.cfg.RowInterval {
+		row.Latest, d.rowAt, d.dirty = v.Latest, now, false
+	}
+	w.writeRow(row)
 }
 
-func (w *worker) publishView(d *fleet.DroneState) {
+// writeRow passes row to the sink if it changes anything.
+func (w *worker) writeRow(row DroneRow) {
+	if row.Create || row.FirmwareChanged || row.Latest != nil {
+		w.s.cfg.Sink.Drone(row)
+	}
+}
+
+func (w *worker) publishView(d *fleet.DroneState) *fleet.DroneView {
 	v := d.View()
 	p, _ := w.s.views.Load(v.DroneID)
 	p.(*atomic.Pointer[fleet.DroneView]).Store(v) //nolint:forcetypeassert // only these are stored
+	return v
 }

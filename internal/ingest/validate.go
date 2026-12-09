@@ -79,6 +79,11 @@ func validateEnvelope(b *contract.DecodedBatch) error {
 		return bad("boot_id %q is not a UUID", b.BootID)
 	case b.BatchSeq < 0:
 		return bad("batch_seq %d is negative", b.BatchSeq)
+	case hasNUL(b.FirmwareVer):
+		return bad("firmware_ver holds a NUL byte")
+	}
+	if err := validateLocation(b.HomeLocation); err != nil {
+		return bad("home_location: %v", err)
 	}
 	return nil
 }

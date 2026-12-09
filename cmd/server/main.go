@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -36,6 +37,7 @@ type Config struct {
 	ShardInbox        int             // SHARD_INBOX: batches each worker queues
 	StaleAfter        time.Duration   // STALE_AFTER: frames older than this skip alerts; logs are marked late
 	DedupKeys         int             // DEDUP_KEYS: (boot_id, seq) keys each drone remembers per stream
+	DroneRowInterval  time.Duration   // DRONE_ROW_INTERVAL: least time between writes of a drone's latest state
 	HTTPAddr          string          // HTTP_ADDR: agent, REST and WebSocket traffic
 	IngestMaxBody     int64           // INGEST_MAX_BODY_BYTES: largest ingest body as sent (compressed)
 	IngestMaxInflated int64           // INGEST_MAX_DECOMPRESSED_BYTES: largest a gzipped body may decompress to
@@ -67,6 +69,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		ShardInbox:        env.Int("SHARD_INBOX", 256, 1),
 		StaleAfter:        env.Duration("STALE_AFTER", 30*time.Second),
 		DedupKeys:         env.Int("DEDUP_KEYS", shard.DefaultDedupKeys, 1),
+		DroneRowInterval:  env.Duration("DRONE_ROW_INTERVAL", shard.DefaultRowInterval),
 		HTTPAddr:          env.String("HTTP_ADDR", ":8080"),
 		IngestMaxBody:     int64(env.Bytes("INGEST_MAX_BODY_BYTES", 1<<20)),
 		IngestMaxInflated: int64(env.Bytes("INGEST_MAX_DECOMPRESSED_BYTES", 16<<20)),
@@ -165,10 +168,19 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		_ = writer.Close(closeCtx)
 	}()
 
+	drones := store.NewDroneWriter(pool, cfg.Writer.FlushInterval, logger)
+	drones.Start(ctx)
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+		_ = drones.Close(closeCtx)
+	}()
+
 	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger})
 	shards := shard.New(shard.Config{
 		Count: cfg.ShardCount, Inbox: cfg.ShardInbox, StaleAfter: cfg.StaleAfter, DedupKeys: cfg.DedupKeys,
-		Sink: storeSink{writer}, Publisher: broker, Clock: clock.Real(), Logger: logger,
+		RowInterval: cfg.DroneRowInterval, Sink: storeSink{rows: writer, drones: drones}, Publisher: broker,
+		Clock: clock.Real(), Logger: logger,
 	})
 	// Stops the workers when run returns early; after a graceful shutdown
 	// they have stopped already. Deferred after the writer's, so it runs first.
@@ -212,9 +224,16 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		close(closed)
 	}()
 	// Once the HTTP server has stopped no batch arrives any more: the shards
-	// finish their inboxes, then the writer writes what they queued.
+	// finish their inboxes, then the writers, side by side, write what they
+	// queued.
 	shutdownErr := srv.Shutdown(shutdownCtx)
-	shutdownErr = errors.Join(shutdownErr, shards.Close(shutdownCtx), writer.Close(shutdownCtx))
+	shutdownErr = errors.Join(shutdownErr, shards.Close(shutdownCtx))
+	var droneErr error
+	var writers sync.WaitGroup
+	writers.Go(func() { droneErr = drones.Close(shutdownCtx) })
+	shutdownErr = errors.Join(shutdownErr, writer.Close(shutdownCtx))
+	writers.Wait()
+	shutdownErr = errors.Join(shutdownErr, droneErr)
 	<-closed
 	if err := shutdownErr; err != nil {
 		return fmt.Errorf("shutdown: %w", err)

@@ -86,7 +86,7 @@ Every boundary is at-least-once with idempotent receivers: senders retry freely,
 | Server → dashboard (live) | WebSocket `/ws` | Subscribed streams: fleet deltas, logs, alerts, command updates | Best effort; a per-connection sequence lets the client spot gaps and resync via REST |
 | Server ↔ PostgreSQL | pgx connection pool | SQL; batched `COPY` for logs and telemetry | Transactions; unique keys enforce idempotency |
 
-An ingest batch looks like this (full field list in the edge and server docs):
+An ingest batch looks like this (full field list in the edge and server docs). Every batch also names the drone's firmware (`firmware_ver`) and home base (`home_location`), which only the drone knows for certain, so the server can create the drone's row the first time it hears from it, whenever that happens:
 
 ```json
 {
@@ -94,6 +94,8 @@ An ingest batch looks like this (full field list in the edge and server docs):
   "drone_id": "drn-0042",
   "boot_id": "5f1c…",
   "batch_seq": 913,
+  "firmware_ver": "1.4.2",
+  "home_location": {"lat": 52.35, "lon": 4.91},
   "command_reports": [
     {"command_id": "c81e…", "state": "received", "timestamp": "2026-12-07T10:41:02.870Z"}
   ],

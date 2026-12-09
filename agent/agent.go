@@ -86,6 +86,8 @@ type Sensors interface {
 	// Read returns the state at now. Successive calls come from one
 	// goroutine, with times that do not go backwards.
 	Read(now time.Time) Reading
+	// Home is the drone's home base. It does not change while the agent runs.
+	Home() contract.Location
 }
 
 // Reading is the drone's state at one moment.
@@ -107,7 +109,7 @@ type StatusChange struct {
 	BatteryPct float64 // battery when it happened
 }
 
-// firmwareVer is the agent's firmware version, added to every log.
+// firmwareVer is the agent's firmware version, added to every log and batch.
 const firmwareVer = "0.1.0"
 
 // maxSocketPath is the smallest limit on a Unix socket path among the
@@ -119,6 +121,7 @@ type Agent struct {
 	cfg       Config
 	ingestURL string
 	bootID    string
+	home      contract.Location // sent in every batch, with firmwareVer
 	bufs      *buffers
 	log       *slog.Logger
 
@@ -155,6 +158,8 @@ func New(cfg Config) (*Agent, error) {
 		return nil, errors.New("agent: RequestTimeout must be positive")
 	case cfg.Sensors == nil:
 		return nil, errors.New("agent: Sensors is required")
+	case !validLocation(cfg.Sensors.Home()):
+		return nil, fmt.Errorf("agent: home %+v is outside lat -90-90, lon -180-180", cfg.Sensors.Home())
 	case cfg.RingHigh < 0 || cfg.RingLow < 0 || cfg.RingTelemetry < 0:
 		return nil, errors.New("agent: ring sizes must not be negative")
 	case cfg.BatchMaxItems < 0 || cfg.BatchMaxBytes < 0 || cfg.BatchMaxWait < 0:
@@ -202,9 +207,15 @@ func New(cfg Config) (*Agent, error) {
 		cfg:       cfg,
 		ingestURL: base.JoinPath("v1", "ingest").String(),
 		bootID:    newUUID(),
+		home:      cfg.Sensors.Home(),
 		bufs:      newBuffers(cfg.RingHigh, cfg.RingLow, cfg.RingTelemetry, cfg.RingLowDebugPct),
 		log:       cfg.Logger.With("drone_id", cfg.DroneID),
 	}, nil
+}
+
+// validLocation reports whether l is a position the server accepts.
+func validLocation(l contract.Location) bool {
+	return l.Lat >= -90 && l.Lat <= 90 && l.Lon >= -180 && l.Lon <= 180
 }
 
 // BootID is the UUID this agent picked at start.

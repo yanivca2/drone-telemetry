@@ -144,7 +144,7 @@ CREATE INDEX commands_expiry ON commands (expires_at)
   WHERE status IN ('PENDING', 'DELIVERED');
 ```
 
-`telemetry` and `logs` carry no foreign key to `drones`. Checking one on every row would slow the hot path, and the server creates a drone's row the first time it sees that drone.
+`telemetry` and `logs` carry no foreign key to `drones`. Checking one on every row would slow the hot path, and the server creates a drone's row the first time it sees that drone, from the `firmware_ver` and `home_location` every batch carries.
 
 ## Write paths and idempotency
 
@@ -153,7 +153,9 @@ Every write can safely run twice. High-volume rows arrive in batches through `CO
 | Data | Written by | How | On a repeat |
 | --- | --- | --- | --- |
 | Telemetry, logs | Batch writer, every 200 ms or 5,000 rows | `COPY` into an unlogged staging table, then `INSERT … SELECT … ON CONFLICT DO NOTHING`, in one transaction | Silently skipped |
-| Drone status | Shard worker on each Online/Offline flip; latest frame and location every 5 s at most | `INSERT … ON CONFLICT (drone_id) DO UPDATE` | Same values written again |
+| Drone created | Shard worker, on the first batch it sees from a drone | `INSERT … ON CONFLICT (drone_id) DO NOTHING` from the batch's `firmware_ver` and `home_location` | Existing row (seeded, or from before a restart) kept, home included |
+| Drone firmware | Shard worker, when a batch reports another `firmware_ver` | `UPDATE … WHERE firmware_ver IS DISTINCT FROM $2` | Zero rows |
+| Drone status | Shard worker on each Online/Offline flip; latest frame and location every 5 s at most (`DRONE_ROW_INTERVAL`) | `UPDATE … WHERE drone_id = $1` (the row exists from creation) | Same values written again |
 | Alert opened | Shard worker | `INSERT … ON CONFLICT DO NOTHING` against `alerts_one_open` | Existing open alert is loaded and updated instead |
 | Alert updated, acknowledged, resolved | Shard worker | `UPDATE … WHERE alert_id = $1 AND status IN (…)` | Zero rows; no change |
 | Command created | Command service | `INSERT`, unique on `(drone_id, idempotency_key)` | Returns the first command |
@@ -189,7 +191,7 @@ SELECT drone_id, location, location_at
  WHERE location <@ box(point($1, $2), point($3, $4));  -- (min lon, min lat), (max lon, max lat)
 ```
 
-- With 1,010 drones, the index makes this a sub-millisecond lookup. Positions are at most 5 s old, because shard workers write each drone's latest frame at most every 5 s.
+- With 1,010 drones, the index makes this a sub-millisecond lookup. Positions are at most about 5 s old, because shard workers write each drone's latest frame at most every 5 s (`DRONE_ROW_INTERVAL`).
 - `point` measures flat x/y distance, not metres on the globe. That is fine for rectangular areas and rough nearness at city scale. True distances in kilometres would need PostGIS.
 - Past positions come from `telemetry.location`, searched by drone and time. That table has no spatial index, which keeps 1,000 inserts per second cheap.
 

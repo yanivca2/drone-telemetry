@@ -42,7 +42,7 @@ Dependencies point inwards: `shard` uses `fleet` and `alerts`; adapters use `sha
 **Steps**
 
 1. Reject bodies over 1 MB compressed. Decompress through a 16 MB limit, so a gzip bomb cannot exhaust memory.
-2. Decode and validate: `v` supported, `drone_id` well formed, `seq` present, levels known, numbers in range (battery 0–100, location.lat −90–90, location.lon −180–180, and so on). Invalid items are dropped and counted; if the envelope itself is invalid, the whole batch gets `400`.
+2. Decode and validate: `v` supported, `drone_id` well formed, `boot_id` a UUID, `firmware_ver` present, `home_location` in range, `seq` present, levels known, numbers in range (battery 0–100, location.lat −90–90, location.lon −180–180, and so on). Invalid items are dropped and counted; if the envelope itself is invalid, the whole batch gets `400`.
 3. Pick the shard: `fnv32a(drone_id) % SHARD_COUNT`.
 4. Try to put the batch on that shard's inbox without waiting. If the inbox is full, answer `429` with `Retry-After: 1`.
 5. Answer `202 Accepted`.
@@ -115,6 +115,7 @@ A drone is Offline when the server has received nothing from it for `OFFLINE_AFT
 - **Back online.** The first accepted batch after a silence flips the drone to Online, even if that batch is all backlog. The drone is clearly reachable again.
 - **State on reconnect.** Backlog frames are classified as usual. History fills in, the latest state catches up, and stale frames skip alerts. Alerts that were open before the silence stay open until fresh telemetry clears them.
 - **Every flip** writes `status` and `last_seen_at` to the `drones` table and publishes a fleet delta.
+- **Drone rows.** The first batch the server sees from a drone creates its row from the batch's `firmware_ver` and `home_location` (`INSERT … ON CONFLICT DO NOTHING`, so seeded drones keep their rows). The home base is never written again; a new `firmware_ver` is written when it changes, unless it comes from a boot the drone has left. The latest frame and location are written at most every `DRONE_ROW_INTERVAL`, on a batch or on the worker's own ticker when a drone falls quiet, and at shutdown.
 - **Server restart.** Workers reload each drone's last state, open alerts and boot info from the database, and mark every drone `UNKNOWN`. Each drone becomes Online on its first batch, or Offline after `OFFLINE_AFTER`. A restart never makes the whole fleet look dead or alive by mistake.
 
 Offline is a drone status, not an alert, so the alert feed only ever lists telemetry breaches. A "drone offline" alert rule could be added to the same engine later.
@@ -275,6 +276,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `OFFLINE_AFTER` | `10s` | Silence before Offline |
 | `STALE_AFTER` | `30s` | Age past which a frame skips alerts |
 | `DEDUP_KEYS` | `2048` | `(boot_id, seq)` keys each drone remembers per stream for item dedup |
+| `DRONE_ROW_INTERVAL` | `5s` | Least time between writes of a drone's latest frame and location to its row |
 | `COMMAND_TIMEOUT` | `30s` | Deadline to reach a final state |
 | `ALERT_RULES_FILE` | `/config/alerts.yaml` | Alert rules |
 | `WS_CLIENT_BUFFER` / `WS_LOG_RATE` | `1024` / `200/s` | Per-client buffer and log rate |

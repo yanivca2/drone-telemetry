@@ -29,15 +29,23 @@ func TestDecodeBatchMatchesPlainDecodingForAValidBatch(t *testing.T) {
 }
 
 func TestDecodeBatchRejectsABadEnvelope(t *testing.T) {
+	const drone = `"firmware_ver":"1.0","home_location":{"lat":1,"lon":2}`
 	tests := map[string]string{
-		"not JSON":          `{"v":`,
-		"not an object":     `[1]`,
-		"missing v":         `{"drone_id":"d","boot_id":"b","batch_seq":1}`,
-		"missing drone_id":  `{"v":1,"boot_id":"b","batch_seq":1}`,
-		"empty drone_id":    `{"v":1,"drone_id":"","boot_id":"b","batch_seq":1}`,
-		"missing boot_id":   `{"v":1,"drone_id":"d","batch_seq":1}`,
-		"missing batch_seq": `{"v":1,"drone_id":"d","boot_id":"b"}`,
-		"logs not a list":   `{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1,"logs":{}}`,
+		"not JSON":              `{"v":`,
+		"not an object":         `[1]`,
+		"missing v":             `{"drone_id":"d","boot_id":"b","batch_seq":1,` + drone + `}`,
+		"missing drone_id":      `{"v":1,"boot_id":"b","batch_seq":1,` + drone + `}`,
+		"empty drone_id":        `{"v":1,"drone_id":"","boot_id":"b","batch_seq":1,` + drone + `}`,
+		"missing boot_id":       `{"v":1,"drone_id":"d","batch_seq":1,` + drone + `}`,
+		"missing batch_seq":     `{"v":1,"drone_id":"d","boot_id":"b",` + drone + `}`,
+		"missing firmware_ver":  `{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1,"home_location":{"lat":1,"lon":2}}`,
+		"empty firmware_ver":    `{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1,"firmware_ver":"","home_location":{"lat":1,"lon":2}}`,
+		"missing home_location": `{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1,"firmware_ver":"1.0"}`,
+		"null home_location":    `{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1,"firmware_ver":"1.0","home_location":null}`,
+		"empty home_location":   `{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1,"firmware_ver":"1.0","home_location":{}}`,
+		"home_location no lon":  `{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1,"firmware_ver":"1.0","home_location":{"lat":52}}`,
+		"home_location no lat":  `{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1,"firmware_ver":"1.0","home_location":{"lon":4}}`,
+		"logs not a list":       `{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1,` + drone + `,"logs":{}}`,
 	}
 	for name, body := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -55,7 +63,7 @@ const (
 )
 
 func batchWith(logs, frames, reports []string) []byte {
-	return fmt.Appendf(nil, `{"v":1,"drone_id":"drn-0001","boot_id":"b","batch_seq":7,"logs":[%s],"telemetry":[%s],"command_reports":[%s]}`,
+	return fmt.Appendf(nil, `{"v":1,"drone_id":"drn-0001","boot_id":"b","batch_seq":7,"firmware_ver":"1.0","home_location":{"lat":1,"lon":2},"logs":[%s],"telemetry":[%s],"command_reports":[%s]}`,
 		strings.Join(logs, ","), strings.Join(frames, ","), strings.Join(reports, ","))
 }
 
@@ -116,7 +124,7 @@ func TestDecodeBatchKeepsOptionalFieldsAndIgnoresUnknownOnes(t *testing.T) {
 func TestDecodeBatchKeepsDropCounts(t *testing.T) {
 	frame := `{"seq":3,"timestamp":"2026-12-07T10:00:00Z","location":{"lat":1,"lon":2},` +
 		`"battery_pct":50,"signal_dbm":-70,"motor_temp_c":30,"status":"IDLE"`
-	got, err := DecodeBatch([]byte(`{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1,"dropped":{"DEBUG":7,"INFO":1},` +
+	got, err := DecodeBatch([]byte(`{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1,"firmware_ver":"1.0","home_location":{"lat":1,"lon":2},"dropped":{"DEBUG":7,"INFO":1},` +
 		`"telemetry":[` + frame + `,"logs_dropped":4},` + frame + `}]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +133,7 @@ func TestDecodeBatchKeepsDropCounts(t *testing.T) {
 		got.Telemetry[0].LogsDropped != 4 || got.Telemetry[1].LogsDropped != 0 {
 		t.Fatalf("dropped = %v, frames = %+v", got.Dropped, got.Telemetry)
 	}
-	if b, err := DecodeBatch([]byte(`{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1}`)); err != nil || b.Dropped != nil {
+	if b, err := DecodeBatch([]byte(`{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1,"firmware_ver":"1.0","home_location":{"lat":1,"lon":2}}`)); err != nil || b.Dropped != nil {
 		t.Fatalf("batch without drops: %+v, %v", b.Batch, err)
 	}
 	encoded, encErr := json.Marshal(Batch{Telemetry: []TelemetryFrame{{}}})

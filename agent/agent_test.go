@@ -46,9 +46,20 @@ type staticSensors struct{ Reading }
 
 func (s staticSensors) Read(time.Time) Reading { return s.Reading }
 
+// testHome is the home base of the test sensors.
+var testHome = contract.Location{Lat: 52.30, Lon: 4.76}
+
+func (staticSensors) Home() contract.Location { return testHome }
+
 var idleSensors = staticSensors{Reading{
 	Location: contract.Location{Lat: 52.37, Lon: 4.89}, BatteryPct: 100, SignalDBm: -60, MotorTempC: 20, Status: contract.StatusIdle,
 }}
+
+// homeSensors are idle sensors with another home.
+type homeSensors struct{ home contract.Location }
+
+func (homeSensors) Read(time.Time) Reading    { return idleSensors.Reading }
+func (h homeSensors) Home() contract.Location { return h.home }
 
 // scriptedSensors returns its readings in turn, then repeats the last one,
 // and records when it was read.
@@ -74,6 +85,8 @@ func (s *scriptedSensors) Read(now time.Time) Reading {
 	}
 	return r
 }
+
+func (*scriptedSensors) Home() contract.Location { return testHome }
 
 func (s *scriptedSensors) readTimes() []time.Time {
 	s.mu.Lock()
@@ -333,6 +346,7 @@ func TestAgentShipsEachKernelLogAsOneItemBatch(t *testing.T) {
 
 	for i, b := range h.server.received() {
 		if b.V != contract.Version || b.DroneID != "drn-0001" || b.BootID != h.agent.BootID() || b.BatchSeq != int64(i) ||
+			b.FirmwareVer != firmwareVer || b.HomeLocation != testHome ||
 			len(b.Logs) != 1 || len(b.Telemetry) != 0 {
 			t.Fatalf("batch %d = %+v", i, b)
 		}
@@ -750,6 +764,8 @@ func TestNewChecksTheConfig(t *testing.T) {
 		"interval": func(c *Config) { c.TelemetryInterval = 0 },
 		"timeout":  func(c *Config) { c.RequestTimeout = 0 },
 		"sensors":  func(c *Config) { c.Sensors = nil },
+		"home lat": func(c *Config) { c.Sensors = homeSensors{contract.Location{Lat: 90.5}} },
+		"home lon": func(c *Config) { c.Sensors = homeSensors{contract.Location{Lon: -181}} },
 	} {
 		cfg := ok
 		mutate(&cfg)

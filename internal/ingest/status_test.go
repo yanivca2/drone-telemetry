@@ -18,7 +18,7 @@ type routerFunc func(*contract.DecodedBatch) error
 func (f routerFunc) Route(b *contract.DecodedBatch) error { return f(b) }
 
 func envelope(fields string) string {
-	return `{"v":1,"drone_id":"drn-0001","boot_id":"` + testBoot + `","batch_seq":0` + fields + `}`
+	return `{"v":1,"drone_id":"drn-0001","boot_id":"` + testBoot + `","batch_seq":0,` + droneFields + fields + `}`
 }
 
 // The "Done when" check: each answer of the ingest API, from a table.
@@ -41,7 +41,12 @@ func TestIngestStatusCodes(t *testing.T) {
 		{name: "accepted gzipped", body: okBatch, gzip: true, want: http.StatusAccepted, result: ResultAccepted},
 		{name: "accepted with no items", body: envelope(""), want: http.StatusAccepted, result: ResultAccepted},
 		{name: "not JSON", body: "{", want: http.StatusBadRequest, result: ResultInvalid},
-		{name: "missing batch_seq", body: `{"v":1,"drone_id":"drn-0001","boot_id":"` + testBoot + `"}`, want: http.StatusBadRequest, result: ResultInvalid},
+		{name: "missing batch_seq", body: `{"v":1,"drone_id":"drn-0001","boot_id":"` + testBoot + `",` + droneFields + `}`, want: http.StatusBadRequest, result: ResultInvalid},
+		{name: "missing firmware_ver", body: strings.Replace(envelope(""), `"firmware_ver":"1.0.0",`, "", 1), want: http.StatusBadRequest, result: ResultInvalid},
+		{name: "firmware_ver with NUL", body: strings.Replace(envelope(""), `"1.0.0"`, `"1.0\u0000"`, 1), want: http.StatusBadRequest, result: ResultInvalid},
+		{name: "missing home_location", body: strings.Replace(envelope(""), `,"home_location":{"lat":52.3,"lon":4.8}`, "", 1), want: http.StatusBadRequest, result: ResultInvalid},
+		{name: "home latitude out of range", body: strings.Replace(envelope(""), `"lat":52.3`, `"lat":-91`, 1), want: http.StatusBadRequest, result: ResultInvalid},
+		{name: "home longitude out of range", body: strings.Replace(envelope(""), `"lon":4.8`, `"lon":180.5`, 1), want: http.StatusBadRequest, result: ResultInvalid},
 		{name: "unsupported version", body: strings.Replace(envelope(""), `"v":1`, `"v":2`, 1), want: http.StatusBadRequest, result: ResultInvalid},
 		{name: "drone_id with a space", body: strings.Replace(envelope(""), "drn-0001", "drn 0001", 1), want: http.StatusBadRequest, result: ResultInvalid},
 		{name: "drone_id starting with a dash", body: strings.Replace(envelope(""), "drn-0001", "-drn", 1), want: http.StatusBadRequest, result: ResultInvalid},

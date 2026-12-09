@@ -45,6 +45,9 @@ func newHandler() (*Handler, *recordingRouter) {
 	return &Handler{MaxBody: 4096, MaxDecompressed: 1 << 16, Router: r, Logger: slog.New(slog.DiscardHandler)}, r
 }
 
+// droneFields are the envelope's firmware and home base.
+const droneFields = `"firmware_ver":"1.0.0","home_location":{"lat":52.3,"lon":4.8}`
+
 // testBoot is the boot of the test batches.
 var testBoot = "00000000-0000-4000-8000-000000000062"
 
@@ -63,7 +66,7 @@ func frameJSON(seq int) string {
 }
 
 func batch(drone string, logs, frames []string) string {
-	return fmt.Sprintf(`{"v":1,"drone_id":%q,"boot_id":%q,"batch_seq":0,"logs":[%s],"telemetry":[%s]}`,
+	return fmt.Sprintf(`{"v":1,"drone_id":%q,"boot_id":%q,"batch_seq":0,`+droneFields+`,"logs":[%s],"telemetry":[%s]}`,
 		drone, testBoot, strings.Join(logs, ","), strings.Join(frames, ","))
 }
 
@@ -97,7 +100,7 @@ func TestRejectedRequests(t *testing.T) {
 		want int
 	}{
 		{"bad envelope", `{"v":1}`, http.StatusBadRequest},
-		{"unsupported version", `{"v":2,"drone_id":"d","boot_id":"` + testBoot + `","batch_seq":0}`, http.StatusBadRequest},
+		{"unsupported version", `{"v":2,"drone_id":"d","boot_id":"` + testBoot + `","batch_seq":0,` + droneFields + `}`, http.StatusBadRequest},
 		{"too large", batch("d", []string{logJSON(0, strings.Repeat("x", 5000))}, nil), http.StatusRequestEntityTooLarge},
 	}
 	for _, tt := range tests {

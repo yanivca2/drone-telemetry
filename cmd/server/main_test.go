@@ -33,7 +33,7 @@ func testConfig() Config {
 	return cfg
 }
 
-const exampleBatch = `{"v":1,"drone_id":"drn-0001","boot_id":"6f1c1f5e-0000-4000-8000-000000000001","batch_seq":0,
+const exampleBatch = `{"v":1,"drone_id":"drn-0001","boot_id":"6f1c1f5e-0000-4000-8000-000000000001","batch_seq":0,"firmware_ver":"0.1.0","home_location":{"lat":52.3,"lon":4.8},
  "logs":[{"seq":0,"source":"kernel","level":"INFO","timestamp":"2026-12-08T12:00:00.000Z","message":"hello","location":{"lat":52.37,"lon":4.89},"firmware_ver":"0.1.0"}],
  "telemetry":[{"seq":0,"timestamp":"2026-12-08T12:00:01.000Z","location":{"lat":52.37,"lon":4.89},"battery_pct":99.5,"signal_dbm":-60,"motor_temp_c":20,"status":"IDLE"}]}`
 
@@ -43,6 +43,7 @@ type discardSink struct{}
 
 func (discardSink) Telemetry(string, *fleet.Frame, time.Time)         {}
 func (discardSink) Log(string, string, *contract.LogEntry, time.Time) {}
+func (discardSink) Drone(shard.DroneRow)                              {}
 
 // testHandler wires the routes with shards that store nothing.
 func testHandler(t *testing.T) (http.Handler, *stream.Broker) {
@@ -107,7 +108,8 @@ func TestLoadConfig(t *testing.T) {
 		cfg.Writer.FlushInterval != 200*time.Millisecond || cfg.Writer.FlushRows != 5000 || cfg.Writer.QueueRows != 50000 ||
 		cfg.Retention.Telemetry != 6*time.Hour || cfg.Retention.Logs != 2*time.Hour || cfg.Retention.Ahead != 3 ||
 		cfg.PartitionUpkeep != 5*time.Minute || cfg.PartitionLock != 2*time.Second ||
-		cfg.ShardCount != 32 || cfg.ShardInbox != 256 || cfg.StaleAfter != 30*time.Second || cfg.DedupKeys != 2048 {
+		cfg.ShardCount != 32 || cfg.ShardInbox != 256 || cfg.StaleAfter != 30*time.Second || cfg.DedupKeys != 2048 ||
+		cfg.DroneRowInterval != 5*time.Second {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {

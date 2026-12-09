@@ -40,7 +40,8 @@ func TestExampleBatchRoundTrips(t *testing.T) {
 	}
 
 	// Spot-check that values landed in the right Go fields.
-	if batch.V != Version || batch.DroneID != "drn-0042" || batch.BatchSeq != 913 {
+	if batch.V != Version || batch.DroneID != "drn-0042" || batch.BatchSeq != 913 ||
+		batch.FirmwareVer != "1.4.2" || batch.HomeLocation != (Location{Lat: 52.35, Lon: 4.91}) {
 		t.Errorf("envelope = %+v", batch)
 	}
 	log := batch.Logs[0]
@@ -60,12 +61,12 @@ func TestExampleBatchRoundTrips(t *testing.T) {
 }
 
 func TestEmptyListsAreOmitted(t *testing.T) {
-	b := Batch{V: Version, DroneID: "drn-0001", BootID: "b", BatchSeq: 1}
+	b := Batch{V: Version, DroneID: "drn-0001", BootID: "b", BatchSeq: 1, FirmwareVer: "1.0", HomeLocation: Location{Lat: 1, Lon: 2}}
 	got, err := json.Marshal(b)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := `{"v":1,"drone_id":"drn-0001","boot_id":"b","batch_seq":1}`; string(got) != want {
+	if want := `{"v":1,"drone_id":"drn-0001","boot_id":"b","batch_seq":1,"firmware_ver":"1.0","home_location":{"lat":1,"lon":2}}`; string(got) != want {
 		t.Fatalf("got %s, want %s", got, want)
 	}
 }

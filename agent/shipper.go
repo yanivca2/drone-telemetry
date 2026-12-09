@@ -37,6 +37,8 @@ type wireBatch struct {
 	DroneID   string            `json:"drone_id"`
 	BootID    string            `json:"boot_id"`
 	BatchSeq  int64             `json:"batch_seq"`
+	Firmware  string            `json:"firmware_ver"`
+	Home      contract.Location `json:"home_location"`
 	Dropped   map[string]int64  `json:"dropped,omitempty"`
 	Logs      []json.RawMessage `json:"logs,omitempty"`
 	Telemetry []json.RawMessage `json:"telemetry,omitempty"`
@@ -44,7 +46,7 @@ type wireBatch struct {
 
 // envelopeSize is the most a batch's JSON can take besides its items and the
 // commas between them: the largest batch_seq and drop counts, and both arrays.
-func envelopeSize(droneID, bootID string) int {
+func envelopeSize(droneID, bootID string, home contract.Location) int {
 	dropped := map[string]int64{}
 	for _, level := range []string{
 		contract.LevelDebug, contract.LevelInfo, contract.LevelWarn,
@@ -53,7 +55,8 @@ func envelopeSize(droneID, bootID string) int {
 		dropped[level] = math.MaxInt64
 	}
 	data, _ := json.Marshal(wireBatch{ //nolint:errchkjson // strings and integers always encode.
-		V: contract.Version, DroneID: droneID, BootID: bootID, BatchSeq: math.MaxInt64, Dropped: dropped,
+		V: contract.Version, DroneID: droneID, BootID: bootID, BatchSeq: math.MaxInt64,
+		Firmware: firmwareVer, Home: home, Dropped: dropped,
 	})
 	return len(data) + len(`,"logs":[],"telemetry":[]`)
 }
@@ -65,7 +68,7 @@ func envelopeSize(droneID, bootID string) int {
 // items leave their rings once the post is done.
 func (a *Agent) sendLoop(ctx context.Context) {
 	maxItems, maxWait := a.cfg.BatchMaxItems, a.cfg.BatchMaxWait
-	itemBytes := max(1, a.cfg.BatchMaxBytes-envelopeSize(a.cfg.DroneID, a.bootID))
+	itemBytes := max(1, a.cfg.BatchMaxBytes-envelopeSize(a.cfg.DroneID, a.bootID, a.home))
 	// The flush timer is made the first time it is needed, so an idle shipper
 	// holds no timer.
 	var timer clock.Timer
@@ -128,7 +131,7 @@ func (a *Agent) flush(ctx context.Context, batchSeq int64, maxItems, itemBytes i
 	t := a.bufs.take(maxItems, itemBytes)
 	body, _ := json.Marshal(wireBatch{ //nolint:errchkjson // the items are JSON from json.Marshal, so this cannot fail.
 		V: contract.Version, DroneID: a.cfg.DroneID, BootID: a.bootID, BatchSeq: batchSeq,
-		Dropped: a.bufs.droppedLogs(), Logs: t.logs, Telemetry: t.frames,
+		Firmware: firmwareVer, Home: a.home, Dropped: a.bufs.droppedLogs(), Logs: t.logs, Telemetry: t.frames,
 	})
 	body = gzipBody(body)
 	items := len(t.logs) + len(t.frames)
