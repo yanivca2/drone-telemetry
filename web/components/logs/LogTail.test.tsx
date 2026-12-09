@@ -72,7 +72,9 @@ describe("LogTail", () => {
     expect(screen.getByText("line 49999")).toBeInTheDocument();
     expect(screen.queryByText("line 45000")).not.toBeInTheDocument();
     expect(rows().at(-1)).toHaveAttribute("aria-posinset", "5000");
-  });
+    // About 2 s alone; make check runs it beside the Go and C suites, which
+    // can more than double that. The bounds it checks do not depend on time.
+  }, 20_000);
 
   test("renders per frame, not per line, and not at all while nothing changed", async () => {
     const buffer = new LogBuffer<LogEntry>();
