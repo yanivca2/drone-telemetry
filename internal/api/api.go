@@ -23,6 +23,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/google/uuid"
+
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/fleet"
 	"drone-telemetry/internal/shard"
@@ -50,10 +52,23 @@ type Fleet interface {
 // AreaSearch returns the drones whose latest position is inside a box.
 type AreaSearch func(ctx context.Context, b store.Box) ([]string, error)
 
+// LogSearch returns stored log lines for the live log view's backfill.
+type LogSearch func(ctx context.Context, q store.LogQuery) ([]store.StoredLog, error)
+
+// DefaultLogLimit is how many lines GET /api/logs returns without a limit:
+// what the live log view backfills after a filter change.
+const DefaultLogLimit = 200
+
+// DefaultLogLimitMax is the largest limit GET /api/logs takes (API_LOG_LIMIT_MAX).
+const DefaultLogLimitMax = 1000
+
 // Config configures the API.
 type Config struct {
 	Fleet Fleet
 	Area  AreaSearch
+	Logs  LogSearch
+	// LogLimitMax is the largest limit GET /api/logs takes. Default 1000.
+	LogLimitMax int
 	// PageSize is how many drones a list page holds. Default 100.
 	PageSize int
 	// DBTimeout bounds a database query a request makes (API_DB_TIMEOUT):
@@ -75,6 +90,9 @@ func New(cfg Config) http.Handler {
 	if cfg.DBTimeout <= 0 {
 		cfg.DBTimeout = DefaultDBTimeout
 	}
+	if cfg.LogLimitMax <= 0 {
+		cfg.LogLimitMax = DefaultLogLimitMax
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
@@ -87,6 +105,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /api/fleet/summary", a.summary)
 	mux.HandleFunc("GET /api/drones", a.drones)
 	mux.HandleFunc("GET /api/drones/{id}", a.drone)
+	mux.HandleFunc("GET /api/logs", a.logs)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		// Every route is a GET: a path one of them serves wants another method.
 		get := r.Clone(r.Context())
@@ -318,4 +337,110 @@ func (a *api) allowed(origin string) bool {
 		}
 	}
 	return false
+}
+
+// logLine is a stored log line as GET /api/logs returns it: the shape of a
+// logs stream event, without late.
+type logLine struct {
+	DroneID string `json:"drone_id"`
+	BootID  string `json:"boot_id"`
+	contract.LogEntry
+}
+
+type logPage struct {
+	Lines []logLine `json:"lines"`
+	// NextBefore continues after the page's last line; nil when the page
+	// was not full, so there is nothing older.
+	NextBefore *string `json:"next_before"`
+}
+
+// logCursor is the before token: a line's place in the backfill order.
+type logCursor struct {
+	T time.Time `json:"t"`
+	D string    `json:"d"`
+	B string    `json:"b"`
+	S int64     `json:"s"`
+}
+
+var logSources = map[string]bool{contract.SourceKernel: true, contract.SourceAgent: true, contract.SourceServer: true}
+
+var logLevelNames = map[string]bool{
+	contract.LevelDebug: true, contract.LevelInfo: true, contract.LevelWarn: true,
+	contract.LevelError: true, contract.LevelCritical: true, contract.LevelUnknown: true,
+}
+
+// logs serves stored lines (INFO and up) newest first, for the live log
+// view's backfill.
+func (a *api) logs(w http.ResponseWriter, r *http.Request) {
+	q, err := a.parseLogQuery(r.URL.Query())
+	if err != nil {
+		badParam(w, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), a.cfg.DBTimeout)
+	defer cancel()
+	stored, err := a.cfg.Logs(ctx, q)
+	if err != nil {
+		a.cfg.Logger.Warn("api: log backfill failed", "err", err)
+		problem(w, http.StatusServiceUnavailable, "unavailable", "Logs unavailable", "the database did not answer; try again")
+		return
+	}
+	page := logPage{Lines: make([]logLine, 0, len(stored))}
+	for _, l := range stored {
+		page.Lines = append(page.Lines, logLine{DroneID: l.DroneID, BootID: l.BootID, LogEntry: l.LogEntry})
+	}
+	if n := len(stored); n > 0 && n == q.Limit {
+		last := stored[n-1]
+		raw, _ := json.Marshal(logCursor{T: last.At, D: last.DroneID, B: last.BootID, S: last.Seq}) //nolint:errchkjson // plain values
+		next := base64.RawURLEncoding.EncodeToString(raw)
+		page.NextBefore = &next
+	}
+	writeJSON(w, page)
+}
+
+func (a *api) parseLogQuery(v url.Values) (store.LogQuery, error) {
+	q := store.LogQuery{DroneID: v.Get("drone_id"), Source: v.Get("source"), Limit: DefaultLogLimit}
+	if q.DroneID != "" && !contract.ValidDroneID(q.DroneID) {
+		return q, fmt.Errorf("drone_id %q is not a drone ID", q.DroneID)
+	}
+	if q.Source != "" && !logSources[q.Source] {
+		return q, fmt.Errorf("source %q: want kernel, agent or server", q.Source)
+	}
+	if raw := v.Get("severity"); raw != "" {
+		for part := range strings.SplitSeq(raw, ",") {
+			level := strings.ToUpper(strings.TrimSpace(part))
+			if !logLevelNames[level] {
+				return q, fmt.Errorf("severity %q: want DEBUG, INFO, WARN, ERROR, CRITICAL or UNKNOWN", part)
+			}
+			q.Levels = append(q.Levels, level)
+		}
+	}
+	if raw := v.Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > a.cfg.LogLimitMax {
+			return q, fmt.Errorf("limit %q: want 1 to %d", raw, a.cfg.LogLimitMax)
+		}
+		q.Limit = n
+	}
+	if raw := v.Get("before"); raw != "" {
+		c, err := parseBefore(raw)
+		if err != nil {
+			return q, err
+		}
+		q.Before = c
+	}
+	return q, nil
+}
+
+// parseBefore reads a next_before token, or a plain RFC 3339 time.
+func parseBefore(raw string) (*store.LogCursor, error) {
+	if t, err := time.Parse(time.RFC3339Nano, raw); err == nil {
+		return &store.LogCursor{Timestamp: t}, nil
+	}
+	data, err := base64.RawURLEncoding.DecodeString(raw)
+	var c logCursor
+	if err != nil || json.Unmarshal(data, &c) != nil || c.T.IsZero() || !contract.ValidDroneID(c.D) || uuid.Validate(c.B) != nil {
+		return nil, errors.New("before: want a next_before this API gave out, or an RFC 3339 time")
+	}
+	return &store.LogCursor{Timestamp: c.T, DroneID: c.D, BootID: c.B, Seq: c.S}, nil
 }

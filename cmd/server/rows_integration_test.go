@@ -568,3 +568,53 @@ func TestAreaSearchFindsADroneByItsLatestPosition(t *testing.T) {
 		t.Fatalf("outside the box: %v", got)
 	}
 }
+
+// The log backfill end to end: lines stored through ingest come back newest
+// first, and paging with next_before goes through each once.
+func TestLogBackfillPagesThroughStoredLines(t *testing.T) {
+	cfg := dbConfig(t)
+	addr := startRun(t, cfg)
+	client := &http.Client{Timeout: 5 * time.Second}
+	const boot = "6f1c1f5e-0000-4000-8000-0000000000b1"
+	if status := postBatch(client, addr, loadBatch("drn-0001", boot, 0, "1.0.0", contract.Location{Lat: 52.3, Lon: 4.8}, 0, 5)); status != http.StatusAccepted {
+		t.Fatalf("post: status %d", status)
+	}
+	type page struct {
+		Lines []struct {
+			Seq   int64
+			Level string
+		}
+		NextBefore *string `json:"next_before"`
+	}
+	get := func(query string) page {
+		t.Helper()
+		resp, err := client.Get("http://" + addr + "/api/logs?drone_id=drn-0001&severity=warn&limit=2" + query) //nolint:noctx // test
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var p page
+		if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&p) != nil {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+		return p
+	}
+	testutil.Eventually(t, 10*time.Second, func() bool { return len(get("").Lines) == 2 })
+	var seqs []int64
+	for p := get(""); ; {
+		for _, l := range p.Lines {
+			if l.Level != "WARN" {
+				t.Fatalf("level %s", l.Level)
+			}
+			seqs = append(seqs, l.Seq)
+		}
+		if p.NextBefore == nil {
+			break
+		}
+		p = get("&before=" + *p.NextBefore)
+	}
+	// loadBatch stamps every line with the same time: the order is by seq, descending.
+	if fmt.Sprint(seqs) != "[4 3 2 1 0]" {
+		t.Fatalf("paged through %v", seqs)
+	}
+}

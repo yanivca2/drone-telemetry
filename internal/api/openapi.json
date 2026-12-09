@@ -64,6 +64,27 @@
         }
       }
     },
+    "/api/logs": {
+      "get": {
+        "operationId": "listLogs",
+        "summary": "Stored log lines (INFO and up), newest first, to backfill the live log view",
+        "parameters": [
+          { "name": "drone_id", "in": "query", "description": "One drone only", "schema": { "type": "string" } },
+          { "name": "severity", "in": "query", "description": "Comma-separated levels to keep, any case (DEBUG is never stored)", "schema": { "type": "string" } },
+          { "name": "source", "in": "query", "schema": { "type": "string", "enum": ["kernel", "agent", "server"] } },
+          { "name": "before", "in": "query", "description": "next_before from the previous page, or an RFC 3339 time: lines older than it", "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "description": "Lines per page, 1 to API_LOG_LIMIT_MAX (1000); default 200", "schema": { "type": "integer", "minimum": 1 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of lines",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/LogPage" } } }
+          },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "503": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
     "/api/drones/{id}": {
       "get": {
         "operationId": "getDrone",
@@ -150,6 +171,35 @@
           "motor_temp_c": { "type": "number" },
           "status": { "type": "string" },
           "logs_dropped": { "type": "integer", "minimum": 0 }
+        },
+        "additionalProperties": false
+      },
+      "LogLine": {
+        "description": "A log line, in the shape of a logs stream event",
+        "type": "object",
+        "required": ["drone_id", "boot_id", "seq", "source", "level", "timestamp", "error_code", "flow_id", "message"],
+        "properties": {
+          "drone_id": { "type": "string" },
+          "boot_id": { "type": "string" },
+          "seq": { "type": "integer" },
+          "source": { "type": "string", "enum": ["kernel", "agent", "server"] },
+          "level": { "type": "string", "enum": ["DEBUG", "INFO", "WARN", "ERROR", "CRITICAL", "UNKNOWN"] },
+          "timestamp": { "type": "string", "format": "date-time" },
+          "error_code": { "type": "integer" },
+          "flow_id": { "type": "integer", "minimum": 0 },
+          "message": { "type": "string" },
+          "location": { "$ref": "#/components/schemas/Location" },
+          "firmware_ver": { "type": "string" },
+          "late": { "type": "boolean", "description": "On the stream only: older than STALE_AFTER when it arrived" }
+        },
+        "additionalProperties": false
+      },
+      "LogPage": {
+        "type": "object",
+        "required": ["lines", "next_before"],
+        "properties": {
+          "lines": { "type": "array", "items": { "$ref": "#/components/schemas/LogLine" } },
+          "next_before": { "type": "string", "nullable": true, "description": "Pass as before for older lines; null when there are none" }
         },
         "additionalProperties": false
       },

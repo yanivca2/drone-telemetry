@@ -257,7 +257,7 @@ REST serves snapshots, history and operator actions; WebSocket only carries what
 | `GET /api/drones?status=&q=&has_alert=&bbox=&cursor=` | Filterable drone list, in drone ID order; each drone has the fleet stream's drone shape | Cursor pagination, `API_PAGE_SIZE` (100) per page |
 | `GET /api/drones/{id}` | One drone's latest state and open alerts |  |
 | `GET /api/drones/{id}/telemetry?metric=&from=&to=&bucket=` | History for charts | Averaged into time buckets server-side; at most 500 points |
-| `GET /api/logs?drone_id=&severity=&source=&before=&limit=` | Older log lines, to backfill the live view | Newest first |
+| `GET /api/logs?drone_id=&severity=&source=&before=&limit=` | Older log lines (INFO and up; DEBUG is never stored), to backfill the live view | Newest first; `severity` is a list of levels; `limit` 200 by default, at most `API_LOG_LIMIT_MAX` (1000); a full page carries `next_before`, which continues after its last line without skipping or repeating lines that share a timestamp; a plain RFC 3339 time also works as `before` |
 | `GET /api/alerts?status=active,acknowledged` | The alert feed |  |
 | `POST /api/alerts/{id}/ack` | Acknowledge an alert | `200` with the alert, including when already acknowledged; `409` if already resolved |
 | `POST /api/drones/{id}/commands` | Send a command: `{"type": "RETURN_TO_BASE"}` or `{"type": "SET_REPORTING_INTERVAL", "params": {"interval_ms": 5000}}` | `202` with the Pending command; `Idempotency-Key` header respected |
@@ -299,6 +299,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `WS_CLIENT_BUFFER` / `WS_LOG_RATE` | `1024` / `200/s` | Per-client buffer, and the log lines one `logs` subscription is sent per second (the first that many of each one-second window; the rest are reported as `skipped`) |
 | `WS_PING_INTERVAL` / `WS_WRITE_TIMEOUT` | `15s` / `10s` | How often each dashboard client is pinged (two missed pongs close it), and how long one write to it may take |
 | `WS_MAX_SUBSCRIPTIONS` | `64` | Subscriptions one connection may hold |
+| `API_LOG_LIMIT_MAX` | `1000` | The most lines one page of `GET /api/logs` returns |
 | `API_PAGE_SIZE` / `API_DB_TIMEOUT` | `100` / `5s` | Drones per page of `GET /api/drones`, and the time a dashboard request's database query (an area search) may take before it answers `503` |
 | `FLEET_DELTA_INTERVAL` / `FLEET_SUMMARY_INTERVAL` | `250ms` / `1s` | How often the fleet stream carries each changed drone's newest state, and the fleet's counts |
 | `SEED` | `true` | Load demo data when the database is empty |

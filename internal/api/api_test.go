@@ -394,3 +394,108 @@ func TestNewAppliesDefaults(t *testing.T) {
 		t.Fatalf("default page: %d", len(p.Drones))
 	}
 }
+
+// fakeLogs serves lines from a fixed list and records the last query.
+type fakeLogs struct {
+	lines []store.StoredLog
+	asked store.LogQuery
+	err   error
+}
+
+func (f *fakeLogs) search(_ context.Context, q store.LogQuery) ([]store.StoredLog, error) {
+	f.asked = q
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.lines[:min(q.Limit, len(f.lines))], nil
+}
+
+func storedLines(n int) []store.StoredLog {
+	out := make([]store.StoredLog, n)
+	for i := range out {
+		at := t0.Add(-time.Duration(i) * time.Second).Add(500 * time.Microsecond)
+		out[i] = store.StoredLog{DroneID: "drn-0001", BootID: "6f1c1f5e-0000-4000-8000-000000000001", At: at, LogEntry: contract.LogEntry{
+			Seq: int64(n - i), Source: contract.SourceKernel, Level: contract.LevelWarn,
+			Timestamp: contract.NewTimestamp(t0.Add(-time.Duration(i) * time.Second)), Message: fmt.Sprintf("line %d", i),
+			Location: &contract.Location{Lat: 52.3, Lon: 4.8}, FirmwareVer: "1.0",
+		}}
+	}
+	return out
+}
+
+func TestLogBackfillPassesTheFiltersOn(t *testing.T) {
+	logs := &fakeLogs{lines: storedLines(3)}
+	h := New(Config{Fleet: testFleet(), Logs: logs.search})
+	status, body := call(t, h, "/api/logs?drone_id=drn-0001&severity=warn,CRITICAL&source=kernel&limit=50")
+	var page struct {
+		Lines []struct {
+			DroneID string `json:"drone_id"`
+			Message string
+			Level   string
+		}
+		NextBefore *string `json:"next_before"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &page) != nil || len(page.Lines) != 3 || page.Lines[0].Message != "line 0" ||
+		page.Lines[0].Level != "WARN" || page.NextBefore != nil {
+		t.Fatalf("%d %s", status, body)
+	}
+	if q := logs.asked; q.DroneID != "drn-0001" || !slices.Equal(q.Levels, []string{"WARN", "CRITICAL"}) || q.Source != "kernel" || q.Limit != 50 || q.Before != nil {
+		t.Fatalf("query = %+v", q)
+	}
+	call(t, h, "/api/logs")
+	if logs.asked.Limit != DefaultLogLimit {
+		t.Fatalf("default limit = %d", logs.asked.Limit)
+	}
+}
+
+// A full page carries next_before, which continues after its last line; a
+// plain time works as before too.
+func TestLogBackfillPagesWithBefore(t *testing.T) {
+	logs := &fakeLogs{lines: storedLines(5)}
+	h := New(Config{Fleet: testFleet(), Logs: logs.search})
+	_, body := call(t, h, "/api/logs?limit=2")
+	var page struct {
+		NextBefore *string `json:"next_before"`
+	}
+	if json.Unmarshal(body, &page) != nil || page.NextBefore == nil {
+		t.Fatalf("a full page without next_before: %s", body)
+	}
+	call(t, h, "/api/logs?limit=2&before="+*page.NextBefore)
+	last := logs.lines[1]
+	if c := logs.asked.Before; c == nil || !c.Timestamp.Equal(last.At) || c.DroneID != last.DroneID || c.BootID != last.BootID || c.Seq != last.Seq {
+		t.Fatalf("cursor = %+v, want the page's last line at full precision", c)
+	}
+	call(t, h, "/api/logs?before=2026-12-09T09:00:00Z")
+	if c := logs.asked.Before; c == nil || !c.Timestamp.Equal(t0.Add(-time.Hour)) || c.DroneID != "" {
+		t.Fatalf("time cursor = %+v", c)
+	}
+}
+
+func TestLogBackfillRefusesBadParameters(t *testing.T) {
+	h := New(Config{Fleet: testFleet(), Logs: (&fakeLogs{}).search, LogLimitMax: 100})
+	token := func(c string) string { return base64.RawURLEncoding.EncodeToString([]byte(c)) }
+	for query, detail := range map[string]string{
+		"?drone_id=-bad":         "not a drone ID",
+		"?source=radio":          "want kernel, agent or server",
+		"?severity=warn,loud":    "want DEBUG, INFO",
+		"?limit=0":               "want 1 to 100",
+		"?limit=101":             "want 1 to 100",
+		"?limit=many":            "want 1 to 100",
+		"?before=yesterday":      "before:",
+		"?before=" + token("{}"): "before:",
+		"?before=" + token(`{"t":"2026-12-09T10:00:00Z","d":"drn-0001","b":"","s":1}`):  "before:",
+		"?before=" + token(`{"t":"2026-12-09T10:00:00Z","d":"drn-0001","b":"x","s":1}`): "before:",
+	} {
+		status, body := call(t, h, "/api/logs"+query)
+		if status != http.StatusBadRequest || !strings.Contains(string(body), detail) {
+			t.Errorf("%s: %d %s, want 400 saying %q", query, status, body, detail)
+		}
+	}
+}
+
+func TestLogBackfillWithoutTheDatabase(t *testing.T) {
+	h := New(Config{Fleet: testFleet(), Logs: (&fakeLogs{err: errors.New("connection refused")}).search})
+	if status, body := call(t, h, "/api/logs"); status != http.StatusServiceUnavailable || !strings.Contains(string(body), "problem:unavailable") {
+		t.Fatalf("%d %s", status, body)
+	}
+}

@@ -1093,8 +1093,11 @@ func TestLogsAreCappedPerSubscriptionAndSecond(t *testing.T) {
 	}
 	// Where l's divider falls among the other subscriptions' messages
 	// depends on when the writer first takes one; within l it is exact.
+	// Markers may split one gap (counts add up), so read until l's skipped
+	// counts reach the 2 dropped lines.
 	bySub := map[string][]string{}
-	for i := range 10 {
+	skippedL := int64(0)
+	for i := 0; len(bySub["f"]) < 5 || len(bySub["w"]) < 1 || len(bySub["l"]) < 3 || skippedL < 2; i++ {
 		m := readMessage(t, ws)
 		if m.Seq != int64(i+1) {
 			t.Fatalf("message %d has seq %d", i, m.Seq)
@@ -1109,12 +1112,16 @@ func TestLogsAreCappedPerSubscriptionAndSecond(t *testing.T) {
 				d = string(m.Data)
 			}
 		case TypeSkipped:
-			d = fmt.Sprintf("skipped %d", m.Count)
+			d = "skipped"
+			skippedL += m.Count
 		}
-		bySub[m.Sub] = append(bySub[m.Sub], d)
+		if len(bySub[m.Sub]) == 0 || d != "skipped" || bySub[m.Sub][len(bySub[m.Sub])-1] != "skipped" {
+			bySub[m.Sub] = append(bySub[m.Sub], d)
+		}
 	}
-	if fmt.Sprint(bySub) != "map[f:[0 1 2 3 4] l:[1 2 3 skipped 3] w:[6]]" {
-		t.Fatalf("got %v", bySub)
+	// 3 lines over l's cap of 3 in the first second: lines 4 and 5, and 6 (WARN).
+	if fmt.Sprint(bySub) != "map[f:[0 1 2 3 4] l:[1 2 3 skipped] w:[6]]" || skippedL != 3 {
+		t.Fatalf("got %v, %d skipped", bySub, skippedL)
 	}
 
 	// A new second: three more, after the divider for the line dropped
@@ -1124,11 +1131,14 @@ func TestLogsAreCappedPerSubscriptionAndSecond(t *testing.T) {
 	for n := 8; n <= 9; n++ {
 		b.Publish(StreamLogs, line(n, "INFO"))
 	}
+	// seq depends on how many parts the first divider came in: compare
+	// without it.
 	var got []string
 	for range 3 {
-		got = append(got, describeEvent(readMessage(t, ws)))
+		d := describeEvent(readMessage(t, ws))
+		got = append(got, d[strings.IndexByte(d, ' ')+1:])
 	}
-	if want := []string{"11 skipped l/logs 1", "12 l/logs 8", "13 l/logs 9"}; !slices.Equal(got, want) {
+	if want := []string{"skipped l/logs 1", "l/logs 8", "l/logs 9"}; !slices.Equal(got, want) {
 		t.Fatalf("second window: got %q\nwant %q", got, want)
 	}
 	ws.ExpectNoMessage(50 * time.Millisecond)
@@ -1144,17 +1154,41 @@ func TestCappedLinesAreReportedEvenWhenNothingFollows(t *testing.T) {
 	for n := 1; n <= 5; n++ {
 		b.Publish(StreamLogs, logLine{Drone: "drn-0001", Text: fmt.Sprint(n)})
 	}
-	var got []string
-	for range 3 {
-		got = append(got, describeEvent(readMessage(t, ws)))
+	// The divider may come out in parts as the writer takes lines 1-3 (the
+	// counts add up), always after line 3; whatever is still owed then comes
+	// out on the next once-a-second tick, with nothing else sent.
+	var events []string
+	skipped := int64(0)
+	read := func() {
+		t.Helper()
+		m := readMessage(t, ws)
+		switch {
+		case m.Type == TypeEvent:
+			if skipped > 0 {
+				t.Fatalf("line %s after a divider", m.Data)
+			}
+			events = append(events, describeEvent(m))
+		case m.Type == TypeSkipped && m.Sub == "l":
+			skipped += m.Count
+		default:
+			t.Fatalf("got %+v", m)
+		}
 	}
-	if want := []string{"1 l/logs 1", "2 l/logs 2", "3 l/logs 3"}; !slices.Equal(got, want) {
-		t.Fatalf("got %q", got)
+	for len(events) < 3 {
+		read()
 	}
-	clk.WaitForWaiters(t, 1, 2*time.Second)
-	clk.Advance(time.Second)
-	if m := readMessage(t, ws); m.Type != TypeSkipped || m.Sub != "l" || m.Count != 2 || m.Seq != 4 {
-		t.Fatalf("got %+v, want the divider for 2 lines", m)
+	if want := []string{"1 l/logs 1", "2 l/logs 2", "3 l/logs 3"}; !slices.Equal(events, want) {
+		t.Fatalf("got %q", events)
+	}
+	if skipped < 2 {
+		clk.WaitForWaiters(t, 1, 2*time.Second)
+		clk.Advance(time.Second)
+		for skipped < 2 {
+			read()
+		}
+	}
+	if skipped != 2 {
+		t.Fatalf("%d lines reported skipped, want 2", skipped)
 	}
 }
 

@@ -58,7 +58,7 @@ func testHandler(t *testing.T) (http.Handler, *stream.Broker) {
 	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins})
 	shards := shard.New(shard.Config{Count: 2, Inbox: 8, StaleAfter: cfg.StaleAfter, Sink: discardSink{}, Publisher: broker})
 	t.Cleanup(func() { _ = shards.Close(context.Background()) })
-	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil, nil)
+	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, apiDB{}, nil)
 	return handler, broker
 }
 
@@ -137,7 +137,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.DroneRowInterval != 5*time.Second || cfg.ClockSkewMax != 5*time.Minute ||
 		cfg.ClockSkewLog != time.Hour || cfg.OfflineAfter != 10*time.Second || cfg.PresenceSweep != time.Second ||
 		cfg.WSPingInterval != 15*time.Second || cfg.WSWriteTimeout != 10*time.Second || cfg.WSMaxSubs != 64 ||
-		cfg.FleetDeltas != 250*time.Millisecond || cfg.FleetSummary != time.Second || cfg.APIPageSize != 100 || cfg.APIDBTimeout != 5*time.Second || cfg.WSLogRate != 200 {
+		cfg.FleetDeltas != 250*time.Millisecond || cfg.FleetSummary != time.Second || cfg.APIPageSize != 100 || cfg.APIDBTimeout != 5*time.Second || cfg.WSLogRate != 200 || cfg.APILogLimitMax != 1000 {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {

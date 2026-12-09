@@ -381,7 +381,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   The `logs` stream filters on `drone_id`, minimum level and `source` before sending. Each subscription is capped at 200 lines per second; anything over is counted and reported as `skipped`. Lines older than `STALE_AFTER` carry `late: true`.
 
   *Done when:* tests cover each filter, the rate cap and `skipped` counts. *Commit:* `feat(stream): filtered, rate-capped logs stream`
-- [ ] **E7.2 Log backfill endpoint**
+- [x] **E7.2 Log backfill endpoint**
 
   `GET /api/logs?drone_id=&severity=&source=&before=&limit=` returns stored lines (INFO and up), newest first, using the indexes from the data layer doc.
 
