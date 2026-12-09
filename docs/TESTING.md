@@ -103,6 +103,6 @@ pnpm --dir web e2e                                # BASE_URL=http://host:port to
 - C: gcov data from the container build, collected with `lcov`.
 - Web: Vitest's V8 provider (`pnpm --dir web coverage` alone writes `web/coverage/index.html`).
 
-It prints one line, `Total line coverage: N% (covered of total lines)`. Excluded from the total: entry-point wiring (`cmd/`), the shared test helpers (`internal/testutil/`), the end-to-end test tools (`tests/`) and generated code (`layout_gen.go`, `web/lib/types.ts`).
+It prints one line, `Total line coverage: N% (covered of total lines)`. Excluded from the total: entry-point wiring (`cmd/` and the web's root layout, `web/app/layout.tsx`, whose `next/font` imports only Next's build can load), the shared test helpers (`internal/testutil/`), the end-to-end test tools (`tests/`), the shadcn/ui kit components copied into `web/components/ui/`, and generated code (`layout_gen.go`, `web/lib/types.ts`).
 
 **The floor.** `coverage/floor.txt` holds the lowest total that passes; `make coverage` and CI fail below it. It only ever goes up: when a change raises the total, raise the floor to the new total in the same commit. CI also fails if a commit lowers `floor.txt` compared with `main`. The aim is 100% of hand-written logic; any gaps left at the end are listed here with a reason (E13.6).

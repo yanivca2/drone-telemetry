@@ -1,9 +1,11 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
-import { Activity, StrictMode } from "react";
+import { Activity, type ReactNode, StrictMode } from "react";
 import { describe, expect, test, vi } from "vitest";
 
+import { ConnectionProvider } from "@/lib/connection";
 import { installFakeLiveServer } from "@/test/fakeLiveServer";
 
+import { ConnectionBadge } from "./common/ConnectionBadge";
 import { LiveFeed } from "./LiveFeed";
 import { MAX_LINES } from "./useLiveFeed";
 
@@ -33,9 +35,19 @@ const frameEvent = {
   },
 };
 
+/** The feed reports its connection to the shell, so render it with the top bar's badge. */
+function withBadge(feed: ReactNode) {
+  return (
+    <ConnectionProvider>
+      <ConnectionBadge />
+      {feed}
+    </ConnectionProvider>
+  );
+}
+
 async function renderLive() {
   const { server } = installFakeLiveServer(URL);
-  render(<LiveFeed url={URL} />);
+  render(withBadge(<LiveFeed url={URL} />));
   await screen.findByText("Live");
   return server;
 }
@@ -53,6 +65,15 @@ describe("LiveFeed", () => {
     const [first, second] = within(list).getAllByRole("listitem");
     expect(first).toHaveTextContent("12:00:01.250drn-0001ERRORdma timeout");
     expect(second).toHaveTextContent("boot ok");
+  });
+
+  test("colours known levels with the status tokens and leaves unknown ones plain", async () => {
+    const server = await renderLive();
+    server.send(logEvent("overheat", "CRITICAL"));
+    server.send(logEvent("odd", "TRACE"));
+
+    expect(await screen.findByText("CRITICAL")).toHaveClass("text-status-critical", "font-semibold");
+    expect(await screen.findByText("TRACE")).toHaveClass("w-16", { exact: true });
   });
 
   test(`keeps only the newest ${MAX_LINES} lines`, async () => {
@@ -100,7 +121,7 @@ describe("LiveFeed", () => {
 
   test("closes its socket when unmounted", async () => {
     const { server } = installFakeLiveServer(URL);
-    const { unmount } = render(<LiveFeed url={URL} />);
+    const { unmount } = render(withBadge(<LiveFeed url={URL} />));
     await screen.findByText("Live");
     unmount();
     await waitFor(() => expect(server.connections).toBe(0));
@@ -122,9 +143,11 @@ describe("LiveFeed", () => {
     const { server } = installFakeLiveServer(URL);
     const view = (mode: "visible" | "hidden") => (
       <StrictMode>
-        <Activity mode={mode}>
-          <LiveFeed url={URL} />
-        </Activity>
+        {withBadge(
+          <Activity mode={mode}>
+            <LiveFeed url={URL} />
+          </Activity>,
+        )}
       </StrictMode>
     );
     const { rerender } = render(view("visible"));
@@ -135,6 +158,7 @@ describe("LiveFeed", () => {
 
     rerender(view("hidden"));
     await waitFor(() => expect(server.connections).toBe(0));
+    expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connecting…");
 
     rerender(view("visible"));
     await screen.findByText("Live");

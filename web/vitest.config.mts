@@ -18,7 +18,9 @@ export default defineConfig({
       reporter: ["text-summary", "lcov", "html"],
       reportsDirectory: "coverage",
       include: ["app/**/*.{ts,tsx}", "lib/**/*.{ts,tsx}", "components/**/*.{ts,tsx}"],
-      exclude: ["**/*.test.{ts,tsx}", "**/*.d.ts", "lib/types.ts"],
+      // Root layout: entry wiring (next/font needs Next's build). components/ui:
+      // the shadcn/ui kit, copied in by its CLI. Both are left out of the goal.
+      exclude: ["**/*.test.{ts,tsx}", "**/*.d.ts", "lib/types.ts", "app/layout.tsx", "components/ui/**"],
     },
   },
 });
