@@ -146,3 +146,88 @@ func TestPollRouteForAnAgentThatLeft(t *testing.T) {
 		t.Fatalf("answered %d %q", rec.Code, rec.Body.String())
 	}
 }
+
+func postResult(t *testing.T, h http.Handler, drone, id, body string) (int, http.Header, string) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/agents/"+drone+"/commands/"+id+"/result", strings.NewReader(body))
+	h.ServeHTTP(rec, req)
+	return rec.Code, rec.Header(), rec.Body.String()
+}
+
+// The direct report route: 200 with the outcome for an applied, repeated
+// or late report; the command follows.
+func TestResultRoute(t *testing.T) {
+	t.Parallel()
+	st := &memStore{}
+	s, clk := newService(st, nil)
+	h := NewAgentHandler(s, nil)
+	c, _ := s.Create(t.Context(), "drn-0001", ReturnToBase, Params{}, "")
+
+	code, hdr, body := postResult(t, h, "drn-0001", c.ID, `{"v": 1, "command_id": "`+c.ID+`", "state": "received", "timestamp": "2026-12-09T10:00:01.000Z"}`)
+	if code != http.StatusOK || hdr.Get("Content-Type") != "application/json" || body != `{"v":1,"outcome":"applied"}`+"\n" {
+		t.Fatalf("received: %d %s", code, body)
+	}
+	// The body's command_id may be left out.
+	if again, _, out := postResult(t, h, "drn-0001", c.ID, `{"v": 1, "state": "received"}`); again != http.StatusOK || !strings.Contains(out, `"repeat"`) {
+		t.Fatalf("received again: %d %s", again, out)
+	}
+	code, _, body = postResult(t, h, "drn-0001", "urn:uuid:"+c.ID, `{"v": 1, "state": "failed", "detail": "battery below 5%"}`)
+	if code != http.StatusOK || !strings.Contains(body, `"applied"`) {
+		t.Fatalf("failed: %d %s", code, body)
+	}
+	if got, _, _ := s.Get(t.Context(), c.ID); got.Status != StatusFailed || got.Detail != "battery below 5%" {
+		t.Fatalf("command %+v", got)
+	}
+	late, _ := s.Create(t.Context(), "drn-0001", ReturnToBase, Params{}, "")
+	clk.Advance(time.Minute)
+	s.Sweep(t.Context())
+	if code, _, body := postResult(t, h, "drn-0001", late.ID, `{"v": 1, "state": "completed"}`); code != http.StatusOK || !strings.Contains(body, `"late"`) {
+		t.Fatalf("late: %d %s", code, body)
+	}
+}
+
+func TestResultRouteRefusals(t *testing.T) {
+	t.Parallel()
+	s, _ := newService(&memStore{}, nil)
+	h := NewAgentHandler(s, nil)
+	c, _ := s.Create(t.Context(), "drn-0001", ReturnToBase, Params{}, "")
+	other := "6f1c1f5e-0000-4000-8000-0000000000ff"
+	for _, tc := range []struct {
+		name, drone, id, body string
+		code                  int
+		want                  string
+	}{
+		{"bad drone", "-x", c.ID, `{"v": 1, "state": "received"}`, 400, "not a drone ID"},
+		{"bad command ID", "drn-0001", "c81e", `{"v": 1, "state": "received"}`, 400, "not a UUID"},
+		{"not JSON", "drn-0001", c.ID, `received`, 400, "want a command report"},
+		{"too large", "drn-0001", c.ID, `{"v": 1, "state": "failed", "detail": "` + strings.Repeat("x", 17<<10) + `"}`, 413, "larger than"},
+		{"no version", "drn-0001", c.ID, `{"state": "received"}`, 400, "v 0: want 1"},
+		{"another version", "drn-0001", c.ID, `{"v": 2, "state": "received"}`, 400, "v 2: want 1"},
+		{"unknown field", "drn-0001", c.ID, `{"v": 1, "state": "received", "extra": true}`, 400, "want a command report"},
+		{"IDs differ", "drn-0001", c.ID, `{"v": 1, "command_id": "` + other + `", "state": "received"}`, 400, "differs from the path"},
+		{"NUL in detail", "drn-0001", c.ID, `{"v": 1, "state": "failed", "detail": "a\u0000b"}`, 400, "NUL"},
+		{"unknown state", "drn-0001", c.ID, `{"v": 1, "state": "done"}`, 400, `report state "done"`},
+		{"unknown command", "drn-0001", other, `{"v": 1, "state": "received"}`, 404, "has no command"},
+		{"another drone's", "drn-0002", c.ID, `{"v": 1, "state": "received"}`, 404, "has no command"},
+	} {
+		if code, _, body := postResult(t, h, tc.drone, tc.id, tc.body); code != tc.code || !strings.Contains(body, tc.want) {
+			t.Errorf("%s: %d %s; want %d %q", tc.name, code, body, tc.code, tc.want)
+		}
+	}
+	if got, _, _ := s.Get(t.Context(), c.ID); got.Status != StatusPending {
+		t.Fatalf("status %s after refused reports", got.Status)
+	}
+}
+
+func TestResultRouteWithoutTheDatabase(t *testing.T) {
+	t.Parallel()
+	st := &memStore{}
+	s, _ := newService(st, nil)
+	h := NewAgentHandler(s, nil)
+	c, _ := s.Create(t.Context(), "drn-0001", ReturnToBase, Params{}, "")
+	st.moveErr = errors.New("conn refused")
+	if code, hdr, _ := postResult(t, h, "drn-0001", c.ID, `{"v": 1, "state": "received"}`); code != http.StatusServiceUnavailable || hdr.Get("Retry-After") != "1" {
+		t.Fatalf("%d %v", code, hdr)
+	}
+}

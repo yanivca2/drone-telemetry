@@ -20,6 +20,9 @@ type memStore struct {
 	cmds  []Command
 	err   error
 	looks int // Pending calls
+
+	late, lateState            map[string]string // RecordLate's reports and their states, by command
+	moveErr, lateErr, sweepErr error
 }
 
 func (m *memStore) Create(_ context.Context, c Command) (Command, bool, error) {
@@ -78,6 +81,61 @@ func (m *memStore) Pending(_ context.Context, droneID string, now time.Time) ([]
 	return out, nil
 }
 
+func (m *memStore) Move(_ context.Context, id, droneID string, to Status, at time.Time, detail string) (Command, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.moveErr != nil {
+		return Command{}, false, m.moveErr
+	}
+	for i := range m.cmds {
+		c := &m.cmds[i]
+		if c.ID != id || c.DroneID != droneID || !Move(c.Status, to) {
+			continue
+		}
+		c.Status = to
+		if to == StatusDelivered {
+			c.DeliveredAt = at
+		} else {
+			c.FinishedAt, c.Detail = at, detail
+		}
+		return *c, true, nil
+	}
+	return Command{}, false, nil
+}
+
+func (m *memStore) RecordLate(_ context.Context, id, state string, report []byte) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.lateErr != nil {
+		return false, m.lateErr
+	}
+	if m.late == nil {
+		m.late, m.lateState = map[string]string{}, map[string]string{}
+	}
+	if old, ok := m.lateState[id]; ok && (old == state || state == "received") {
+		return false, nil
+	}
+	m.late[id], m.lateState[id] = string(report), state
+	return true, nil
+}
+
+func (m *memStore) Sweep(_ context.Context, now time.Time) ([]Command, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sweepErr != nil {
+		return nil, m.sweepErr
+	}
+	var out []Command
+	for i := range m.cmds {
+		c := &m.cmds[i]
+		if !c.Status.Final() && !c.ExpiresAt.After(now) {
+			c.Status, c.FinishedAt = StatusTimedOut, now
+			out = append(out, *c)
+		}
+	}
+	return out, nil
+}
+
 type published struct {
 	stream string
 	data   any
@@ -86,6 +144,12 @@ type published struct {
 type recorder struct {
 	mu  sync.Mutex
 	got []published
+}
+
+func (r *recorder) snapshot() []published {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.got)
 }
 
 func (r *recorder) Publish(stream string, data any) {

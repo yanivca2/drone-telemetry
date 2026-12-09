@@ -57,6 +57,33 @@ func From(to Status) []Status {
 // Move reports whether a command in status from may move to status to.
 func Move(from, to Status) bool { return slices.Contains(From(to), from) }
 
+// Outcome is what a report did to its command.
+type Outcome string
+
+// A report is Applied when it moved its command; a Repeat when it asks for
+// what already happened (the same report again, or a receipt after the
+// result); Late when it reaches a command that already ended otherwise
+// (timed out, or finished with the other result). Only an applied report
+// changes the command; a late one is kept for debugging.
+const (
+	Applied Outcome = "applied"
+	Repeat  Outcome = "repeat"
+	Late    Outcome = "late"
+)
+
+// Judge returns what a report asking for status to does to a command in
+// status current.
+func Judge(current, to Status) Outcome {
+	switch {
+	case Move(current, to):
+		return Applied
+	case current == to, to == StatusDelivered && current != StatusTimedOut:
+		return Repeat
+	default: // final already, and not as the report says
+		return Late
+	}
+}
+
 // ReportStatus returns the status an agent's report asks for: received is
 // Delivered, completed and failed their final states.
 func ReportStatus(state string) (Status, bool) {

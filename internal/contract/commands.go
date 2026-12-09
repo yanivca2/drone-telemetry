@@ -22,3 +22,12 @@ type CommandList struct {
 	V        int       `json:"v"`
 	Commands []Command `json:"commands"`
 }
+
+// CommandResult is a report an agent posts directly
+// (POST /v1/agents/{drone_id}/commands/{command_id}/result): a
+// CommandReport with the format version. The same report also rides in
+// batches' command_reports until either route is confirmed.
+type CommandResult struct {
+	V int `json:"v"`
+	CommandReport
+}

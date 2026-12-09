@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -92,6 +93,67 @@ func (s Commands) Pending(ctx context.Context, droneID string, now time.Time) ([
 		return nil, fmt.Errorf("store: pending commands: %w", err)
 	}
 	return found, nil
+}
+
+// Move applies a report's transition with a guarded UPDATE: the command
+// moves to `to` only from a status commands.From allows, so a repeat or a
+// late report matches no row and changes nothing (moved false). at is the
+// server time of the move: delivered_at for a receipt, finished_at for a
+// result; detail, the agent's reason, goes into result.
+func (s Commands) Move(ctx context.Context, id, droneID string, to commands.Status, at time.Time, detail string) (commands.Command, bool, error) {
+	set, args := `delivered_at = $4`, []any{id, droneID, to, at}
+	if to != commands.StatusDelivered {
+		set = `finished_at = $4, result = jsonb_strip_nulls(jsonb_build_object('detail', nullif($5::text, '')))`
+		args = append(args, detail)
+	}
+	rows, _ := s.Pool.Query(ctx, `UPDATE commands SET status = $3, `+set+`
+		WHERE command_id = $1::uuid AND drone_id = $2 AND status IN `+statusList(commands.From(to))+`
+		RETURNING `+commandColumns, args...)
+	moved, err := pgx.CollectRows(rows, scanCommand)
+	if err != nil {
+		return commands.Command{}, false, fmt.Errorf("store: move command: %w", err)
+	}
+	if len(moved) == 0 {
+		return commands.Command{}, false, nil
+	}
+	return moved[0], true, nil
+}
+
+// RecordLate keeps a report that came after its command ended, for
+// debugging; the command itself does not change. A copy of the kept
+// report's state is not kept again, and a receipt never replaces a result
+// (it holds the reason), so repeats leave it as it is: kept is false.
+func (s Commands) RecordLate(ctx context.Context, id, state string, report []byte) (bool, error) {
+	tag, err := s.Pool.Exec(ctx, `UPDATE commands SET late_result = $2 WHERE command_id = $1::uuid
+		AND (late_result IS NULL OR (late_result->>'state' <> $3 AND $3 <> 'received'))`, id, report, state)
+	if err != nil {
+		return false, fmt.Errorf("store: record late result: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+// Sweep times out every open command whose deadline is not after now, and
+// returns them, through the partial index commands_expiry (whose predicate
+// the literal status list matches).
+func (s Commands) Sweep(ctx context.Context, now time.Time) ([]commands.Command, error) {
+	rows, _ := s.Pool.Query(ctx, `UPDATE commands SET status = $2, finished_at = $1
+		WHERE status IN `+statusList(commands.From(commands.StatusTimedOut))+` AND expires_at <= $1
+		RETURNING `+commandColumns, now, commands.StatusTimedOut)
+	swept, err := pgx.CollectRows(rows, scanCommand)
+	if err != nil {
+		return nil, fmt.Errorf("store: sweep commands: %w", err)
+	}
+	return swept, nil
+}
+
+// statusList writes statuses as an SQL list, ('PENDING', 'DELIVERED'). They
+// are the package's own constants, never input.
+func statusList(st []commands.Status) string {
+	quoted := make([]string, len(st))
+	for i, s := range st {
+		quoted[i] = "'" + string(s) + "'"
+	}
+	return "(" + strings.Join(quoted, ", ") + ")"
 }
 
 // scanCommand reads a row of commandColumns.

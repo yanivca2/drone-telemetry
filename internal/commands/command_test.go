@@ -174,3 +174,24 @@ func TestStateOf(t *testing.T) {
 		t.Fatalf("FilterFields drone = %q", d)
 	}
 }
+
+// Every report on a command in every state: applied when the move is
+// allowed, a repeat when it asks for what already happened, late when the
+// command ended otherwise.
+func TestJudge(t *testing.T) {
+	t.Parallel()
+	want := map[Status]map[Status]Outcome{
+		StatusPending:   {StatusDelivered: Applied, StatusCompleted: Applied, StatusFailed: Applied},
+		StatusDelivered: {StatusDelivered: Repeat, StatusCompleted: Applied, StatusFailed: Applied},
+		StatusCompleted: {StatusDelivered: Repeat, StatusCompleted: Repeat, StatusFailed: Late},
+		StatusFailed:    {StatusDelivered: Repeat, StatusCompleted: Late, StatusFailed: Repeat},
+		StatusTimedOut:  {StatusDelivered: Late, StatusCompleted: Late, StatusFailed: Late},
+	}
+	for current, byReport := range want {
+		for to, outcome := range byReport {
+			if got := Judge(current, to); got != outcome {
+				t.Errorf("Judge(%s, %s) = %s; want %s", current, to, got, outcome)
+			}
+		}
+	}
+}

@@ -203,3 +203,99 @@ func TestALongPollWakesOnACommandAndEndsAtShutdown(t *testing.T) {
 		t.Fatalf("poll at shutdown = %+v", a)
 	}
 }
+
+// postReport posts an agent's report directly and returns the status and body.
+func postReport(t *testing.T, addr, drone, id, state string) (int, string) {
+	t.Helper()
+	body := `{"v": 1, "command_id": "` + id + `", "state": "` + state + `", "timestamp": "` + time.Now().UTC().Format(time.RFC3339Nano) + `"}`
+	resp, err := http.Post("http://"+addr+"/v1/agents/"+drone+"/commands/"+id+"/result", "application/json", strings.NewReader(body)) //nolint:noctx // test
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, string(b)
+}
+
+func getCommand(t *testing.T, addr, id string) commands.State {
+	t.Helper()
+	resp, err := http.Get("http://" + addr + "/api/commands/" + id) //nolint:noctx // test
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var c commands.State
+	_ = json.NewDecoder(resp.Body).Decode(&c)
+	return c
+}
+
+// Through the real server: reports move a command to Delivered and
+// Completed, each published; an unanswered command times out; a result
+// after Timed Out changes nothing and publishes nothing.
+func TestReportsAndTheSweeperThroughTheServer(t *testing.T) {
+	cfg := dbConfig(t)
+	cfg.CommandTimeout = 2 * time.Second
+	cfg.CommandSweep = 100 * time.Millisecond
+	addr := startRun(t, cfg)
+	if code := postBatch(http.DefaultClient, addr, loadBatch("drn-0003", "6f1c1f5e-0000-4000-8000-0000000000c3", 1, "1.0",
+		contract.Location{Lat: 52.3, Lon: 4.9}, 1, 1)); code != http.StatusAccepted {
+		t.Fatalf("ingest = %d", code)
+	}
+	ws := wstest.Dial(t, "ws://"+addr+"/ws")
+	ws.Subscribe("c", "commands", map[string]string{"drone_id": "drn-0003"})
+	next := func() commands.State {
+		t.Helper()
+		var ev struct {
+			Data commands.State `json:"data"`
+		}
+		ws.ReadJSON(&ev)
+		return ev.Data
+	}
+	var sent commands.State
+	testutil.Eventually(t, 5*time.Second, func() bool {
+		code, body := sendCommandTo(t, addr, "drn-0003", "", `{"type": "RETURN_TO_BASE"}`)
+		_ = json.Unmarshal(body, &sent)
+		return code == http.StatusAccepted
+	})
+	if ev := next(); ev.Status != commands.StatusPending {
+		t.Fatalf("event %+v", ev)
+	}
+	if code, body := postReport(t, addr, "drn-0003", sent.CommandID, "received"); code != http.StatusOK || !strings.Contains(body, "applied") {
+		t.Fatalf("received = %d %s", code, body)
+	}
+	if ev := next(); ev.Status != commands.StatusDelivered || ev.DeliveredAt == nil {
+		t.Fatalf("event %+v", ev)
+	}
+	if code, body := postReport(t, addr, "drn-0003", sent.CommandID, "completed"); code != http.StatusOK || !strings.Contains(body, "applied") {
+		t.Fatalf("completed = %d %s", code, body)
+	}
+	if ev := next(); ev.Status != commands.StatusCompleted || ev.FinishedAt == nil {
+		t.Fatalf("event %+v", ev)
+	}
+
+	// Never answered: Timed Out by the sweeper, then a late result.
+	_, body := sendCommandTo(t, addr, "drn-0003", "", `{"type": "RETURN_TO_BASE"}`)
+	var lost commands.State
+	_ = json.Unmarshal(body, &lost)
+	if ev := next(); ev.CommandID != lost.CommandID || ev.Status != commands.StatusPending {
+		t.Fatalf("event %+v", ev)
+	}
+	if ev := next(); ev.CommandID != lost.CommandID || ev.Status != commands.StatusTimedOut {
+		t.Fatalf("event %+v; want the timeout", ev)
+	}
+	timedOut := getCommand(t, addr, lost.CommandID)
+	if code, body := postReport(t, addr, "drn-0003", lost.CommandID, "completed"); code != http.StatusOK || !strings.Contains(body, "late") {
+		t.Fatalf("late completed = %d %s", code, body)
+	}
+	if after := getCommand(t, addr, lost.CommandID); after.Status != commands.StatusTimedOut || !after.FinishedAt.Equal(*timedOut.FinishedAt) {
+		t.Fatalf("after a late result: %+v", after)
+	}
+	ws.ExpectNoMessage(300 * time.Millisecond)
+	if n, err := pgxExec(t, cfg.DatabaseURL, `UPDATE commands SET late_result = late_result
+		WHERE command_id = '`+lost.CommandID+`' AND late_result->>'state' = 'completed'`); err != nil || n != 1 {
+		t.Fatalf("late_result not kept: %d, %v", n, err)
+	}
+	if code, _ := postReport(t, addr, "drn-0003", "6f1c1f5e-0000-4000-8000-0000000000ff", "received"); code != http.StatusNotFound {
+		t.Fatalf("unknown command = %d", code)
+	}
+}

@@ -76,8 +76,19 @@ func (s *commandStore) Recent(_ context.Context, droneID string, limit int) ([]c
 }
 
 func (s *commandStore) Pending(context.Context, string, time.Time) ([]commands.Command, error) {
-	return nil, nil // the agents' long-poll is not part of this API
+	return nil, nil
 }
+
+// The agents' routes are not part of this API.
+func (s *commandStore) Move(context.Context, string, string, commands.Status, time.Time, string) (commands.Command, bool, error) {
+	return commands.Command{}, false, nil
+}
+
+func (s *commandStore) RecordLate(context.Context, string, string, []byte) (bool, error) {
+	return false, nil
+}
+
+func (s *commandStore) Sweep(context.Context, time.Time) ([]commands.Command, error) { return nil, nil }
 
 func commandAPI(f *fakeCommands) http.Handler {
 	return New(Config{Fleet: testFleet(), Commands: f, PageSize: 100})

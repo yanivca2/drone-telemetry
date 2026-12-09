@@ -2,13 +2,19 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 
 	"drone-telemetry/internal/clock"
+	"drone-telemetry/internal/contract"
 )
 
 // DefaultTimeout is how long a command has to reach a final state
@@ -37,6 +43,16 @@ type Store interface {
 	// Pending returns a drone's Pending commands that expire after now,
 	// oldest first.
 	Pending(ctx context.Context, droneID string, now time.Time) ([]Command, error)
+	// Move moves a command of droneID to status to, at server time at, if
+	// From(to) allows it from its status now; moved is false otherwise.
+	Move(ctx context.Context, id, droneID string, to Status, at time.Time, detail string) (c Command, moved bool, err error)
+	// RecordLate keeps a report that came after its command ended, unless
+	// a report of the same state, or a result (completed or failed) when
+	// this is a receipt, is kept already; kept says whether it was.
+	RecordLate(ctx context.Context, id string, state string, report []byte) (kept bool, err error)
+	// Sweep times out every open command whose deadline is not after now
+	// and returns them.
+	Sweep(ctx context.Context, now time.Time) ([]Command, error)
 }
 
 // Publisher sends live changes to dashboards (the WebSocket broker).
@@ -58,7 +74,11 @@ type Config struct {
 	// QueryTimeout bounds each database query a long-poll makes
 	// (API_DB_TIMEOUT, default 5 s).
 	QueryTimeout time.Duration
-	Clock        clock.Clock
+	// SweepInterval is how often open commands past their deadline are
+	// timed out (COMMAND_SWEEP_INTERVAL, default 1 s).
+	SweepInterval time.Duration
+	Clock         clock.Clock
+	Logger        *slog.Logger
 }
 
 // Defaults of Config's long-poll settings.
@@ -66,6 +86,7 @@ const (
 	DefaultPollWait     = 25 * time.Second
 	DefaultMaxPollWait  = time.Minute
 	DefaultQueryTimeout = 5 * time.Second
+	DefaultSweep        = time.Second
 )
 
 // Service runs the command lifecycle: it creates commands and publishes
@@ -83,6 +104,37 @@ type Service struct {
 	// queries in flight are canceled.
 	stopped context.Context
 	stop    context.CancelFunc
+
+	moved   [len(statusOrder)]atomic.Int64 // applied transitions, by status reached
+	late    atomic.Int64
+	repeats atomic.Int64
+}
+
+// statusOrder indexes Service.moved.
+var statusOrder = [...]Status{StatusDelivered, StatusCompleted, StatusFailed, StatusTimedOut}
+
+// Stats counts what the service did to commands since it started.
+type Stats struct {
+	// Moved counts transitions by the status reached.
+	Moved map[Status]int64
+	// LateResults counts reports that came after their command ended
+	// (command_late_results_total); Repeats those that repeated what had
+	// already happened.
+	LateResults int64
+	Repeats     int64
+}
+
+// Stats returns the service's counts.
+func (s *Service) Stats() Stats {
+	st := Stats{Moved: map[Status]int64{}, LateResults: s.late.Load(), Repeats: s.repeats.Load()}
+	for i, status := range statusOrder {
+		st.Moved[status] = s.moved[i].Load()
+	}
+	return st
+}
+
+func (s *Service) count(to Status) {
+	s.moved[slices.Index(statusOrder[:], to)].Add(1)
 }
 
 // waiters are the long-polls waiting on one drone.
@@ -107,6 +159,12 @@ func New(cfg Config) *Service {
 	}
 	if cfg.QueryTimeout <= 0 {
 		cfg.QueryTimeout = DefaultQueryTimeout
+	}
+	if cfg.SweepInterval <= 0 {
+		cfg.SweepInterval = DefaultSweep
+	}
+	if cfg.Logger == nil {
+		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
 	stopped, stop := context.WithCancel(context.Background())
 	return &Service{cfg: cfg, newID: newID, waiters: map[string]*waiters{}, stopped: stopped, stop: stop}
@@ -238,6 +296,96 @@ func (s *Service) wake(droneID string) {
 		close(w.ch)
 		w.ch = make(chan struct{})
 	}
+}
+
+// ErrUnknownCommand is returned for a report on a command the drone does
+// not have.
+var ErrUnknownCommand = errors.New("no such command for this drone")
+
+// Report applies an agent's report on one of its drone's commands, with a
+// guarded update: received moves Pending to Delivered; completed and failed
+// finish a Pending or Delivered command (its receipt may have been lost).
+// A move is published on the commands stream. A report matching no row
+// changes nothing: a repeat is only counted; one that came after its
+// command ended otherwise is kept in late_result and counted. The report's
+// own timestamp is the drone's; the command's times are the server's.
+func (s *Service) Report(ctx context.Context, droneID string, r contract.CommandReport) (Outcome, error) {
+	to, ok := ReportStatus(r.State)
+	if !ok {
+		return "", fmt.Errorf("%w: report state %q: want received, completed or failed", ErrInvalid, r.State)
+	}
+	c, moved, err := s.cfg.Store.Move(ctx, r.CommandID, droneID, to, s.cfg.Clock.Now().UTC(), r.Detail)
+	if err != nil {
+		return "", err
+	}
+	if moved {
+		s.count(to)
+		s.publish(&c)
+		return Applied, nil
+	}
+	c, found, err := s.cfg.Store.Get(ctx, r.CommandID)
+	switch {
+	case err != nil:
+		return "", err
+	case !found || c.DroneID != droneID:
+		return "", ErrUnknownCommand
+	}
+	// Statuses only move forward, so a report that did not apply then
+	// cannot apply now: Judge says which kind of miss it was.
+	if Judge(c.Status, to) == Repeat {
+		// Published again as it stands: the first copy's move may have
+		// committed with its answer lost, unpublished.
+		s.repeats.Add(1)
+		s.publish(&c)
+		return Repeat, nil
+	}
+	raw, _ := json.Marshal(r) //nolint:errchkjson // plain values
+	kept, err := s.cfg.Store.RecordLate(ctx, r.CommandID, r.State, raw)
+	if err != nil {
+		return "", err
+	}
+	if kept { // counted once, however many copies arrive
+		s.late.Add(1)
+		s.cfg.Logger.Info("commands: late result", "drone_id", droneID, "command_id", r.CommandID, "status", c.Status, "report", r.State)
+	}
+	return Late, nil
+}
+
+// RunSweeper times out open commands past their deadline every sweep
+// interval, publishing each, until ctx ends. A failed sweep is retried on
+// the next tick.
+func (s *Service) RunSweeper(ctx context.Context) {
+	tick := s.cfg.Clock.NewTicker(s.cfg.SweepInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C():
+			s.Sweep(ctx)
+		}
+	}
+}
+
+// Sweep times out the open commands past their deadline now, publishes
+// them, and returns how many there were. Its query runs to its timeout even
+// if ctx ends meanwhile: the commands it times out are returned only once,
+// so it must not commit them and then drop the answer.
+func (s *Service) Sweep(ctx context.Context) int {
+	qctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.cfg.QueryTimeout)
+	defer cancel()
+	swept, err := s.cfg.Store.Sweep(qctx, s.cfg.Clock.Now().UTC())
+	if err != nil {
+		if ctx.Err() == nil {
+			s.cfg.Logger.Warn("commands: timeout sweep failed", "err", err)
+		}
+		return 0
+	}
+	for i := range swept {
+		s.count(StatusTimedOut)
+		s.publish(&swept[i])
+	}
+	return len(swept)
 }
 
 // Get returns a command, and false if there is no such command.

@@ -76,6 +76,7 @@ type Config struct {
 	CommandTimeout    time.Duration   // COMMAND_TIMEOUT: deadline for a command to reach a final state
 	CommandPollWait   time.Duration   // COMMAND_POLL_WAIT: how long an agent's long-poll waits when it names no wait
 	CommandPollMax    time.Duration   // COMMAND_POLL_MAX_WAIT: the longest wait an agent's long-poll may name
+	CommandSweep      time.Duration   // COMMAND_SWEEP_INTERVAL: how often open commands past their deadline time out
 	ShutdownTimeout   time.Duration   // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
 	LogLevel          string          // LOG_LEVEL: debug, info, warn or error; debug logs every batch
 }
@@ -126,6 +127,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		CommandTimeout:    env.Duration("COMMAND_TIMEOUT", commands.DefaultTimeout),
 		CommandPollWait:   env.Duration("COMMAND_POLL_WAIT", commands.DefaultPollWait),
 		CommandPollMax:    env.Duration("COMMAND_POLL_MAX_WAIT", commands.DefaultMaxPollWait),
+		CommandSweep:      env.Duration("COMMAND_SWEEP_INTERVAL", commands.DefaultSweep),
 		ShutdownTimeout:   env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 	}
@@ -352,9 +354,17 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		},
 		commands: commands.New(commands.Config{
 			Store: store.Commands{Pool: pool}, Publisher: broker, Timeout: cfg.CommandTimeout,
-			PollWait: cfg.CommandPollWait, MaxPollWait: cfg.CommandPollMax, QueryTimeout: cfg.APIDBTimeout, Clock: clock.Real(),
+			PollWait: cfg.CommandPollWait, MaxPollWait: cfg.CommandPollMax, QueryTimeout: cfg.APIDBTimeout,
+			SweepInterval: cfg.CommandSweep, Clock: clock.Real(), Logger: logger,
 		}),
 	}
+	// Commands past their deadline time out until the HTTP server has
+	// stopped (no report can arrive after), or run returns early.
+	sweepCtx, cancelSweeper := context.WithCancel(context.WithoutCancel(ctx))
+	sweeperDone := make(chan struct{})
+	go func() { db.commands.RunSweeper(sweepCtx); close(sweeperDone) }()
+	stopSweeper := sync.OnceFunc(func() { cancelSweeper(); <-sweeperDone })
+	defer stopSweeper()
 	// The shards loaded every drone and open alert before they were made:
 	// ready from the start of serving until shutdown begins.
 	var ready atomic.Bool
@@ -395,6 +405,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	// finish their inboxes, then the writers, side by side, write what they
 	// queued.
 	shutdownErr := srv.Shutdown(shutdownCtx)
+	stopSweeper()
 	shutdownErr = errors.Join(shutdownErr, shards.Close(shutdownCtx))
 	var droneErr, alertErr error
 	var writers sync.WaitGroup

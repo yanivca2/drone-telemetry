@@ -200,3 +200,139 @@ func TestCommandsPending(t *testing.T) {
 		t.Fatal("no error on a canceled context")
 	}
 }
+
+type commandRow struct {
+	status              string
+	delivered, finished *time.Time
+	result, late        *string
+}
+
+func readCommand(t *testing.T, s Commands, id string) commandRow {
+	t.Helper()
+	var r commandRow
+	if err := s.Pool.QueryRow(t.Context(), `SELECT status, delivered_at, finished_at, result::text, late_result::text
+		FROM commands WHERE command_id = $1`, id).Scan(&r.status, &r.delivered, &r.finished, &r.result, &r.late); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// Guarded moves against PostgreSQL: receipt only from Pending, a result from
+// Pending or Delivered, nothing out of a final state, and only for the
+// command's own drone.
+func TestCommandsMove(t *testing.T) {
+	t.Parallel()
+	pool, _ := migrated(t)
+	mustExec(t, pool, `INSERT INTO drones (drone_id, firmware_ver, home_location) VALUES ('drn-0001', '1.0', point(4.9, 52.3))`)
+	s := Commands{Pool: pool}
+	ctx := t.Context()
+	a, b := pendingCommand("drn-0001", "", at0), pendingCommand("drn-0001", "", at0)
+	for _, c := range []commands.Command{a, b} {
+		if _, _, err := s.Create(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, moved, err := s.Move(ctx, a.ID, "drn-0002", commands.StatusDelivered, at0, ""); moved || err != nil {
+		t.Fatalf("another drone moved it: %v, %v", moved, err)
+	}
+	got, moved, err := s.Move(ctx, a.ID, "drn-0001", commands.StatusDelivered, at0.Add(time.Second), "")
+	if err != nil || !moved || got.Status != commands.StatusDelivered || !got.DeliveredAt.Equal(at0.Add(time.Second)) {
+		t.Fatalf("receipt = %+v, %v, %v", got, moved, err)
+	}
+	if _, again, _ := s.Move(ctx, a.ID, "drn-0001", commands.StatusDelivered, at0.Add(2*time.Second), ""); again {
+		t.Fatal("a repeated receipt moved it")
+	}
+	got, moved, err = s.Move(ctx, a.ID, "drn-0001", commands.StatusCompleted, at0.Add(3*time.Second), "")
+	if err != nil || !moved || got.Status != commands.StatusCompleted || !got.FinishedAt.Equal(at0.Add(3*time.Second)) || got.Detail != "" {
+		t.Fatalf("result = %+v, %v, %v", got, moved, err)
+	}
+	if r := readCommand(t, s, a.ID); r.result == nil || *r.result != "{}" || !r.delivered.Equal(at0.Add(time.Second)) {
+		t.Fatalf("row %+v", r)
+	}
+	for _, to := range []commands.Status{commands.StatusFailed, commands.StatusTimedOut, commands.StatusDelivered} {
+		if _, out, _ := s.Move(ctx, a.ID, "drn-0001", to, at0.Add(time.Minute), "x"); out {
+			t.Fatalf("a completed command moved to %s", to)
+		}
+	}
+	// A failure straight from Pending keeps its reason.
+	got, moved, _ = s.Move(ctx, b.ID, "drn-0001", commands.StatusFailed, at0, "already charging")
+	if !moved || got.Detail != "already charging" || !got.DeliveredAt.IsZero() {
+		t.Fatalf("failure = %+v, %v", got, moved)
+	}
+	ctx2, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, _, err := s.Move(ctx2, b.ID, "drn-0001", commands.StatusFailed, at0, ""); err == nil {
+		t.Fatal("no error on a canceled context")
+	}
+}
+
+// The sweep times out open commands whose deadline has come, and nothing
+// else; a result after it changes nothing, and RecordLate keeps it aside.
+func TestCommandsSweepAndLateResults(t *testing.T) {
+	t.Parallel()
+	pool, _ := migrated(t)
+	mustExec(t, pool, `INSERT INTO drones (drone_id, firmware_ver, home_location) VALUES ('drn-0001', '1.0', point(4.9, 52.3))`)
+	s := Commands{Pool: pool}
+	ctx := t.Context()
+	due, delivered, later, done := pendingCommand("drn-0001", "", at0), pendingCommand("drn-0001", "", at0),
+		pendingCommand("drn-0001", "", at0.Add(time.Second)), pendingCommand("drn-0001", "", at0)
+	for _, c := range []commands.Command{due, delivered, later, done} {
+		if _, _, err := s.Create(ctx, c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _, _ = s.Move(ctx, delivered.ID, "drn-0001", commands.StatusDelivered, at0, "")
+	_, _, _ = s.Move(ctx, done.ID, "drn-0001", commands.StatusCompleted, at0, "")
+
+	swept, err := s.Sweep(ctx, at0.Add(30*time.Second)) // due and delivered expire exactly now
+	if err != nil || len(swept) != 2 {
+		t.Fatalf("sweep = %+v, %v", swept, err)
+	}
+	for _, c := range swept {
+		if c.Status != commands.StatusTimedOut || !c.FinishedAt.Equal(at0.Add(30*time.Second)) || (c.ID != due.ID && c.ID != delivered.ID) {
+			t.Fatalf("swept %+v", c)
+		}
+	}
+	if again, _ := s.Sweep(ctx, at0.Add(30*time.Second)); len(again) != 0 {
+		t.Fatalf("swept twice: %+v", again)
+	}
+
+	// A late result: no move, the row stays Timed Out, the report is kept.
+	if _, moved, _ := s.Move(ctx, due.ID, "drn-0001", commands.StatusCompleted, at0.Add(time.Minute), ""); moved {
+		t.Fatal("a result after Timed Out moved it")
+	}
+	if kept, err := s.RecordLate(ctx, due.ID, "completed", []byte(`{"state": "completed"}`)); err != nil || !kept {
+		t.Fatalf("record late = %v, %v", kept, err)
+	}
+	r := readCommand(t, s, due.ID)
+	if r.status != "TIMED_OUT" || !r.finished.Equal(at0.Add(30*time.Second)) || r.late == nil || *r.late != `{"state": "completed"}` || r.result != nil {
+		t.Fatalf("row after a late result %+v", r)
+	}
+	// A copy, or a receipt after it, is not kept again; another result is.
+	for _, state := range []string{"completed", "received"} {
+		if kept, err := s.RecordLate(ctx, due.ID, state, []byte(`{"state": "`+state+`", "copy": true}`)); err != nil || kept {
+			t.Fatalf("%s: kept again = %v, %v", state, kept, err)
+		}
+	}
+	if kept, _ := s.RecordLate(ctx, due.ID, "failed", []byte(`{"state": "failed"}`)); !kept {
+		t.Fatal("a late failure after a late completion was not kept")
+	}
+	if r := readCommand(t, s, due.ID); *r.late != `{"state": "failed"}` {
+		t.Fatalf("late_result %s", *r.late)
+	}
+	// A receipt is kept when it is all there is.
+	if kept, _ := s.RecordLate(ctx, delivered.ID, "received", []byte(`{"state": "received"}`)); !kept {
+		t.Fatal("a first late receipt was not kept")
+	}
+	if r := readCommand(t, s, done.ID); r.status != "COMPLETED" {
+		t.Fatalf("the sweep changed a completed command: %s", r.status)
+	}
+	ctx2, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := s.Sweep(ctx2, at0); err == nil {
+		t.Fatal("sweep: no error on a canceled context")
+	}
+	if _, err := s.RecordLate(ctx2, due.ID, "failed", []byte(`{}`)); err == nil {
+		t.Fatal("record late: no error on a canceled context")
+	}
+}

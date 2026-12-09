@@ -462,7 +462,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `GET /v1/agents/{id}/commands?wait=25s` returns the drone's unexpired `PENDING` commands, oldest first, or an empty list after 25 s. A new command wakes a waiting poll through a per-drone signal channel. Handing out a command does not change its state.
 
   *Done when:* a test shows a waiting poll returning within 100 ms of a new command. *Commit:* `feat(commands): long-poll delivery`
-- [ ] **E9.3 Reports and the timeout sweeper**
+- [x] **E9.3 Reports and the timeout sweeper**
 
   `POST /v1/agents/{id}/commands/{cid}/result` with guarded updates: `received` moves Pending to Delivered; `completed` or `failed` is accepted from Pending or Delivered. A report that matches zero rows goes to `late_result` and is counted. A 1 s sweeper moves expired commands to Timed Out. Every transition is published on the `commands` stream.
 

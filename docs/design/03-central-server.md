@@ -170,24 +170,25 @@ A command stays Pending until the agent confirms receipt, then Delivered until t
 1. **Create.** `POST /api/drones/{id}/commands` validates the type and parameters, inserts a `PENDING` row with `expires_at = now + COMMAND_TIMEOUT`, publishes it, and answers `202`. Commands to an Offline drone are accepted; the dashboard warns that they may time out.
 2. **Deliver.** The agent's long-poll returns the drone's unexpired `PENDING` commands, oldest first, at once if there are any; otherwise it waits up to `wait` (at most `COMMAND_POLL_MAX_WAIT`; `COMMAND_POLL_WAIT` if not given) and answers with an empty list. A new command wakes a waiting long-poll through an in-memory signal channel per drone. When shutdown begins, waiting long-polls answer at once with an empty list, so they never hold it up. Handing a command out does *not* change its state: on a flaky network the response can be lost, so only the agent's `received` report counts.
 3. **Report.** The agent's result posts move the command forward with guarded updates. A repeat or a late result matches zero rows and changes nothing.
-4. **Sweep.** Every 1 s, open commands past `expires_at` become `TIMED_OUT`.
+4. **Sweep.** Every `COMMAND_SWEEP_INTERVAL` (1 s), open commands whose `expires_at` has come become `TIMED_OUT`.
 
 ```sql
+-- $now is the server's clock, which also set expires_at
 -- receipt
-UPDATE commands SET status = 'DELIVERED', delivered_at = now()
- WHERE id = $1 AND status = 'PENDING';
+UPDATE commands SET status = 'DELIVERED', delivered_at = $now
+ WHERE command_id = $1 AND drone_id = $2 AND status = 'PENDING';
 
 -- result (receipt may have been lost, so PENDING is allowed too)
-UPDATE commands SET status = $2, finished_at = now(), result = $3
- WHERE id = $1 AND status IN ('PENDING', 'DELIVERED');
+UPDATE commands SET status = $3, finished_at = $now, result = $4
+ WHERE command_id = $1 AND drone_id = $2 AND status IN ('PENDING', 'DELIVERED');
 
 -- timeout sweeper
-UPDATE commands SET status = 'TIMED_OUT', finished_at = now()
- WHERE status IN ('PENDING', 'DELIVERED') AND expires_at < now()
- RETURNING id, drone_id;
+UPDATE commands SET status = 'TIMED_OUT', finished_at = $now
+ WHERE status IN ('PENDING', 'DELIVERED') AND expires_at <= $now
+ RETURNING …;
 ```
 
-A result that arrives after a final state is stored in `late_result` for debugging and counted in `command_late_results_total`. Every successful transition is published on the `commands` stream.
+A report that matches zero rows changes nothing. If it repeats what already happened (the same report again, or a receipt after the result) it is only counted as a repeat; if it reaches a command that ended otherwise (Timed Out, or finished with the other result) it is a late result, stored in `late_result` for debugging and counted in `command_late_results_total`. A repeat publishes the command again as it stands (its first copy's move may have committed with the answer lost), and a late result is kept and counted once, however many copies arrive; a receipt never replaces a kept result. Either way the agent gets `200`, so it stops sending it; a report for a command its drone does not have gets `404`. The direct post's body is a report with the format version, `{"v": 1, "command_id", "state", "timestamp", "detail"}`. Every successful transition is published on the `commands` stream.
 
 **Two routes for reports.** Agents post command reports directly, and also repeat any unconfirmed reports in their ingest batches (`command_reports`). The ingest handler passes those to the command service, which applies them with the same guarded updates. A report that arrives by both routes is therefore applied once. The high-level design's command path explains why agents send both.
 
@@ -298,6 +299,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `DEDUP_KEYS` | `2048` | `(boot_id, seq)` keys each drone remembers per stream for item dedup |
 | `DRONE_ROW_INTERVAL` | `5s` | Least time between writes of a drone's latest frame and location to its row |
 | `COMMAND_TIMEOUT` | `30s` | Deadline to reach a final state |
+| `COMMAND_SWEEP_INTERVAL` | `1s` | How often the timeout sweeper runs |
 | `COMMAND_POLL_WAIT` / `COMMAND_POLL_MAX_WAIT` | `25s` / `60s` | How long an agent's long-poll waits without a `wait`, and the longest `wait` it may name; each of its database queries takes at most `API_DB_TIMEOUT` |
 | `ALERT_RULES_FILE` | `/config/alerts.yaml` | Alert rules |
 | `ALERT_PUBLISH_INTERVAL` | `5s` | Least time between two published updates of one open alert |

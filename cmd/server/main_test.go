@@ -146,7 +146,8 @@ func TestLoadConfig(t *testing.T) {
 		cfg.WSPingInterval != 15*time.Second || cfg.WSWriteTimeout != 10*time.Second || cfg.WSMaxSubs != 64 ||
 		cfg.FleetDeltas != 250*time.Millisecond || cfg.FleetSummary != time.Second || cfg.APIPageSize != 100 || cfg.APIDBTimeout != 5*time.Second || cfg.WSLogRate != 200 || cfg.APILogLimitMax != 1000 ||
 		cfg.AlertRulesFile != "/config/alerts.yaml" || cfg.AlertPublish != 5*time.Second ||
-		cfg.CommandTimeout != 30*time.Second || cfg.CommandPollWait != 25*time.Second || cfg.CommandPollMax != time.Minute {
+		cfg.CommandTimeout != 30*time.Second || cfg.CommandPollWait != 25*time.Second || cfg.CommandPollMax != time.Minute ||
+		cfg.CommandSweep != time.Second {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {
