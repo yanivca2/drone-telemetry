@@ -41,6 +41,20 @@ describe("ApiClient", () => {
     expect(await client.drone("drn/1")).toEqual({ id: "drn/1" });
   });
 
+  test("gets stored log lines with the backfill query", async () => {
+    let asked: URLSearchParams | undefined;
+    msw.use(
+      http.get(`${BASE}/api/logs`, ({ request }) => {
+        asked = new URL(request.url).searchParams;
+        return HttpResponse.json({ lines: [], next_before: null });
+      }),
+    );
+    expect(await client.logs({ drone_id: "drn-0001", severity: "WARN,ERROR", source: "kernel", limit: 200 })).toEqual({ lines: [], next_before: null });
+    expect(Object.fromEntries(asked!)).toEqual({ drone_id: "drn-0001", severity: "WARN,ERROR", source: "kernel", limit: "200" });
+    await client.logs();
+    expect(Object.fromEntries(asked!)).toEqual({});
+  });
+
   test("turns an error into an ApiError with the server's problem", async () => {
     msw.use(
       http.get(`${BASE}/api/drones/:id`, () =>

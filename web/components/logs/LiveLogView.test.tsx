@@ -1,132 +1,409 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { Activity, type ReactNode, StrictMode } from "react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { axe } from "vitest-axe";
 
+import { API_URL } from "@/lib/config";
+import type { LogLine } from "@/lib/live";
 import { LiveSocketProvider } from "@/lib/liveSocket";
-import { installFakeLiveServer } from "@/test/fakeLiveServer";
+import { type FakeLiveServer, installFakeLiveServer } from "@/test/fakeLiveServer";
+import { server as msw } from "@/test/msw/server";
+import { location, router } from "@/test/navigation";
 import { installScrollBox } from "@/test/scrollBox";
 
 import { ConnectionBadge } from "../common/ConnectionBadge";
 import { LiveLogView } from "./LiveLogView";
 
-const URL = "ws://localhost:8080/ws";
+const WS = "ws://localhost:8080/ws";
 
-let seq = 0;
-function logEvent(message: string, level = "INFO") {
-  seq += 1;
+let lineSeq = 0;
+function logLine(message: string, extra: Partial<LogLine> = {}): LogLine {
+  lineSeq += 1;
   return {
-    type: "event",
-    sub: "s1", // the view subscribes to logs first
-    stream: "logs",
-    seq,
-    data: {
-      drone_id: "drn-0001", boot_id: "b1", seq, source: "kernel", level,
-      timestamp: "2026-12-08T12:00:01.250Z", error_code: 0, flow_id: seq, message,
-    },
+    drone_id: "drn-0001", boot_id: "b1", seq: lineSeq, source: "kernel", level: "INFO",
+    timestamp: "2026-12-08T12:00:01.250Z", error_code: 0, flow_id: lineSeq, message, ...extra,
   };
 }
 
+/** A fake server that numbers its messages per connection, as the real one does. */
+class Live {
+  private seq = 0;
+  constructor(readonly server: FakeLiveServer) {}
+  /** The ID of the logs subscription the view holds now. */
+  get sub(): string {
+    const msgs = this.server.received as { type: string; sub: string; stream?: string }[];
+    const made = msgs.filter((m) => m.type === "subscribe" && m.stream === "logs").at(-1)?.sub;
+    if (!made || msgs.some((m) => m.type === "unsubscribe" && m.sub === made)) throw new Error("no logs subscription");
+    return made;
+  }
+  /** The filter of the last logs subscribe. */
+  get filter(): unknown {
+    const msgs = this.server.received as { type: string; stream?: string; filter?: unknown }[];
+    return msgs.filter((m) => m.type === "subscribe" && m.stream === "logs").at(-1)?.filter;
+  }
+  line(line: LogLine) {
+    this.server.send({ type: "event", sub: this.sub, stream: "logs", seq: ++this.seq, data: line });
+  }
+  skipped(count: number) {
+    this.server.send({ type: "skipped", sub: this.sub, stream: "logs", count, seq: ++this.seq });
+  }
+  send(message: object) {
+    this.server.send({ ...message, seq: ++this.seq });
+  }
+}
 
-/** The view on the app's live socket, with the top bar's badge. */
-function withSocket(view: ReactNode) {
+/** Stored lines the backfill returns (newest first), and the queries it was asked. */
+function stored(lines: LogLine[] = []) {
+  const asked: Record<string, string>[] = [];
+  msw.use(
+    http.get(`${API_URL}/api/logs`, ({ request }) => {
+      asked.push(Object.fromEntries(new URL(request.url).searchParams));
+      return HttpResponse.json({ lines, next_before: null });
+    }),
+  );
+  return asked;
+}
+
+function view(node: ReactNode = <LiveLogView droneIds={["drn-0001", "drn-0002"]} />) {
   return (
-    <LiveSocketProvider url={URL}>
+    <LiveSocketProvider url={WS}>
       <ConnectionBadge />
-      {view}
+      {node}
     </LiveSocketProvider>
   );
 }
 
-async function renderLive() {
-  const { server } = installFakeLiveServer(URL);
-  render(withSocket(<LiveLogView />));
+async function renderLive(node?: ReactNode) {
+  const { server } = installFakeLiveServer(WS);
+  const result = render(view(node));
   await screen.findByText("Live");
   await waitFor(() => expect(server.received).toHaveLength(1));
-  return server;
+  // The backfill starts after the first render; give it a frame to show, then wait for it to finish.
+  await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+  await waitFor(() => expect(screen.queryByText("Loading earlier lines…")).not.toBeInTheDocument());
+  return { live: new Live(server), ...result };
 }
+
+/** Follows a router.replace: the fake router does not change the URL itself. */
+function followUrl(rerender: (ui: ReactNode) => void) {
+  const to = router.replace.mock.calls.at(-1)?.[0] as string;
+  location.searchParams = new URL(to, "http://x").searchParams;
+  rerender(view());
+}
+
+const rows = () => within(screen.getByRole("list", { name: "Log lines" })).getAllByRole("listitem");
+const messages = () => rows().map((r) => r.textContent);
 
 beforeEach(() => installScrollBox(600));
 
-const lines = () => within(screen.getByRole("list", { name: "Log lines" })).getAllByRole("listitem");
-
 describe("LiveLogView", () => {
-  test("renders log lines from the socket, oldest first", async () => {
-    const server = await renderLive();
+  test("shows the backfill oldest first, then live lines from the socket", async () => {
+    const asked = stored([logLine("stored 2"), logLine("stored 1")]);
+    const { live } = await renderLive();
     expect(screen.getByRole("heading", { name: "Live logs" })).toBeInTheDocument();
-    expect(screen.getByText("Waiting for log lines…")).toBeInTheDocument();
+    expect(asked).toEqual([{ limit: "200" }]);
+    expect(live.filter).toBeUndefined(); // All, both sources, no device: no filter
 
-    server.send(logEvent("boot ok"));
-    server.send(logEvent("dma timeout", "ERROR"));
+    live.line(logLine("boot ok"));
+    live.line(logLine("dma timeout", { level: "ERROR", source: "agent" }));
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    expect(messages()[0]).toContain("stored 1");
+    expect(messages()[1]).toContain("stored 2");
+    expect(messages()[3]).toBe("12:00:01.250drn-0001agentERRORdma timeout");
+  });
 
-    await waitFor(() => expect(lines()).toHaveLength(2));
-    const [first, second] = lines();
-    expect(first).toHaveTextContent("boot ok");
-    expect(second).toHaveTextContent("12:00:01.250drn-0001kernelERRORdma timeout");
+  test("lines that arrive during the backfill follow it, without duplicates", async () => {
+    const shared = logLine("in both");
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    msw.use(
+      http.get(`${API_URL}/api/logs`, async () => {
+        await gate;
+        return HttpResponse.json({ lines: [shared, logLine("older")], next_before: null });
+      }),
+    );
+    const { server } = installFakeLiveServer(WS);
+    render(view());
+    await waitFor(() => expect(server.received).toHaveLength(1));
+    const live = new Live(server);
+    expect(await screen.findByText("Loading earlier lines…")).toBeInTheDocument();
+    live.line(shared);
+    live.line(logLine("after"));
+    release();
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    expect(messages().map((m) => m?.replace(/^.*INFO/, ""))).toEqual(["older", "in both", "after"]);
+  });
+
+  test("says when the backfill failed, and shows live lines", async () => {
+    msw.use(http.get(`${API_URL}/api/logs`, () => HttpResponse.json({ type: "x", title: "down", status: 503 }, { status: 503 })));
+    const { live } = await renderLive();
+    expect(await screen.findByText("Could not load earlier lines; showing live lines only.")).toBeInTheDocument();
+    live.line(logLine("live"));
+    await waitFor(() => expect(rows()).toHaveLength(1));
+  });
+
+  test("shows the server's skipped markers as dividers, and a late tag on late lines", async () => {
+    const { live } = await renderLive();
+    live.line(logLine("on time"));
+    live.skipped(1234);
+    live.line(logLine("delayed", { late: true }));
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    expect(screen.getByRole("separator", { name: "1,234 lines skipped" })).toBeInTheDocument();
+    expect(within(rows()[2]).getByText("late")).toBeInTheDocument();
+    expect(within(rows()[0]).queryByText("late")).not.toBeInTheDocument();
   });
 
   test("ignores messages it does not understand", async () => {
-    const server = await renderLive();
-    server.send({ type: "resync", stream: "fleet" });
-    server.send(logEvent("still works"));
+    const { live } = await renderLive();
+    live.send({ type: "nonsense", sub: live.sub });
+    live.line(logLine("still works"));
     await screen.findByText("still works");
-    expect(lines()).toHaveLength(1);
-  });
-
-  test("subscribes to every drone's logs, and ends it when unmounted", async () => {
-    const { server } = installFakeLiveServer(URL);
-    const { rerender } = render(withSocket(<LiveLogView />));
-    await waitFor(() => expect(server.received).toEqual([{ type: "subscribe", sub: "s1", stream: "logs" }]));
-    rerender(withSocket(null));
-    await waitFor(() => expect(server.received.slice(1)).toEqual([{ type: "unsubscribe", sub: "s1" }]));
+    expect(rows()).toHaveLength(1);
   });
 
   test("shows a line delivered twice twice, without duplicate React keys", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    const server = await renderLive();
-    const event = logEvent("retried");
-    server.send(event);
-    server.send(event);
-
+    const { live } = await renderLive();
+    const line = logLine("retried");
+    live.line(line);
+    live.line(line);
     await waitFor(() => expect(screen.getAllByText("retried")).toHaveLength(2));
     expect(errors).not.toHaveBeenCalled();
     errors.mockRestore();
   });
 
-  test("keeps its lines while hidden, and subscribes again when shown", async () => {
-    const { server } = installFakeLiveServer(URL);
-    const view = (mode: "visible" | "hidden") => (
+  test("subscribes while mounted and ends it when unmounted", async () => {
+    const { live, rerender } = await renderLive();
+    const sub = live.sub;
+    rerender(view(null));
+    await waitFor(() => expect(live.server.received.at(-1)).toEqual({ type: "unsubscribe", sub }));
+  });
+
+  test("shows the server's refusal", async () => {
+    const { live } = await renderLive();
+    live.send({ type: "error", sub: live.sub, code: "unknown_severity", message: 'unknown severity "LOUD"' });
+    expect(await screen.findByRole("alert")).toHaveTextContent('The server refused these logs: unknown severity "LOUD"');
+  });
+
+  describe("server-side filters", () => {
+    test("severity is a minimum level, sent to the server; a change resubscribes, clears and backfills", async () => {
+      const asked = stored();
+      const user = userEvent.setup();
+      const { live, rerender } = await renderLive();
+      live.line(logLine("before"));
+      await screen.findByText("before");
+      const group = screen.getByRole("group", { name: "Minimum severity" });
+      expect(within(group).getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+
+      await user.click(within(group).getByRole("button", { name: "Warn" }));
+      expect(router.replace).toHaveBeenLastCalledWith("/?severity=warn", { scroll: false });
+      followUrl(rerender);
+      expect(within(group).getByRole("button", { name: "Warn" })).toHaveAttribute("aria-pressed", "true");
+      await waitFor(() => expect(live.filter).toEqual({ severity: ["WARN", "ERROR", "CRITICAL"] }));
+      await waitFor(() => expect(asked.at(-1)).toEqual({ severity: "WARN,ERROR,CRITICAL", limit: "200" }));
+      await waitFor(() => expect(screen.queryByText("before")).not.toBeInTheDocument());
+
+      await user.click(within(group).getByRole("button", { name: "Critical" }));
+      followUrl(rerender);
+      await waitFor(() => expect(live.filter).toEqual({ severity: ["ERROR", "CRITICAL"] }));
+      await user.click(within(group).getByRole("button", { name: "Info" }));
+      followUrl(rerender);
+      await waitFor(() => expect(live.filter).toEqual({ severity: ["INFO", "WARN", "ERROR", "CRITICAL"] }));
+      await user.click(within(group).getByRole("button", { name: "All" }));
+      expect(router.replace).toHaveBeenLastCalledWith("/", { scroll: false });
+    });
+
+    test("source goes to the server", async () => {
+      const asked = stored();
+      const user = userEvent.setup();
+      const { live, rerender } = await renderLive();
+      const group = screen.getByRole("group", { name: "Source" });
+      await user.click(within(group).getByRole("button", { name: "Kernel" }));
+      followUrl(rerender);
+      await waitFor(() => expect(live.filter).toEqual({ source: "kernel" }));
+      await waitFor(() => expect(asked.at(-1)).toEqual({ source: "kernel", limit: "200" }));
+      await user.click(within(group).getByRole("button", { name: "Agent" }));
+      followUrl(rerender);
+      await waitFor(() => expect(live.filter).toEqual({ source: "agent" }));
+    });
+
+    test("filters in the URL apply from the start; other params are kept", async () => {
+      location.searchParams = new URLSearchParams("status=online&severity=critical&source=agent&device=drn-0002");
+      const asked = stored();
+      const user = userEvent.setup();
+      const { live } = await renderLive();
+      expect(live.filter).toEqual({ drone_id: "drn-0002", severity: ["ERROR", "CRITICAL"], source: "agent" });
+      expect(asked).toEqual([{ drone_id: "drn-0002", severity: "ERROR,CRITICAL", source: "agent", limit: "200" }]);
+      expect(screen.getByRole("combobox", { name: "Filter logs by device" })).toHaveValue("drn-0002");
+      await user.click(within(screen.getByRole("group", { name: "Source" })).getByRole("button", { name: "All" }));
+      expect(router.replace).toHaveBeenLastCalledWith("/?status=online&severity=critical&device=drn-0002", { scroll: false });
+    });
+  });
+
+  describe("device search", () => {
+    test("a known drone ID becomes a server filter once typing pauses for 250 ms", async () => {
+      const user = userEvent.setup();
+      const { live, rerender } = await renderLive();
+      const box = screen.getByRole("combobox", { name: "Filter logs by device" });
+      expect(box).toHaveAttribute("list");
+      const options = document.getElementById(box.getAttribute("list") as string) as HTMLDataListElement;
+      expect([...options.options].map((o) => o.value)).toEqual(["drn-0001", "drn-0002"]);
+
+      await user.type(box, "drn-0002");
+      expect(box).toHaveValue("drn-0002");
+      expect(router.replace).not.toHaveBeenCalled(); // still typing
+      await waitFor(() => expect(router.replace).toHaveBeenCalledExactlyOnceWith("/?device=drn-0002", { scroll: false }), { timeout: 1000 });
+      followUrl(rerender);
+      await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-0002" }));
+    });
+
+    test("with a device in the URL, it waits for the drone list before it loads anything", async () => {
+      location.searchParams = new URLSearchParams("device=drn-0002");
+      const asked = stored();
+      const { server } = installFakeLiveServer(WS);
+      const { rerender } = render(view(<LiveLogView />));
+      await screen.findByText("Live");
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      });
+      expect(server.received).toEqual([]);
+      expect(asked).toEqual([]);
+      rerender(view(<LiveLogView droneIds={["drn-0002"]} />));
+      await waitFor(() => expect(new Live(server).filter).toEqual({ drone_id: "drn-0002" }));
+      await waitFor(() => expect(asked).toEqual([{ drone_id: "drn-0002", limit: "200" }]));
+    });
+
+    test("other text filters the lines in the browser, without resubscribing", async () => {
+      const { live, rerender } = await renderLive();
+      live.line(logLine("one", { drone_id: "drn-0001" }));
+      live.line(logLine("two", { drone_id: "drn-0002" }));
+      live.line(logLine("three", { drone_id: "drn-0102" }));
+      await waitFor(() => expect(rows()).toHaveLength(3));
+      const subscribes = live.server.received.length;
+
+      location.searchParams = new URLSearchParams("device=DRN-00");
+      rerender(view());
+      await waitFor(() => expect(rows()).toHaveLength(2));
+      expect(messages().join()).not.toContain("drn-0102");
+
+      location.searchParams = new URLSearchParams("device=nothing");
+      rerender(view());
+      expect(await screen.findByText("No lines match.")).toBeInTheDocument();
+      expect(live.server.received).toHaveLength(subscribes);
+      live.skipped(3);
+      expect(await screen.findByRole("separator", { name: "3 lines skipped" })).toBeInTheDocument(); // dividers always show
+    });
+  });
+
+  describe("pause", () => {
+    test("freezes the view and counts new lines exactly; resume appends them and jumps to the newest", async () => {
+      const user = userEvent.setup();
+      const { live } = await renderLive();
+      for (let i = 0; i < 50; i++) live.line(logLine(`line ${i}`));
+      await screen.findByText("line 49");
+
+      await user.click(screen.getByRole("button", { name: "Pause" }));
+      expect(await screen.findByText("0 new lines")).toBeInTheDocument();
+      live.line(logLine("paused 1"));
+      await waitFor(() => expect(screen.getByText("1 new line")).toBeInTheDocument());
+      for (let i = 2; i <= 30; i++) live.line(logLine(`paused ${i}`));
+      await waitFor(() => expect(screen.getByText("30 new lines")).toBeInTheDocument());
+      expect(screen.queryByText("paused 30")).not.toBeInTheDocument();
+      expect(rows().at(-1)).toHaveTextContent("line 49");
+
+      act(() => {
+        screen.getByRole("region", { name: "Log lines, scrollable" }).scrollTop = 0; // reading old lines
+      });
+      await user.click(screen.getByRole("button", { name: "Resume" }));
+      expect(await screen.findByRole("button", { name: "Pause" })).toBeInTheDocument();
+      expect(await screen.findByText("paused 30")).toBeInTheDocument();
+      expect(screen.queryByText(/new line/)).not.toBeInTheDocument();
+    });
+  });
+
+  test("scrolled up, it offers Jump to latest, which follows again", async () => {
+    const user = userEvent.setup();
+    const { live } = await renderLive();
+    for (let i = 0; i < 100; i++) live.line(logLine(`line ${i}`));
+    await screen.findByText("line 99");
+    expect(screen.queryByRole("button", { name: "Jump to latest" })).not.toBeInTheDocument();
+
+    act(() => {
+      screen.getByRole("region", { name: "Log lines, scrollable" }).scrollTop = 0;
+    });
+    const jump = await screen.findByRole("button", { name: "Jump to latest" });
+    live.line(logLine("line 100"));
+    await waitFor(() => expect(screen.getByText("line 0")).toBeInTheDocument());
+    expect(screen.queryByText("line 100")).not.toBeInTheDocument();
+
+    await user.click(jump);
+    expect(await screen.findByText("line 100")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Jump to latest" })).not.toBeInTheDocument());
+  });
+
+  test("pauses the subscription while the tab is hidden; on return it resubscribes and backfills", async () => {
+    const asked = stored();
+    let state: DocumentVisibilityState = "visible";
+    vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
+    const { live } = await renderLive();
+    const first = live.sub;
+
+    state = "hidden";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => expect(live.server.received.at(-1)).toEqual({ type: "unsubscribe", sub: first }));
+
+    state = "visible";
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => expect(live.sub).not.toBe(first));
+    await waitFor(() => expect(asked).toHaveLength(2));
+  });
+
+  test("a resync (a reconnect or a loss) reloads: clears and backfills", async () => {
+    const asked = stored();
+    const { live } = await renderLive();
+    live.line(logLine("before"));
+    await screen.findByText("before");
+    live.send({ type: "resync", sub: live.sub, stream: "logs" });
+    await waitFor(() => expect(asked).toHaveLength(2));
+    await waitFor(() => expect(screen.queryByText("before")).not.toBeInTheDocument());
+  });
+
+  test("hidden by Activity, it ends its subscription and subscribes again when shown", async () => {
+    const { server } = installFakeLiveServer(WS);
+    const page = (mode: "visible" | "hidden") => (
       <StrictMode>
-        {withSocket(
+        {view(
           <Activity mode={mode}>
             <LiveLogView />
           </Activity>,
         )}
       </StrictMode>
     );
-    // StrictMode subscribes twice before the socket opens, so read the IDs
-    // the server was given.
-    const subOf = (i: number) => (server.received[i] as { sub: string }).sub;
-    const { rerender } = render(view("visible"));
-    await waitFor(() => expect(server.received).toHaveLength(1));
-    const logs = subOf(0);
-    server.send({ ...logEvent("before hiding"), sub: logs });
-    await screen.findByText("before hiding");
-
-    rerender(view("hidden"));
-    await waitFor(() => expect(server.received[1]).toEqual({ type: "unsubscribe", sub: logs }));
+    const live = new Live(server);
+    const { rerender } = render(page("visible"));
+    await waitFor(() => expect(() => live.sub).not.toThrow());
+    const first = live.sub;
+    rerender(page("hidden"));
+    await waitFor(() => expect(() => live.sub).toThrow());
     expect(server.connections).toBe(1); // the app's socket stays up
+    rerender(page("visible"));
+    await waitFor(() => expect(live.sub).not.toBe(first));
+  });
 
-    rerender(view("visible"));
-    // The live logs subscription: the last one made, and not ended since.
-    const current = () => {
-      const msgs = server.received as { type: string; sub: string; stream?: string }[];
-      const made = msgs.filter((m) => m.type === "subscribe" && m.stream === "logs").at(-1)?.sub;
-      return made && !msgs.some((m) => m.type === "unsubscribe" && m.sub === made) ? made : undefined;
-    };
-    await waitFor(() => expect(current()).not.toBe(logs));
-    await waitFor(() => expect(current()).toBeDefined());
-    expect(screen.getByText("before hiding")).toBeInTheDocument();
-    server.send({ ...logEvent("after showing"), sub: current() });
-    await screen.findByText("after showing");
+  test("has no accessibility violations, paused with lines", async () => {
+    const user = userEvent.setup();
+    const { live, container } = await renderLive();
+    live.line(logLine("boot ok"));
+    live.skipped(2);
+    live.line(logLine("late", { late: true }));
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    await user.click(screen.getByRole("button", { name: "Pause" }));
+    expect(await axe(container)).toHaveNoViolations();
   });
 });

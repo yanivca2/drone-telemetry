@@ -7,6 +7,8 @@ export type DronePage = components["schemas"]["DronePage"];
 export type DroneDetail = components["schemas"]["DroneDetail"];
 export type Problem = components["schemas"]["Problem"];
 export type DroneListQuery = NonNullable<operations["listDrones"]["parameters"]["query"]>;
+export type LogPage = components["schemas"]["LogPage"];
+export type LogQuery = NonNullable<operations["listLogs"]["parameters"]["query"]>;
 
 /** A request the server answered with an error: its RFC 9457 problem. */
 export class ApiError extends Error {
@@ -48,6 +50,11 @@ export class ApiClient {
   /** One drone's latest state and open alerts. */
   drone(id: string, signal?: AbortSignal): Promise<DroneDetail> {
     return this.get(`/api/drones/${encodeURIComponent(id)}`, {}, signal);
+  }
+
+  /** Stored log lines (INFO and up), newest first. */
+  logs(query: LogQuery = {}, signal?: AbortSignal): Promise<LogPage> {
+    return this.get("/api/logs", query, signal);
   }
 
   private async get<T>(path: string, query: Record<string, string | number | boolean | undefined>, signal?: AbortSignal): Promise<T> {

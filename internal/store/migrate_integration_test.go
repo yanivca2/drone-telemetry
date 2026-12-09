@@ -157,6 +157,8 @@ func TestSchemaIndexes(t *testing.T) {
 		{"UNIQUE INDEX logs_pkey ", `(drone_id, boot_id, seq, "timestamp")`},
 		{"INDEX logs_drone_time ", `(drone_id, "timestamp" DESC)`},
 		{"INDEX logs_warn_time ", `("timestamp" DESC) WHERE (level >= 2)`},
+		// The whole definition: a WHERE would stop it serving INFO backfill.
+		{"INDEX logs_time ", `USING btree ("timestamp" DESC)`},
 		{"UNIQUE INDEX telemetry_1m_pkey ", "(drone_id, bucket)"},
 		{"UNIQUE INDEX alerts_one_open ", "(drone_id, rule) WHERE (status = ANY", "ACTIVE", "ACKNOWLEDGED"},
 		{"INDEX alerts_status_opened ", "(status, opened_at DESC)"},
@@ -174,6 +176,11 @@ func TestSchemaIndexes(t *testing.T) {
 		}) {
 			t.Errorf("no index with %q among:\n%s", want, strings.Join(defs, "\n"))
 		}
+	}
+	if !slices.ContainsFunc(defs, func(def string) bool {
+		return strings.HasSuffix(def, `logs_time ON ONLY public.logs USING btree ("timestamp" DESC)`)
+	}) {
+		t.Errorf("logs_time is not a plain index on timestamp among:\n%s", strings.Join(defs, "\n"))
 	}
 }
 

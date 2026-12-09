@@ -41,7 +41,23 @@ export const LogRow = memo(function LogRow({ line, selected, onSelect }: { line:
       <span>{line.drone_id}</span>
       <span className="w-12 text-muted-foreground">{line.source}</span>
       <span className={cn("w-16", levelColors[line.level])}>{line.level}</span>
+      {line.late && (
+        <span title="Older than the server's stale limit when it arrived" className="rounded border border-status-warning/60 px-1 text-[10px] leading-4 text-status-warning uppercase">
+          late
+        </span>
+      )}
       <span className="truncate">{line.message}</span>
     </button>
   );
 });
+
+/** A divider where the server dropped lines of this view (or a pause outgrew its buffer). */
+export function SkippedRow({ count }: { count: number }) {
+  return (
+    <div className="flex h-full items-center gap-3 px-3 text-muted-foreground" role="separator" aria-label={`${count.toLocaleString("en-US")} lines skipped`}>
+      <span aria-hidden="true" className="h-px flex-1 bg-border" />
+      <span>{count.toLocaleString("en-US")} lines skipped</span>
+      <span aria-hidden="true" className="h-px flex-1 bg-border" />
+    </div>
+  );
+}

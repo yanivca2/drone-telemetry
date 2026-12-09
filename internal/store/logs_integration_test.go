@@ -3,7 +3,9 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -126,7 +128,8 @@ func TestReadLogsFilters(t *testing.T) {
 
 // The queries ReadLogs builds go through the data layer's indexes: one
 // drone's lines through logs (drone_id, timestamp DESC), WARN and up across
-// the fleet through the partial index, cursor and all.
+// the fleet through the partial index, any other severity across the fleet
+// through logs (timestamp DESC), cursor and all.
 func TestReadLogsUsesTheBackfillIndexes(t *testing.T) {
 	t.Parallel()
 	pool, _ := logsDB(t)
@@ -138,15 +141,49 @@ func TestReadLogsUsesTheBackfillIndexes(t *testing.T) {
 	if _, err = conn.Exec(t.Context(), `SET enable_seqscan = off`); err != nil {
 		t.Fatal(err)
 	}
+	// A deployment has several hourly partitions, empty future ones first in
+	// newest-first order: with more than one, the plan must merge them in
+	// time order rather than sort everything.
+	mustExec(t, pool, `CREATE TABLE logs_h9 PARTITION OF logs FOR VALUES FROM ('2026-12-09 09:00Z') TO ('2026-12-09 10:00Z')`)
+	mustExec(t, pool, `CREATE TABLE logs_h11 PARTITION OF logs FOR VALUES FROM ('2026-12-09 11:00Z') TO ('2026-12-09 12:00Z')`)
+	// Enough lines, from many drones over two hours, that the planner's
+	// choices are the ones it makes on real data, not on a handful of rows.
+	mustExec(t, pool, `INSERT INTO logs (drone_id, boot_id, seq, timestamp, received_at, source, level, message)
+		SELECT 'drn-' || lpad((n % 1000)::text, 4, '0'), 'cccccccc-0000-4000-8000-000000000003', 1000 + n,
+			'2026-12-09 09:00Z'::timestamptz + n * interval '360 ms', now(),
+			(ARRAY['kernel', 'agent'])[1 + n % 2], (ARRAY[1, 1, 1, 2, 3])[1 + n % 5], 'bulk'
+		FROM generate_series(1, 19000) AS n`)
+	mustExec(t, pool, `ANALYZE logs`)
+	fullSort := regexp.MustCompile(`(?m)(^|->)\s*Sort\s+\(`) // a plain Sort; Incremental Sort is fine
+	// Partitions get their own copies of the parent's indexes, under
+	// generated names: map each copy back to its parent.
+	parentOf := map[string]string{}
+	rows, _ := conn.Query(t.Context(), `SELECT c.relname, p.relname FROM pg_inherits i
+		JOIN pg_class c ON c.oid = i.inhrelid JOIN pg_class p ON p.oid = i.inhparent WHERE p.relkind = 'I'`) //nolint:errcheck // CollectRows reports it
+	pairs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var pair [2]string
+		return pair, row.Scan(&pair[0], &pair[1])
+	})
+	if err != nil || len(pairs) == 0 {
+		t.Fatalf("partition indexes: %v, %v", pairs, err)
+	}
+	for _, p := range pairs {
+		parentOf[p[0]] = p[1]
+	}
+	// Index scans of logs_h, the partition with the fixture's lines. The
+	// near-empty partitions around it may go through any index.
+	scanned := regexp.MustCompile(`(?:Index|Index Only) Scan(?: Backward)? using (\S+) on logs_h |Bitmap Index Scan on (logs_h_\S+)`)
 	cursor := &LogCursor{Timestamp: time.Date(2026, 12, 9, 10, 30, 5, 0, time.UTC), DroneID: "drn-0002", BootID: "aaaaaaaa-0000-4000-8000-000000000001", Seq: 9}
 	for _, tc := range []struct {
 		q     LogQuery
 		index string
 	}{
-		{LogQuery{DroneID: "drn-0001", Limit: 200}, "logs_h_drone_id_timestamp_idx"},
-		{LogQuery{DroneID: "drn-0001", Before: cursor, Limit: 200}, "logs_h_drone_id_timestamp_idx"},
-		{LogQuery{Levels: []string{"WARN", "CRITICAL"}, Limit: 200}, "logs_h_timestamp_idx"},
-		{LogQuery{Levels: []string{"WARN", "CRITICAL"}, Before: cursor, Limit: 200}, "logs_h_timestamp_idx"},
+		{LogQuery{DroneID: "drn-0001", Limit: 200}, "logs_drone_time"},
+		{LogQuery{DroneID: "drn-0001", Before: cursor, Limit: 200}, "logs_drone_time"},
+		{LogQuery{Levels: []string{"WARN", "CRITICAL"}, Limit: 200}, "logs_warn_time"},
+		{LogQuery{Levels: []string{"WARN", "CRITICAL"}, Before: cursor, Limit: 200}, "logs_warn_time"},
+		{LogQuery{Limit: 200}, "logs_time"},
+		{LogQuery{Levels: []string{"INFO", "WARN", "ERROR", "CRITICAL"}, Source: "kernel", Before: cursor, Limit: 200}, "logs_time"},
 	} {
 		sql, args, err := logsSQL(tc.q)
 		if err != nil {
@@ -154,8 +191,19 @@ func TestReadLogsUsesTheBackfillIndexes(t *testing.T) {
 		}
 		rows, _ := conn.Query(t.Context(), "EXPLAIN "+sql, args...) //nolint:errcheck // CollectRows reports it
 		plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil || !strings.Contains(strings.Join(plan, "\n"), tc.index) {
-			t.Fatalf("%+v: want %s in\n%s\n%v", tc.q, tc.index, strings.Join(plan, "\n"), err)
+		text := strings.Join(plan, "\n")
+		var used []string
+		for _, m := range scanned.FindAllStringSubmatch(text, -1) {
+			name := cmp.Or(m[1], m[2])
+			used = append(used, cmp.Or(parentOf[name], name))
+		}
+		if err != nil || len(used) == 0 || slices.ContainsFunc(used, func(u string) bool { return u != tc.index }) {
+			t.Fatalf("%+v: want only %s, used %v in\n%s\n%v", tc.q, tc.index, used, text, err)
+		}
+		// Across the fleet, many lines match: they must come in index order.
+		// For one drone a sort of its few lines is the planner's fair choice.
+		if tc.index == "logs_time" && fullSort.MatchString(text) {
+			t.Fatalf("%+v: sorts every matching row instead of reading the index in order:\n%s", tc.q, text)
 		}
 	}
 }

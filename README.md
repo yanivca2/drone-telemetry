@@ -131,7 +131,7 @@ pnpm --dir web build      # production build
 pnpm --dir web dev        # development server on http://localhost:3000
 ```
 
-**`NEXT_PUBLIC_*` settings are baked in at build time.** Next.js copies `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_BACKOFF_MIN_MS`, `NEXT_PUBLIC_WS_BACKOFF_MAX_MS`, `NEXT_PUBLIC_WS_IDLE_TIMEOUT_MS` and `NEXT_PUBLIC_LOG_BUFFER_LINES` into the browser bundle when the web image is built, so changing one in `deploy/.env` (or `.env.local`) takes effect only after a rebuild of the web image: `make up` rebuilds it, or run `make images`. Restarting the container is not enough.
+**`NEXT_PUBLIC_*` settings are baked in at build time.** Next.js copies `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_BACKOFF_MIN_MS`, `NEXT_PUBLIC_WS_BACKOFF_MAX_MS`, `NEXT_PUBLIC_WS_IDLE_TIMEOUT_MS`, `NEXT_PUBLIC_LOG_BUFFER_LINES` and `NEXT_PUBLIC_LOG_BACKFILL_LINES` into the browser bundle when the web image is built, so changing one in `deploy/.env` (or `.env.local`) takes effect only after a rebuild of the web image: `make up` rebuilds it, or run `make images`. Restarting the container is not enough.
 
 The UI is built from shadcn/ui components (Tailwind CSS with Radix), lucide icons and the Geist font. Add a kit component with `pnpm --dir web dlx shadcn@latest add <name>`: its source lands in `web/components/ui/`, which is left out of the coverage goal. Design tokens, including the four status colours (Nominal, Warning, Critical, Offline), are CSS variables in `web/app/globals.css`, for the dark theme (the default) and the light one.
 

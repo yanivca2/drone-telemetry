@@ -100,6 +100,7 @@ CREATE TABLE logs (
 ) PARTITION BY RANGE (timestamp);
 CREATE INDEX ON logs (drone_id, timestamp DESC);
 CREATE INDEX ON logs (timestamp DESC) WHERE level >= 2;
+CREATE INDEX ON logs (timestamp DESC);
 
 CREATE TABLE alerts (
   alert_id         uuid PRIMARY KEY,
@@ -177,7 +178,8 @@ The busiest reads (fleet counts, the drone list, latest values) come from server
 | Telemetry for one drone, range up to 6 h, in 10 s buckets | Inspector chart | `telemetry (drone_id, timestamp DESC)` |
 | Telemetry for one drone, longer ranges | Inspector chart | `telemetry_1m` primary key |
 | Older logs for one drone | Live log view backfill | `logs (drone_id, timestamp DESC)` |
-| Older WARN+ logs across the fleet | Live log view backfill, severity filter set | Partial `logs (timestamp DESC) WHERE level >= 2` |
+| Older WARN+ logs across the fleet | Live log view backfill, severity Warn or Critical | Partial `logs (timestamp DESC) WHERE level >= 2` |
+| Older logs across the fleet, INFO included | Live log view backfill, severity All or Info | `logs (timestamp DESC)` |
 | Active and acknowledged alerts | Alert feed | `alerts (status, opened_at DESC)` |
 | Open commands for a drone | Agent long-poll | Partial `commands_open` |
 | Commands past their deadline | Timeout sweeper | Partial `commands_expiry` |
@@ -199,12 +201,12 @@ SELECT drone_id, location, location_at
 
 ## Volume and retention
 
-At 1,000 drones the database takes about 3,000 rows per second. Retention keeps it near 7 GB, comfortable for a laptop running Docker. Sizes are rough estimates (about 150 bytes per telemetry row and 200 per log row, indexes included), to be checked by the load test.
+At 1,000 drones the database takes about 3,000 rows per second. Retention keeps it near 7 GB, comfortable for a laptop running Docker. Sizes are rough estimates (about 150 bytes per telemetry row and 230 per log row, indexes included; a log row has three: by drone, WARN and up, and by time), to be checked by the load test.
 
 | Table | Rows per second | Retention | Rows kept | Approx. size |
 | --- | --- | --- | --- | --- |
 | `telemetry` | 1,000 (1 Hz) | 6 h | 21.6 M | 3 GB |
-| `logs` | \~2,000 (assumes 5 events/s per drone, 40% of them INFO or above) | 2 h | 14.4 M | 3 GB |
+| `logs` | \~2,000 (assumes 5 events/s per drone, 40% of them INFO or above) | 2 h | 14.4 M | 3.3 GB |
 | `telemetry_1m` | \~17 | 7 days | 10.1 M | 1 GB |
 | `alerts` | Under 1 | 30 days | Thousands | Small |
 | `commands` | Under 1 | 30 days | Thousands | Small |

@@ -1,15 +1,16 @@
 import { act, render, screen, within } from "@testing-library/react";
-import { Profiler } from "react";
+import { Profiler, createRef } from "react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, test } from "vitest";
 import { axe } from "vitest-axe";
 
 import type { LogEntry } from "@/lib/live";
 import { LogBuffer } from "@/lib/logBuffer";
+import type { LogItem } from "@/lib/logFeed";
 import { installScrollBox } from "@/test/scrollBox";
 
 import { LOG_ROW_HEIGHT } from "./LogRow";
-import { LogTail } from "./LogTail";
+import { LogTail, type LogTailHandle } from "./LogTail";
 
 let nextId = 0;
 function line(message: string, extra: Partial<LogEntry> = {}): LogEntry {
@@ -107,6 +108,70 @@ describe("LogTail", () => {
     expect(renders).toBe(idle);
   });
 
+  test("scrolled to the very top, it stays at the top as the line there drops out", async () => {
+    const buffer = new LogBuffer<LogEntry>(100);
+    render(<LogTail buffer={buffer} />);
+    for (let i = 0; i < 100; i++) buffer.push(line(`line ${i}`));
+    await frame();
+    act(() => {
+      scroller().scrollTop = 10; // line 0 at the top, 10 px in
+    });
+    await act(async () => {});
+    buffer.push(line("line 100")); // line 0 drops out
+    await frame();
+    expect(scroller().scrollTop).toBe(0);
+    expect(screen.getByText("line 1")).toBeInTheDocument();
+  });
+
+  test("a filter keeps only the lines it accepts, and dividers; scrolled up, the line on top stays", async () => {
+    const buffer = new LogBuffer<LogItem>(100);
+    const odd = (l: LogEntry) => l.flow_id % 2 === 1;
+    render(<LogTail buffer={buffer} match={odd} />);
+    for (let i = 0; i < 99; i++) buffer.push(line(`line ${i}`)); // flow_id is the line's ID
+    buffer.push({ id: nextId++, skipped: 7 });
+    await frame();
+    const kept = buffer.toArray().filter((i) => "skipped" in i || odd(i));
+    expect(rows()[0]).toHaveAttribute("aria-setsize", String(kept.length));
+    expect(screen.getByRole("separator", { name: "7 lines skipped" })).toBeInTheDocument();
+    for (const r of rows()) {
+      const l = kept.find((i) => !("skipped" in i) && r.textContent?.endsWith(i.message));
+      if (!r.querySelector('[role="separator"]')) expect(l).toBeDefined();
+    }
+
+    act(() => {
+      scroller().scrollTop = 5 * LOG_ROW_HEIGHT; // the sixth kept line on top
+    });
+    await act(async () => {});
+    const top = kept[5] as LogEntry;
+    for (let i = 0; i < 4; i++) buffer.push(line(`more ${i}`)); // the 4 oldest drop out
+    await frame();
+    const now = buffer.toArray().filter((i) => "skipped" in i || odd(i));
+    const index = now.findIndex((i) => i.id === top.id);
+    expect(index).toBeLessThan(5);
+    expect(scroller().scrollTop).toBe(index * LOG_ROW_HEIGHT);
+  });
+
+  test("a render between a clear and the next frame (the virtualiser's, on a scroll) does not break", async () => {
+    const buffer = new LogBuffer<LogItem>();
+    render(<LogTail buffer={buffer} />);
+    for (let i = 0; i < 100; i++) buffer.push(line(`line ${i}`));
+    await frame();
+    buffer.clear();
+    act(() => {
+      scroller().scrollTop = 0; // the virtualiser re-renders the tail at once
+    });
+    await act(async () => {});
+    await frame();
+    expect(screen.getByText("Waiting for log lines…")).toBeInTheDocument();
+  });
+
+  test("Jump to latest through its handle does nothing harmful while empty", async () => {
+    const tail = createRef<LogTailHandle>();
+    render(<LogTail buffer={new LogBuffer<LogItem>()} ref={tail} />);
+    act(() => tail.current?.jumpToLatest());
+    expect(screen.getByText("Waiting for log lines…")).toBeInTheDocument();
+  });
+
   test("scrolled up with the ring full, the lines on screen stay put as old lines drop out", async () => {
     const buffer = new LogBuffer<LogEntry>(100);
     render(<LogTail buffer={buffer} />);
@@ -136,7 +201,9 @@ describe("LogTail", () => {
     expect(scroller().scrollTop).toBe(bottom);
     expect(button).toHaveFocus();
 
-    act(() => scroller().focus()); // the list itself, not a row: follow again
+    // Held still, the view is no longer at the bottom: it offers the way back.
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Jump to latest" }));
     buffer.push(line("line 150"));
     await frame();
     expect(screen.getByText("line 150")).toBeInTheDocument();
@@ -173,7 +240,7 @@ describe("LogTail", () => {
     render(<LogTail buffer={buffer} />);
 
     const [first, second] = rows().map((r) => within(r).getByRole("button"));
-    const grid = screen.getByRole("region").parentElement as HTMLElement;
+    const grid = screen.getByRole("region").parentElement?.parentElement as HTMLElement;
     expect(grid).not.toHaveClass("lg:grid-cols-[minmax(0,1fr)_20rem]"); // no empty column
     await user.click(first);
     expect(first).toHaveAttribute("aria-pressed", "true");

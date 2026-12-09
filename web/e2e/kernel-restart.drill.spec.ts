@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
-import { recordDroneStream } from "./logLines";
+import { recordLogLines } from "./logLines";
 
 // A drill: it breaks part of the running stack (make up), so it runs in the
 // "drills" project, after the other browser tests and one at a time.
@@ -12,9 +12,9 @@ import { recordDroneStream } from "./logLines";
 // It kills drone drn-0001's C generator inside the simulator container, like
 // a crash. The agent reports the lost kernel source as a WARN line, the
 // simulator restarts the generator, the agent reconnects with backoff, and
-// kernel lines are back within 5 s of the kill. The drill reads drn-0001's
-// own logs stream from the page (see recordDroneStream): the fleet-wide
-// stream the log view shows is capped, so it rarely carries drn-0001.
+// kernel lines are back on the page within 5 s of the kill. The page's log
+// view is filtered to drn-0001 (?device=drn-0001): the fleet-wide stream is
+// capped at WS_LOG_RATE lines a second, so it rarely carries one drone.
 
 const deploy = path.resolve(__dirname, "../../deploy");
 const compose = ["compose", "--file", path.join(deploy, "docker-compose.yml")];
@@ -58,9 +58,9 @@ test("a killed kernel generator shows a WARN line and logs resume within 5 s", a
   test.skip(!!process.env.BASE_URL && !process.env.E2E_DOCKER, "needs the local Compose stack (set E2E_DOCKER=1 to force)");
   test.setTimeout(90_000);
 
-  await page.goto("/");
+  const recorded = await recordLogLines(page, /drn-0001/);
+  await page.goto("/?device=drn-0001");
   await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
-  const recorded = await recordDroneStream(page, "drn-0001");
   await expect.poll(async () => (await recorded()).length, { message: "a drn-0001 line", timeout: 30_000 }).toBeGreaterThan(0);
 
   await expect.poll(generatorRunning, { message: "drn-0001's generator is running", timeout: 10_000 }).toBe(true);
@@ -102,7 +102,7 @@ test("a killed kernel generator shows a WARN line and logs resume within 5 s", a
       .toBe(true);
     // Done when: logs resume within 5 s of the kill (plus a second for the
     // trip through server and browser).
-    expect(Date.now() - killedAt, "ms from the kill to resumed kernel lines in the browser").toBeLessThan(6_000);
+    expect(Date.now() - killedAt, "ms from the kill to resumed kernel lines on the page").toBeLessThan(6_000);
   } catch (err) {
     await testInfo.attach("simulator logs", {
       body: docker("logs", "--no-color", "--since", new Date(killedAt - 1_000).toISOString(), "simulator"),

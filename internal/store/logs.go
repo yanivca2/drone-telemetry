@@ -58,9 +58,9 @@ var levelNames = func() map[int16]string {
 // timestamp, then drone, boot and seq, all descending, so a cursor at the
 // last line continues without skipping or repeating lines with the same
 // timestamp. Queries go through the data layer's backfill indexes:
-// logs (drone_id, timestamp DESC) for one drone, and the partial
+// logs (drone_id, timestamp DESC) for one drone, the partial
 // logs (timestamp DESC) WHERE level >= 2 fleet-wide when only WARN and up
-// are asked for.
+// are asked for, and logs (timestamp DESC) fleet-wide otherwise.
 func ReadLogs(ctx context.Context, pool *pgxpool.Pool, q LogQuery) ([]StoredLog, error) {
 	sql, args, err := logsSQL(q)
 	if err != nil || sql == "" {

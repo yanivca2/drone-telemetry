@@ -20,4 +20,5 @@ export const testSummary: FleetSummary = { kind: "summary", total: 3, online: 1,
 export const handlers: RequestHandler[] = [
   http.get(`${API_URL}/api/drones`, () => HttpResponse.json({ drones: testDrones, next_cursor: null })),
   http.get(`${API_URL}/api/fleet/summary`, () => HttpResponse.json(testSummary)),
+  http.get(`${API_URL}/api/logs`, () => HttpResponse.json({ lines: [], next_before: null })),
 ];

@@ -2,19 +2,17 @@
 
 import { Search } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo } from "react";
 
 import { LiveLogView } from "@/components/logs/LiveLogView";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { type FleetFilters, type Presence, parseFilters, visibleDrones, writeFilters } from "@/lib/fleetFilters";
+import { useDebouncedText } from "@/lib/useDebouncedText";
 import { useFleet } from "@/lib/useFleet";
 
 import { DroneTable } from "./DroneTable";
 import { SummaryTiles } from "./SummaryTiles";
-
-/** How long the ID filter waits after the last keystroke before it updates the URL. */
-export const SEARCH_DEBOUNCE_MS = 250;
 
 const chips: { status: Presence; label: string }[] = [
   { status: "ONLINE", label: "Online" },
@@ -34,31 +32,18 @@ export function FleetDashboard() {
   const pathname = usePathname();
   const filters = useMemo(() => parseFilters(new URLSearchParams(params.toString())), [params]);
   const shown = useMemo(() => (drones ? visibleDrones(drones.values(), filters) : []), [drones, filters]);
+  // The drones' IDs for the log view's device search, undefined until they
+  // load; the same list keeps its identity while only the drones' values change.
+  const idsKey = drones ? [...drones.keys()].sort().join("\n") : "";
+  const loaded = drones !== undefined;
+  const droneIds = useMemo(() => (loaded ? (idsKey ? idsKey.split("\n") : []) : undefined), [loaded, idsKey]);
 
   const update = (change: Partial<FleetFilters>) => {
     const next = writeFilters(new URLSearchParams(params.toString()), { ...filters, ...change }).toString();
     router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false });
   };
-  // The ID filter's text lives here while it is typed, so no keystroke waits
-  // for the URL; the URL follows once typing pauses. A change of the URL from
-  // elsewhere (back, forward, a link) replaces the text unless a write of
-  // ours is still pending.
-  const [text, setText] = useState(filters.q);
-  const [urlQ, setUrlQ] = useState(filters.q);
-  const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  if (filters.q !== urlQ) {
-    setUrlQ(filters.q);
-    if (pending.current === undefined) setText(filters.q);
-  }
-  useEffect(() => () => clearTimeout(pending.current), []);
-  const type = (q: string) => {
-    setText(q);
-    clearTimeout(pending.current);
-    pending.current = setTimeout(() => {
-      pending.current = undefined;
-      update({ q });
-    }, SEARCH_DEBOUNCE_MS);
-  };
+  // The ID filter's text follows the keyboard; the URL follows once typing pauses.
+  const [text, type] = useDebouncedText(filters.q, (q) => update({ q }));
 
   const toggle = (status: Presence) => {
     const next = new Set(filters.status);
@@ -102,7 +87,7 @@ export function FleetDashboard() {
         )}
       </section>
 
-      <LiveLogView />
+      <LiveLogView droneIds={droneIds} />
     </div>
   );
 }

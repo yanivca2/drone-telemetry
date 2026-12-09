@@ -391,7 +391,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `logBuffer`: a 5,000-line ring held outside React. A `requestAnimationFrame` loop bumps one version number when the buffer changed. TanStack Virtual renders memoised 24 px rows, and a side panel shows all fields of a clicked line. Replace the v0 list from E1.6.
 
   *Done when:* a test feeds 50,000 lines and the DOM never holds more than about 60 rows, while the buffer never exceeds 5,000. *Commit:* `feat(web): virtualised live log view with ring buffer`
-- [ ] **E7.4 Log view controls**
+- [x] **E7.4 Log view controls**
 
   Pause/Resume with a second ring and a "N new lines" counter; auto-scroll at the bottom with a "Jump to latest" button; severity as a minimum level (All, Info, Warn, Critical); a source filter; and device search (a drone ID becomes a server filter, other text filters the buffer after 250 ms). A filter change resubscribes, clears the buffer and backfills 200 lines. Show `skipped` dividers and `late` tags. Pause the subscription while the tab is hidden.
 

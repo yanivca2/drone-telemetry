@@ -26,6 +26,13 @@ export const WS_IDLE_TIMEOUT_MS = intFrom(process.env.NEXT_PUBLIC_WS_IDLE_TIMEOU
  */
 export const LOG_BUFFER_LINES = intFrom(process.env.NEXT_PUBLIC_LOG_BUFFER_LINES, 5000);
 
+/**
+ * How many stored lines the live log view loads over REST after a filter
+ * change, a reconnect or a return to the tab (NEXT_PUBLIC_LOG_BACKFILL_LINES;
+ * inlined at build time). The server caps it at API_LOG_LIMIT_MAX.
+ */
+export const LOG_BACKFILL_LINES = intFrom(process.env.NEXT_PUBLIC_LOG_BACKFILL_LINES, 200);
+
 /** A positive whole number from value (milliseconds, lines), or def if it is not one. */
 export function intFrom(value: string | undefined, def: number): number {
   const n = Number(value?.trim() || NaN);
