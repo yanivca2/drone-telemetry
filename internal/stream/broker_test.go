@@ -286,8 +286,8 @@ func (h *writerHarness) read(t *testing.T, n int) []string {
 }
 
 // A drop on a quiet state stream is followed by a resync for that
-// subscription in the next writer cycle, before the events still queued,
-// with nothing more published.
+// subscription in the next writer cycle: it jumps ahead of the older event
+// still queued (1), with nothing more published.
 func TestResyncFollowsAStateStreamDropWithinOneWriterCycle(t *testing.T) {
 	h := startWriter(t, 1)
 	h.sub(t, "f", StreamFleet)
@@ -305,31 +305,151 @@ func TestResyncFollowsAStateStreamDropWithinOneWriterCycle(t *testing.T) {
 }
 
 // Drops on logs and telemetry are counted per subscription into skipped
-// markers sent before any later event, and each marker counts the drops
-// since that subscription's previous one.
-func TestSkippedCountsTheDropsSinceThePreviousMarker(t *testing.T) {
-	h := startWriter(t, 1)
+// markers that wait their turn: each is queued behind the events queued
+// before its drop, as soon as there is room, without anything more being
+// published. Each marker counts the drops since that subscription's
+// previous one.
+func TestSkippedMarkersLandWhereTheDropHappened(t *testing.T) {
+	h := startWriter(t, 2)
 	h.sub(t, "l", StreamLogs)
-	h.sub(t, "l2", StreamLogs) // a second subscription to the same stream
-	h.sub(t, "t", StreamTelemetry)
-	h.busy(t, StreamTelemetry, 0)
-	h.b.Publish(StreamLogs, 1) // l fills the buffer; l2 dropped
-	for i := 2; i <= 4; i++ {
-		h.b.Publish(StreamLogs, i) // dropped for both
-	}
-	h.b.Publish(StreamTelemetry, 0) // dropped
+	h.busy(t, StreamLogs, 0)
+	h.b.Publish(StreamLogs, 1) // queued
+	h.b.Publish(StreamLogs, 2) // queued: the buffer is full
+	h.b.Publish(StreamLogs, 3) // dropped
+	h.b.Publish(StreamLogs, 4) // dropped
 
-	// Which of l and l2 took the last buffer slot for event 1 is up to the
-	// publish order; the other one dropped it too.
-	got := h.read(t, 5)
-	want := [][]string{
-		{"1 t event 0", "2 l skipped 3", "3 l2 skipped 4", "4 t skipped 1", "5 l event 1"},
-		{"1 t event 0", "2 l skipped 4", "3 l2 skipped 3", "4 t skipped 1", "5 l2 event 1"},
-	}
-	if !slices.Equal(got, want[0]) && !slices.Equal(got, want[1]) {
-		t.Fatalf("got %q\nwant %q\n  or %q", got, want[0], want[1])
+	got := h.read(t, 4)
+	want := []string{"1 l event 0", "2 l event 1", "3 l event 2", "4 l skipped 2"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
 	}
 	h.expectNothing(t)
+
+	// A second burst is counted from zero again.
+	h.busy(t, StreamLogs, 5)
+	h.b.Publish(StreamLogs, 6)
+	h.b.Publish(StreamLogs, 7) // full
+	h.b.Publish(StreamLogs, 8) // dropped
+	h.b.Publish(StreamLogs, 9) // dropped
+	got = h.read(t, 4)
+	want = []string{"5 l event 5", "6 l event 6", "7 l event 7", "8 l skipped 2"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("second burst: got %q\nwant %q", got, want)
+	}
+	h.expectNothing(t)
+}
+
+// Several subscriptions with drops each get their marker, one per slot as
+// the queue drains, in subscription order, each behind its own earlier events.
+func TestSkippedMarkersOfSeveralSubscriptions(t *testing.T) {
+	h := startWriter(t, 1)
+	h.sub(t, "l", StreamLogs)
+	h.sub(t, "t", StreamTelemetry)
+	h.busy(t, StreamTelemetry, 0)
+	h.b.Publish(StreamTelemetry, 1) // queued: full
+	h.b.Publish(StreamLogs, 1)      // dropped
+	h.b.Publish(StreamLogs, 2)      // dropped
+	h.b.Publish(StreamTelemetry, 2) // dropped
+
+	got := h.read(t, 4)
+	want := []string{"1 t event 0", "2 t event 1", "3 l skipped 2", "4 t skipped 1"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+	h.expectNothing(t)
+}
+
+// The enqueue side of the marker rule: an event of a subscription that owes
+// a marker goes in behind the marker once the queue has drained to half,
+// and until then is dropped, adding to the marker's count.
+func TestAnEventGoesInBehindItsSubscriptionsOwedMarker(t *testing.T) {
+	c := newClient(nil, 2)
+	s := &subscription{id: "l", stream: StreamLogs, client: c}
+	s.active.Store(true)
+	c.skipped[s] = 3
+	c.enqueue(s, json.RawMessage(`9`))
+	if first, second := <-c.send, <-c.send; first.count != 3 || second.count != 0 || string(second.data) != "9" || len(c.skipped) != 0 {
+		t.Fatalf("queued %+v then %+v", first, second)
+	}
+
+	c.send <- outgoing{sub: s, data: json.RawMessage(`1`)}
+	c.send <- outgoing{sub: s, data: json.RawMessage(`2`)} // full
+	c.skipped[s] = 3
+	c.enqueue(s, json.RawMessage(`10`))
+	if c.skipped[s] != 4 || c.dropped != 1 {
+		t.Fatalf("owed %d, dropped %d; want the event counted with the owed drops", c.skipped[s], c.dropped)
+	}
+
+	// A free slot is not enough while the queue is more than half full.
+	wide := newClient(nil, 4)
+	w := &subscription{id: "l", stream: StreamLogs, client: wide}
+	w.active.Store(true)
+	for range 3 {
+		wide.send <- outgoing{sub: w, data: json.RawMessage(`0`)}
+	}
+	wide.skipped[w] = 1
+	wide.enqueue(w, json.RawMessage(`1`))
+	if wide.skipped[w] != 2 || len(wide.send) != 3 {
+		t.Fatalf("owed %d, queued %d; want the event dropped until the queue drains", wide.skipped[w], len(wide.send))
+	}
+	if m := wide.afterTake(); len(m) != 0 || len(wide.send) != 3 {
+		t.Fatalf("a marker queued above half full: %d queued", len(wide.send))
+	}
+	<-wide.send // two left: half
+	wide.afterTake()
+	if len(wide.send) != 3 || wide.skipped[w] != 0 {
+		t.Fatalf("queued %d, owed %d; want the marker queued once drained", len(wide.send), wide.skipped[w])
+	}
+}
+
+// A client overloaded for a while still gets mostly events: each skipped
+// marker is followed by up to half a buffer of them, not by more markers.
+// The counts still add up to the drops.
+func TestAnOverloadedClientStillGetsEvents(t *testing.T) {
+	b := New(Config{ClientBuffer: 64})
+	c := newClient(nil, 64)
+	b.clients[c] = struct{}{}
+	if err := b.handle(c, []byte(`{"type":"subscribe","sub":"l","stream":"logs"}`)); err != nil {
+		t.Fatal(err)
+	}
+	var events, markers, reported int64
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.writeLoop(ctx, c, func(m Message) error {
+			if m.Type == TypeSkipped {
+				markers++
+				reported += m.Count
+			} else {
+				events++
+			}
+			time.Sleep(100 * time.Microsecond) // a slow client
+			return nil
+		})
+	}()
+	var published int64
+	for start := time.Now(); time.Since(start) < 300*time.Millisecond; published++ {
+		b.Publish(StreamLogs, published) // far faster than the client
+	}
+	// Let the queue drain, then stop the writer.
+	testutil.Eventually(t, 5*time.Second, func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return len(c.send) == 0 && len(c.skipped) == 0
+	})
+	time.Sleep(10 * time.Millisecond)
+	cancel()
+	<-done
+	if markers == 0 {
+		t.Fatal("nothing was dropped, so the test did not overload the client")
+	}
+	if events < 10*markers {
+		t.Fatalf("%d events and %d markers: an overloaded client gets mostly markers", events, markers)
+	}
+	if events+reported != published {
+		t.Fatalf("%d events + %d reported drops != %d published", events, reported, published)
+	}
 }
 
 // An unsubscribed subscription's queued events and pending markers are
@@ -363,46 +483,54 @@ func TestMarkersOfEndedSubscriptionsAreDropped(t *testing.T) {
 	s := &subscription{id: "s", stream: StreamFleet, client: c}
 	c.resync[s] = true
 	c.skipped[s] = 3
-	if m := c.takeMarkers(); len(m) != 0 {
-		t.Fatalf("markers of an inactive subscription: %+v", m)
+	if m := c.afterTake(); len(m) != 0 || len(c.send) != 0 {
+		t.Fatalf("markers of an inactive subscription: %+v, queued %d", m, len(c.send))
 	}
 	if len(c.resync) != 0 || len(c.skipped) != 0 {
 		t.Fatal("markers not cleared")
 	}
 }
 
-// The writer stops when a write fails, whether it was writing a marker
-// before an event, the event, or a marker it was woken for.
+// The writer stops when a write fails: an event, a skipped marker, a resync
+// it was woken for, or a resync it sends before a queued event.
 func TestWriterStopsWhenAWriteFails(t *testing.T) {
-	for _, failOn := range []string{TypeEvent, TypeSkipped, TypeResync} {
-		t.Run(failOn, func(t *testing.T) {
+	for name, tc := range map[string]struct {
+		failOn string
+		setup  func(c *client, logs, fleet *subscription)
+	}{
+		"event": {TypeEvent, func(c *client, logs, _ *subscription) { c.enqueue(logs, json.RawMessage(`1`)) }},
+		"skipped": {TypeSkipped, func(c *client, logs, _ *subscription) {
+			c.enqueue(logs, json.RawMessage(`1`))
+			c.skipped[logs] = 2 // as if two earlier events were dropped
+		}},
+		"woken resync": {TypeResync, func(c *client, _, fleet *subscription) {
+			for range 5 {
+				c.enqueue(fleet, json.RawMessage(`1`)) // the fifth is dropped
+			}
+			for len(c.send) > 0 {
+				<-c.send
+			}
+		}},
+		"resync before an event": {TypeResync, func(c *client, logs, fleet *subscription) {
+			c.enqueue(logs, json.RawMessage(`1`))
+			c.resync[fleet] = true // pending, without a wake-up
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
 			b := New(Config{ClientBuffer: 4})
 			c := newClient(nil, 4)
 			b.clients[c] = struct{}{}
-			if err := b.handle(c, []byte(`{"type":"subscribe","sub":"l","stream":"logs"}`)); err != nil {
-				t.Fatal(err)
-			}
-			s := c.subs["l"]
-			if failOn == TypeResync {
-				// Nothing queued: a dropped fleet event wakes the writer.
-				if err := b.handle(c, []byte(`{"type":"subscribe","sub":"f","stream":"fleet"}`)); err != nil {
+			for _, sub := range []string{`{"type":"subscribe","sub":"l","stream":"logs"}`, `{"type":"subscribe","sub":"f","stream":"fleet"}`} {
+				if err := b.handle(c, []byte(sub)); err != nil {
 					t.Fatal(err)
 				}
-				for range 5 {
-					c.enqueue(c.subs["f"], json.RawMessage(`1`)) // the fifth is dropped
-				}
-				for len(c.send) > 0 {
-					<-c.send
-				}
-			} else {
-				c.enqueue(s, json.RawMessage(`1`))
-				c.skipped[s] = 2 // as if two earlier events were dropped
 			}
+			tc.setup(c, c.subs["l"], c.subs["f"])
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
 				b.writeLoop(t.Context(), c, func(m Message) error {
-					if m.Type == failOn {
+					if m.Type == tc.failOn {
 						return errors.New("connection reset")
 					}
 					return nil
@@ -414,6 +542,22 @@ func TestWriterStopsWhenAWriteFails(t *testing.T) {
 				t.Fatal("writer kept going after a failed write")
 			}
 		})
+	}
+}
+
+// Resyncs of several subscriptions pending at once go out in subscription
+// order, all ahead of the queued event.
+func TestSeveralResyncsGoOutInOrder(t *testing.T) {
+	h := startWriter(t, 1)
+	h.sub(t, "a", StreamFleet)
+	h.sub(t, "b", StreamAlerts)
+	h.busy(t, StreamFleet, 0)
+	h.b.Publish(StreamAlerts, 1) // queued: full
+	h.b.Publish(StreamFleet, 2)  // dropped
+	h.b.Publish(StreamAlerts, 3) // dropped
+	got := h.read(t, 4)
+	if want := []string{"1 a event 0", "2 a resync 0", "3 b resync 0", "4 b event 1"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
 	}
 }
 
@@ -549,9 +693,9 @@ func TestASlowClientGetsResyncWhileAFastOneGetsEverything(t *testing.T) {
 }
 
 // Under a flood, on a real connection: seq never jumps, skipped counts add up
-// exactly to the drops of each subscription, every drop is reported before
-// any later event of its subscription, and a state stream's drops are always
-// followed by a resync, even when nothing more is published on it.
+// exactly to the drops of each subscription, each skipped marker sits exactly
+// where its drops happened, and a state stream's drops are always followed
+// by a resync, even when nothing more is published on it.
 func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
 	b, url := newTestBroker(t, Config{ClientBuffer: 1})
 	conn := rawClient(t, b, url)
@@ -595,8 +739,11 @@ func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
 			}
 			if m.Sub == StreamFleet {
 				fleetEvents = append(fleetEvents, fleetEvent{k, i})
-			} else if dropsBefore := i - delivered[m.Sub]; reported[m.Sub] < dropsBefore {
-				t.Fatalf("seq %d: %s event %d arrived before the marker for %d earlier drops (reported %d)",
+			} else if dropsBefore := i - delivered[m.Sub]; reported[m.Sub] != dropsBefore {
+				// The markers sit exactly where the drops happened: before
+				// this event, every drop so far has been reported, and none
+				// that comes after it.
+				t.Fatalf("seq %d: %s event %d follows %d drops, but markers so far report %d",
 					m.Seq, m.Sub, i, dropsBefore, reported[m.Sub])
 			}
 			delivered[m.Sub]++

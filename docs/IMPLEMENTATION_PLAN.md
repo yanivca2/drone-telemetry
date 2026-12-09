@@ -356,12 +356,14 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
   TanStack Query for REST; `openapi-typescript` generates `types.ts` at build time. Add `LiveSocket` with `useLiveStream`: reconnect with backoff (0.5 s to 10 s), re-subscribe, refetch on a `seq` gap or `resync`, reference-counted subscriptions, and a `ConnectionBadge`. Views use snapshot-then-stream with version checks.
 
-  *Done when:* tests cover reconnect, gap refetch and a late snapshot not overwriting a newer event. *Commit:* `feat(web): typed REST client and LiveSocket`
+  *Done when:* tests cover reconnect, gap refetch, a late snapshot not overwriting a newer event, and older state events still queued behind a `resync` (the broker sends it ahead of the queue) not overwriting the reloaded snapshot. *Commit:* `feat(web): typed REST client and LiveSocket`
 - [ ] **E6.6 Fleet Dashboard: tiles and drone list**
 
   `SummaryTiles` (Total, Online, Offline, Active alerts). A virtualised `DroneTable` with status pill, battery bar, temperature and last seen; status chips, ID search and a "has alert" filter, all kept in the URL; deltas applied once per animation frame. A row click opens `/drones/[id]` (a placeholder until E10).
 
-  *Done when:* component tests pass, and 1,000 rows scroll smoothly. *Commit:* `feat(web): Fleet Dashboard tiles and drone list`
+  The Fleet Dashboard replaces the v0 home page and its every-drone telemetry card, so the broker now enforces one drone per `telemetry` subscription: a subscribe without `filter.drone_id` gets an error on the socket (closed with 1008 and the reason, like other unusable messages). The browser test of `drn-0001`'s 1 s rhythm opens its own socket and subscribes with `drone_id`.
+
+  *Done when:* component tests pass, 1,000 rows scroll smoothly, and a test shows a `telemetry` subscribe without `drone_id` refused. *Commit:* `feat(web): Fleet Dashboard tiles and drone list`
 - [ ] **E6.7 Offline drill \[E2E\]**
 
   `tests/e2e/presence.sh` kills a drone through the control API and checks the API reports it Offline within 11 s, then revives it and checks it is Online.

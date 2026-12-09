@@ -17,12 +17,18 @@
 //     Instead it is reported per subscription: drops on logs and telemetry
 //     add to a pending skipped count; drops on a state stream (fleet,
 //     alerts, commands) set a pending resync.
-//   - Setting a pending marker wakes the writer, which sends pending markers
-//     before any queued event, so a quiet stream never delays one and a
-//     marker always precedes its subscription's later events. A skipped
+//   - A skipped marker waits its turn: once the send buffer has drained to
+//     half full (checked as the writer takes each message, and when the
+//     subscription's next event arrives) it is put at the end of the queue, behind the events queued
+//     before the drop and ahead of the subscription's newer events, so the
+//     log view's divider sits exactly where the drop happened. A skipped
 //     count covers the drops since the subscription's previous marker, so
-//     the counts add up to the drops. A resync is one flag however many
-//     drops it covers.
+//     the counts add up to the drops.
+//   - A resync jumps the queue: setting one wakes the writer, which sends
+//     pending resyncs before any queued event, so a quiet stream never
+//     delays one. Older state events still queued arrive after it, and the
+//     client's version checks keep them from undoing its reload. A resync is
+//     one flag however many drops it covers.
 //
 // No drop is silent, so a seq gap means an unreported loss, which the client
 // treats as a reason to reload over REST.
@@ -41,6 +47,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -175,13 +182,13 @@ func (s *subscription) matches(level, source string) bool {
 type client struct {
 	conn   *websocket.Conn
 	send   chan outgoing
-	notify chan struct{} // one slot: wakes the writer when a marker is pending
+	notify chan struct{} // one slot: wakes the writer when a resync is pending
 
-	// mu serializes enqueues with taking markers, so a drop's marker is
-	// always visible to the writer before any event queued after the drop.
+	// mu serializes enqueues with the writer's marker handling, so a drop's
+	// marker is always in place before any event queued after the drop.
 	mu      sync.Mutex
 	dropped int64
-	skipped map[*subscription]int64 // drops not yet reported
+	skipped map[*subscription]int64 // drops whose skipped marker is not queued yet
 	resync  map[*subscription]bool  // a resync is owed
 
 	// subs is touched only by the client's reader goroutine, and by remove
@@ -189,9 +196,11 @@ type client struct {
 	subs map[string]*subscription
 }
 
+// outgoing is a queued event, or a skipped marker (count > 0).
 type outgoing struct {
-	sub  *subscription
-	data json.RawMessage
+	sub   *subscription
+	data  json.RawMessage
+	count int64
 }
 
 func newClient(conn *websocket.Conn, buffer int) *client {
@@ -258,51 +267,96 @@ func (b *Broker) Publish(stream string, data any) {
 	}
 }
 
-// enqueue queues an event for the client without blocking. If the buffer is
-// full, the drop becomes a pending marker of its subscription and the writer
-// is woken to send it.
+// drained reports whether the queue has drained to half its size or less,
+// the point at which owed skipped markers are queued. Waiting for it, rather
+// than taking the first free slot, keeps a client that is overloaded for a
+// while from receiving markers only: each marker is followed by up to half a
+// buffer of events. The caller holds c.mu.
+func (c *client) drained() bool { return len(c.send) <= cap(c.send)/2 }
+
+// enqueue queues an event for the client without blocking. A skipped marker
+// the subscription owes goes in first, once the queue has drained (see
+// drained); until then the event is dropped too, adding to that marker's
+// count. If the buffer is full, the event is dropped and reported (see drop).
 func (c *client) enqueue(s *subscription, data json.RawMessage) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if n := c.skipped[s]; n > 0 {
+		if !c.drained() {
+			c.drop(s)
+			return
+		}
+		c.send <- outgoing{sub: s, count: n} // room: the queue is at most half full
+		delete(c.skipped, s)
+	}
 	select {
 	case c.send <- outgoing{sub: s, data: data}:
-		return
 	default:
+		c.drop(s)
 	}
+}
+
+// drop records a dropped event of s: a skipped count to queue when there is
+// room, or a resync for the writer, woken to send it at once. The caller
+// holds c.mu.
+func (c *client) drop(s *subscription) {
 	c.dropped++
-	if stateStreams[s.stream] {
-		c.resync[s] = true
-	} else {
+	if !stateStreams[s.stream] {
 		c.skipped[s]++
+		return
 	}
+	c.resync[s] = true
 	select {
 	case c.notify <- struct{}{}:
 	default: // already woken
 	}
 }
 
-// takeMarkers returns the client's pending markers of active subscriptions,
-// in a stable order, and clears them all.
-func (c *client) takeMarkers() []Message {
+// afterTake runs each time the writer has taken a message off the queue:
+// once the queue has drained (see drained) it queues the owed skipped
+// markers that fit, in subscription order. It returns the pending resyncs of
+// active subscriptions, which go out first.
+func (c *client) afterTake() []Message {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	var markers []Message
-	for s, n := range c.skipped {
-		if s.active.Load() {
-			markers = append(markers, Message{Type: TypeSkipped, Sub: s.id, Stream: s.stream, Count: n})
+	if !c.drained() {
+		return c.takeResyncs()
+	}
+	owed := slices.SortedFunc(maps.Keys(c.skipped), func(a, b *subscription) int { return cmp.Compare(a.id, b.id) })
+	for _, s := range owed {
+		if !s.active.Load() {
+			delete(c.skipped, s)
+			continue
+		}
+		select {
+		case c.send <- outgoing{sub: s, count: c.skipped[s]}:
+			delete(c.skipped, s)
+		default:
+			return c.takeResyncs()
 		}
 	}
+	return c.takeResyncs()
+}
+
+// takeResyncs returns the pending resyncs of active subscriptions, in a
+// stable order, and clears them all. The caller holds c.mu.
+func (c *client) takeResyncs() []Message {
+	var resyncs []Message
 	for s := range c.resync {
 		if s.active.Load() {
-			markers = append(markers, Message{Type: TypeResync, Sub: s.id, Stream: s.stream})
+			resyncs = append(resyncs, Message{Type: TypeResync, Sub: s.id, Stream: s.stream})
 		}
 	}
-	clear(c.skipped)
 	clear(c.resync)
-	slices.SortFunc(markers, func(a, b Message) int {
-		return cmp.Or(cmp.Compare(a.Sub, b.Sub), cmp.Compare(a.Type, b.Type))
-	})
-	return markers
+	slices.SortFunc(resyncs, func(a, b Message) int { return cmp.Compare(a.Sub, b.Sub) })
+	return resyncs
+}
+
+// resyncsNow returns the pending resyncs, for a writer woken by a drop.
+func (c *client) resyncsNow() []Message {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.takeResyncs()
 }
 
 // Clients returns the number of connected clients.
@@ -511,10 +565,10 @@ func (b *Broker) pingLoop(ctx context.Context, c *client) {
 }
 
 // writeLoop sends the client's messages until ctx is done or a write fails.
-// Before each event, and whenever it is woken, it first sends any pending
-// markers, so a marker always precedes the events published after its drop.
-// Events of a subscription that has ended are not sent. It numbers every
-// message it sends.
+// Each time it takes a message off the queue it first queues the skipped
+// markers that now fit and sends pending resyncs; woken by a drop on a state
+// stream it sends the resync at once. Messages of a subscription that has
+// ended are not sent. It numbers every message it sends.
 func (b *Broker) writeLoop(ctx context.Context, c *client, write func(Message) error) {
 	var seq int64
 	send := func(m Message) bool {
@@ -522,8 +576,8 @@ func (b *Broker) writeLoop(ctx context.Context, c *client, write func(Message) e
 		m.Seq = seq
 		return write(m) == nil
 	}
-	sendMarkers := func() bool {
-		for _, m := range c.takeMarkers() {
+	sendAll := func(ms []Message) bool {
+		for _, m := range ms {
 			if !send(m) {
 				return false
 			}
@@ -535,14 +589,21 @@ func (b *Broker) writeLoop(ctx context.Context, c *client, write func(Message) e
 		case <-ctx.Done():
 			return
 		case <-c.notify:
-			if !sendMarkers() {
+			if !sendAll(c.resyncsNow()) {
 				return
 			}
 		case m := <-c.send:
-			if !sendMarkers() {
+			if !sendAll(c.afterTake()) {
 				return
 			}
-			if m.sub.active.Load() && !send(Message{Type: TypeEvent, Sub: m.sub.id, Stream: m.sub.stream, Data: m.data}) {
+			if !m.sub.active.Load() {
+				continue
+			}
+			msg := Message{Type: TypeEvent, Sub: m.sub.id, Stream: m.sub.stream, Data: m.data}
+			if m.count > 0 {
+				msg = Message{Type: TypeSkipped, Sub: m.sub.id, Stream: m.sub.stream, Count: m.count}
+			}
+			if !send(msg) {
 				return
 			}
 		}

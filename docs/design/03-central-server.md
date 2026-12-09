@@ -114,7 +114,7 @@ func (d *DroneState) classify(f Frame, now time.Time) Class {
 A drone is Offline when the server has received nothing from it for `OFFLINE_AFTER` (default 10 s, about 10 missed reports). Any accepted batch brings it back Online.
 
 - **Clock.** Presence uses the server's receive time only. A drone with a wrong clock is still judged correctly.
-- **Sweep.** Each shard worker checks its own drones every 1 s. A drone that goes quiet is marked Offline within `OFFLINE_AFTER` + 1 s.
+- **Sweep.** Each shard worker checks its own drones every `PRESENCE_SWEEP_INTERVAL` (1 s). A drone that goes quiet is marked Offline within `OFFLINE_AFTER` + `PRESENCE_SWEEP_INTERVAL`.
 - **Back online.** The first accepted batch after a silence flips the drone to Online, even if that batch is all backlog. The drone is clearly reachable again.
 - **State on reconnect.** Backlog frames are classified as usual. History fills in, the latest state catches up, and stale frames skip alerts. Alerts that were open before the silence stay open until fresh telemetry clears them.
 - **Every flip** writes `status` and `last_seen_at` to the `drones` table and publishes a fleet delta.
@@ -221,13 +221,13 @@ State streams send `resync` instead of silently dropping, because a lost state c
 {"type": "resync", "sub": "s2", "stream": "fleet", "seq": 18235}
 ```
 
-Every server message names its subscription and that subscription's stream. `drone_id` narrows any stream; `severity` and `source` apply to `logs` only. `telemetry` is meant for one drone (the Drone Inspector); the broker does not enforce that while the v0 home card still takes every drone's frames. Subscribing again with a `sub` already in use replaces that subscription. A message the server cannot use (not JSON, an unknown type, stream or severity, a filter the stream does not support, or more than 64 subscriptions on one connection) closes the connection with status 1008 and the reason.
+Every server message names its subscription and that subscription's stream. `drone_id` narrows any stream; `severity` and `source` apply to `logs` only. `telemetry` is meant for one drone (the Drone Inspector); the broker does not enforce that while the v0 home card still takes every drone's frames. Subscribing again with a `sub` already in use replaces that subscription. A message the server cannot use (not JSON, an unknown type, stream or severity, a filter the stream does not support, or more than `WS_MAX_SUBSCRIPTIONS` (64) on one connection) closes the connection with status 1008 and the reason.
 
 `seq` increases by one per message on each connection. The connection's writer goroutine assigns it at send time, so it is gapless for everything actually sent: events, `skipped` and `resync` messages alike. Dropped messages do not use a `seq` number; every drop is reported instead, by `skipped` (logs, telemetry) or `resync` (fleet, alerts, commands):
 
-- **Prompt delivery.** When a client's send buffer is full, the drop sets a pending marker for its subscription and wakes the writer (a one-slot notify channel). The writer sends pending markers before any queued event, as soon as it can send, so a quiet stream never delays a marker.
-- **Order.** A subscription's marker is always sent before any later event of that subscription, so the log view's "N lines skipped" divider lands in the right place.
+- **`skipped` (logs, telemetry) waits its turn.** A drop adds to its subscription's pending count. Once the send buffer has drained to half full (checked each time the writer takes a message, and when the subscription's next event arrives), the marker is put at the end of the queue: behind the events already queued, ahead of any newer event of that subscription. It never waits for a new event to be published. Waiting for half the buffer rather than the first free slot matters under sustained overload: each marker is then followed by up to half a buffer of events, instead of the client receiving markers only. Until the marker is queued, newer events of that subscription are dropped and added to its count. The log view's "N lines skipped" divider therefore sits exactly where the drop happened: between the last line queued before it and the first line after it.
 - **`skipped`** reports the drops since that subscription's previous marker. One gap may be reported by several markers; their counts add up to the number of dropped messages.
+- **`resync` (fleet, alerts, commands) jumps the queue.** The drop sets a pending flag and wakes the writer (a one-slot notify channel), which sends pending resyncs before any queued event, as soon as it can send, so a quiet stream never delays one. Older state events still queued arrive after it; they are harmless, because the client's version checks keep them from overwriting the snapshot it reloads.
 - **`resync`** coalesces while pending (one flag, not a count). Several resyncs for one burst of drops are allowed, since reloading twice is harmless, but there is never a drop without a resync after it.
 
 A `seq` gap on the client therefore means an unreported loss, which should never happen; the client treats it as a safety net and reloads over REST.
@@ -236,7 +236,7 @@ A `seq` gap on the client therefore means an unreported loss, which should never
 
 - Subscriptions are indexed by stream, then by `drone_id` (or "all"). Publishing touches only the matching subscribers, not every client.
 - Each client has a reader goroutine, a writer goroutine and a send buffer of 1,024 messages. Publishing is always `select { case ch <- m: default: … }`, so it never waits.
-- Ping every 15 s; the server closes a connection after two missed pongs.
+- Ping every `WS_PING_INTERVAL` (15 s); the server closes a connection after two missed pongs. One write may take at most `WS_WRITE_TIMEOUT` (10 s).
 - Library: `github.com/coder/websocket`, which is context-aware and handles concurrent writes safely.
 
 ## Dashboard REST API
@@ -280,13 +280,15 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `CLOCK_SKEW_LOG_INTERVAL` | `1h` | Least time between two clock skew logs of one drone |
 | `CLOCK_SKEW_MAX` | `5m` | How far ahead of the server's clock a log or frame timestamp may be; one older than `TELEMETRY_RETENTION` is dropped too. At most `PARTITIONS_AHEAD` − 1 hours |
 | `SHARD_COUNT` / `SHARD_INBOX` | `32` / `256` | Shard workers and inbox capacity |
-| `OFFLINE_AFTER` | `10s` | Silence before Offline |
+| `OFFLINE_AFTER` / `PRESENCE_SWEEP_INTERVAL` | `10s` / `1s` | Silence before Offline, and how often each shard looks for silent drones |
 | `STALE_AFTER` | `30s` | Age past which a frame skips alerts |
 | `DEDUP_KEYS` | `2048` | `(boot_id, seq)` keys each drone remembers per stream for item dedup |
 | `DRONE_ROW_INTERVAL` | `5s` | Least time between writes of a drone's latest frame and location to its row |
 | `COMMAND_TIMEOUT` | `30s` | Deadline to reach a final state |
 | `ALERT_RULES_FILE` | `/config/alerts.yaml` | Alert rules |
 | `WS_CLIENT_BUFFER` / `WS_LOG_RATE` | `1024` / `200/s` | Per-client buffer and log rate |
+| `WS_PING_INTERVAL` / `WS_WRITE_TIMEOUT` | `15s` / `10s` | How often each dashboard client is pinged (two missed pongs close it), and how long one write to it may take |
+| `WS_MAX_SUBSCRIPTIONS` | `64` | Subscriptions one connection may hold |
 | `SEED` | `true` | Load demo data when the database is empty |
 
 **Metrics** (Prometheus, at `/metrics`)

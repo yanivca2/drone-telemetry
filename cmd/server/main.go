@@ -39,6 +39,7 @@ type Config struct {
 	DedupKeys         int             // DEDUP_KEYS: (boot_id, seq) keys each drone remembers per stream
 	DroneRowInterval  time.Duration   // DRONE_ROW_INTERVAL: least time between writes of a drone's latest state
 	OfflineAfter      time.Duration   // OFFLINE_AFTER: silence, by server receive time, before a drone is Offline
+	PresenceSweep     time.Duration   // PRESENCE_SWEEP_INTERVAL: how often each shard looks for silent drones
 	HTTPAddr          string          // HTTP_ADDR: agent, REST and WebSocket traffic
 	IngestMaxBody     int64           // INGEST_MAX_BODY_BYTES: largest ingest body as sent (compressed)
 	IngestMaxInflated int64           // INGEST_MAX_DECOMPRESSED_BYTES: largest a gzipped body may decompress to
@@ -47,6 +48,9 @@ type Config struct {
 	ClockSkewLog      time.Duration   // CLOCK_SKEW_LOG_INTERVAL: least time between two clock skew logs of one drone
 	IdleTimeout       time.Duration   // HTTP_IDLE_TIMEOUT: how long an idle keep-alive connection stays open
 	WSClientBuffer    int             // WS_CLIENT_BUFFER: messages queued per dashboard client
+	WSPingInterval    time.Duration   // WS_PING_INTERVAL: how often dashboard clients are pinged; two missed pongs close one
+	WSWriteTimeout    time.Duration   // WS_WRITE_TIMEOUT: time allowed for one write to a dashboard client
+	WSMaxSubs         int             // WS_MAX_SUBSCRIPTIONS: subscriptions one dashboard connection may hold
 	WSAllowedOrigins  []string        // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
 	ShutdownTimeout   time.Duration   // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
 	LogLevel          string          // LOG_LEVEL: debug, info, warn or error; debug logs every batch
@@ -74,6 +78,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		DedupKeys:         env.Int("DEDUP_KEYS", shard.DefaultDedupKeys, 1),
 		DroneRowInterval:  env.Duration("DRONE_ROW_INTERVAL", shard.DefaultRowInterval),
 		OfflineAfter:      env.Duration("OFFLINE_AFTER", shard.DefaultOfflineAfter),
+		PresenceSweep:     env.Duration("PRESENCE_SWEEP_INTERVAL", shard.DefaultSweepInterval),
 		HTTPAddr:          env.String("HTTP_ADDR", ":8080"),
 		IngestMaxBody:     int64(env.Bytes("INGEST_MAX_BODY_BYTES", 1<<20)),
 		IngestMaxInflated: int64(env.Bytes("INGEST_MAX_DECOMPRESSED_BYTES", 16<<20)),
@@ -82,6 +87,9 @@ func loadConfig(env *config.Env) (Config, error) {
 		ClockSkewLog:      env.Duration("CLOCK_SKEW_LOG_INTERVAL", shard.DefaultClockSkewLogInterval),
 		IdleTimeout:       env.Duration("HTTP_IDLE_TIMEOUT", 60*time.Second),
 		WSClientBuffer:    env.Int("WS_CLIENT_BUFFER", 1024, 1),
+		WSPingInterval:    env.Duration("WS_PING_INTERVAL", stream.DefaultPingInterval),
+		WSWriteTimeout:    env.Duration("WS_WRITE_TIMEOUT", stream.DefaultWriteTimeout),
+		WSMaxSubs:         env.Int("WS_MAX_SUBSCRIPTIONS", stream.DefaultMaxSubscriptions, 1),
 		WSAllowedOrigins:  env.List("WS_ALLOWED_ORIGINS", []string{"localhost:3000", "127.0.0.1:3000"}),
 		ShutdownTimeout:   env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
@@ -204,10 +212,13 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		return err
 	}
 	logger.Info("drones loaded", "drones", len(stored))
-	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger})
+	broker := stream.New(stream.Config{
+		ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, PingInterval: cfg.WSPingInterval,
+		WriteTimeout: cfg.WSWriteTimeout, MaxSubscriptions: cfg.WSMaxSubs, Logger: logger,
+	})
 	shards := shard.New(shard.Config{
 		Count: cfg.ShardCount, Inbox: cfg.ShardInbox, StaleAfter: cfg.StaleAfter, DedupKeys: cfg.DedupKeys,
-		RowInterval: cfg.DroneRowInterval, ClockSkewLogInterval: cfg.ClockSkewLog, OfflineAfter: cfg.OfflineAfter,
+		RowInterval: cfg.DroneRowInterval, ClockSkewLogInterval: cfg.ClockSkewLog, OfflineAfter: cfg.OfflineAfter, SweepInterval: cfg.PresenceSweep,
 		Known: knownDrones(stored), Sink: storeSink{rows: writer, drones: drones}, Publisher: broker,
 		Clock: clock.Real(), Logger: logger,
 	})
