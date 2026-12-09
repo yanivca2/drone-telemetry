@@ -1,0 +1,58 @@
+package simulator
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+)
+
+// ControlHandler serves the simulator's control API for f:
+//
+//	GET  /control/drones              every drone's state and counters
+//	POST /control/drones/{id}/kill    stop a drone (its traffic stops)
+//	POST /control/drones/{id}/revive  restart a killed drone, with a new boot_id
+//
+// Kill and revive answer with the drone's new state; an unknown drone is
+// 404, a drone in the wrong state 409, and a stopped fleet 503. Errors are
+// {"error": "..."}.
+func ControlHandler(f *Fleet) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /control/drones", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, struct {
+			Drones []DroneInfo `json:"drones"`
+		}{f.Drones()})
+	})
+	mux.HandleFunc("POST /control/drones/{id}/kill", func(w http.ResponseWriter, r *http.Request) {
+		info, err := f.Kill(r.PathValue("id"))
+		answer(w, info, err)
+	})
+	mux.HandleFunc("POST /control/drones/{id}/revive", func(w http.ResponseWriter, r *http.Request) {
+		// The revived drone runs under the fleet's context, not the request's.
+		info, err := f.Revive(r.PathValue("id")) //nolint:contextcheck // it must outlive the request
+		answer(w, info, err)
+	})
+	return mux
+}
+
+func answer(w http.ResponseWriter, info DroneInfo, err error) {
+	switch {
+	case err == nil:
+		writeJSON(w, http.StatusOK, info)
+	case errors.Is(err, ErrUnknownDrone):
+		writeJSON(w, http.StatusNotFound, errorBody{err.Error()})
+	case errors.Is(err, ErrDroneState):
+		writeJSON(w, http.StatusConflict, errorBody{err.Error()})
+	default:
+		writeJSON(w, http.StatusServiceUnavailable, errorBody{err.Error()})
+	}
+}
+
+type errorBody struct {
+	Error string `json:"error"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v) // the client may have gone; nothing to do then
+}

@@ -33,7 +33,24 @@ type logCollector struct {
 	// firstFrame is when each drone's first telemetry frame was taken.
 	firstFrame map[string]time.Time
 	kernelFrom []string // the drone of each kernel log
+	batches    []batchID
 	url        string
+}
+
+// batchID identifies a received batch.
+type batchID struct{ drone, boot string }
+
+// batchesFrom returns the boot IDs of the batches received from drone, in order.
+func (c *logCollector) batchesFrom(drone string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var boots []string
+	for _, b := range c.batches {
+		if b.drone == drone {
+			boots = append(boots, b.boot)
+		}
+	}
+	return boots
 }
 
 // logDrones returns the drone of each kernel log received.
@@ -60,6 +77,7 @@ func newLogCollector(t *testing.T) *logCollector {
 			}
 		}
 		c.frames = append(c.frames, b.Telemetry...)
+		c.batches = append(c.batches, batchID{b.DroneID, b.BootID})
 		if _, seen := c.firstFrame[b.DroneID]; !seen && len(b.Telemetry) > 0 {
 			c.firstFrame[b.DroneID] = b.Telemetry[0].Timestamp.Time
 		}

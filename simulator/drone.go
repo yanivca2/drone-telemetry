@@ -32,7 +32,7 @@ import (
 // DroneConfig configures one simulated drone.
 type DroneConfig struct {
 	// Agent configures the drone's agent. Its SocketPath is set from
-	// SocketDir, and its Sensors are the drone's model.
+	// SocketDir, and its Sensors, unless set, are a new drone model.
 	Agent agent.Config
 	// Seed is SIM_SEED, which with the drone ID seeds the drone's model and,
 	// for a Go kernel, its records.
@@ -58,6 +58,9 @@ type DroneConfig struct {
 	// OnReady, if set, is called once, when the drone's first kernel record
 	// arrives: from then on its kernel logs flow.
 	OnReady func()
+	// OnAgent, if set, is called with the drone's agent once it is created,
+	// before it runs.
+	OnAgent func(*agent.Agent)
 	// OnGeneratorStart, if set, is called with each generator process's ID (for tests).
 	OnGeneratorStart func(pid int)
 	// OnGeneratorStop, if set, is called when a generator could not start or
@@ -85,7 +88,9 @@ func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 		cfg.Agent.SocketPath = filepath.Join(cfg.SocketDir, cfg.Agent.DroneID+".sock")
 	}
 	cfg.Agent.Logger = logger
-	cfg.Agent.Sensors = newModelSensors(model.New(cfg.Agent.DroneID, cfg.Seed))
+	if cfg.Agent.Sensors == nil {
+		cfg.Agent.Sensors = newModelSensors(model.New(cfg.Agent.DroneID, cfg.Seed))
+	}
 	if cfg.OnReady != nil {
 		var once sync.Once
 		next := cfg.Agent.OnKernelConnect
@@ -99,6 +104,9 @@ func RunDrone(ctx context.Context, cfg DroneConfig, logger *slog.Logger) error {
 	a, err := agent.New(cfg.Agent)
 	if err != nil {
 		return err
+	}
+	if cfg.OnAgent != nil {
+		cfg.OnAgent(a)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)

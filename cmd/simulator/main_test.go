@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -38,7 +41,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.SocketDir != "/tmp/kernel" || cfg.RestartDelay != time.Second ||
 		cfg.StopTimeout != 5*time.Second || cfg.ReconnectMin != 100*time.Millisecond || cfg.ReconnectMax != 5*time.Second ||
 		cfg.LogLevel != "info" || cfg.SimSeed != 42 || cfg.DroneCount != 1000 || cfg.DroneIDOffset != 0 ||
-		cfg.CKernelDrones != nil || cfg.KernelLogRate != 5 {
+		cfg.CKernelDrones != nil || cfg.KernelLogRate != 5 || cfg.ControlAddr != ":9090" {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if cfg, err := loadConfig(config.FromMap(map[string]string{"SIM_SEED": "7"})); err != nil || cfg.SimSeed != 7 {
@@ -120,7 +123,7 @@ func TestMainRejectsAGeneratorCommandWithoutTheSocket(t *testing.T) {
 func TestRunLogsReadyAndReturnsWhenCanceled(t *testing.T) {
 	var buf testutil.SyncBuffer
 	cfg, _ := loadConfig(config.FromMap(map[string]string{
-		"SERVER_URL": "http://127.0.0.1:1", "DRONE_COUNT": "2", "KERNEL_SOCKET_DIR": shortDir(t),
+		"SERVER_URL": "http://127.0.0.1:1", "DRONE_COUNT": "2", "CONTROL_ADDR": "127.0.0.1:0", "KERNEL_SOCKET_DIR": shortDir(t),
 		"MOCKGEN_PATH": kerneltest.BuildMockgen(t), // ready means the agent reached the generator
 	}))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -147,7 +150,7 @@ func TestRunLogsReadyAndReturnsWhenCanceled(t *testing.T) {
 func TestRunReportsAFailedStart(t *testing.T) {
 	var buf testutil.SyncBuffer
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
-	cfg, _ := loadConfig(config.FromMap(map[string]string{"SERVER_URL": "not a url", "DRONE_COUNT": "2", "MOCKGEN_PATH": "true"}))
+	cfg, _ := loadConfig(config.FromMap(map[string]string{"SERVER_URL": "not a url", "DRONE_COUNT": "2", "CONTROL_ADDR": "127.0.0.1:0", "MOCKGEN_PATH": "true"}))
 	if err := run(t.Context(), logger, cfg); err == nil {
 		t.Fatal("run succeeded with a bad server URL")
 	}
@@ -171,6 +174,7 @@ func TestRunFailsWhenTheGeneratorIsMissing(t *testing.T) {
 
 func TestMainExitsCleanlyOnSIGTERM(t *testing.T) {
 	t.Setenv("SERVER_URL", "http://127.0.0.1:1")
+	t.Setenv("CONTROL_ADDR", "127.0.0.1:0")
 	t.Setenv("DRONE_COUNT", "1")
 	t.Setenv("KERNEL_SOCKET_DIR", shortDir(t))
 	t.Setenv("MOCKGEN_PATH", kerneltest.BuildMockgen(t))
@@ -188,7 +192,7 @@ func TestReadyFileExistsOnlyWhileReady(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg, _ := loadConfig(config.FromMap(map[string]string{
-		"SERVER_URL": "http://127.0.0.1:1", "DRONE_COUNT": "2", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": kerneltest.BuildMockgen(t), "READY_FILE": ready,
+		"SERVER_URL": "http://127.0.0.1:1", "DRONE_COUNT": "2", "CONTROL_ADDR": "127.0.0.1:0", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": kerneltest.BuildMockgen(t), "READY_FILE": ready,
 	}))
 	var logs testutil.SyncBuffer
 	ctx, cancel := context.WithCancel(context.Background())
@@ -210,7 +214,7 @@ func TestReadyFileExistsOnlyWhileReady(t *testing.T) {
 
 func TestReadyFileThatCannotBeWrittenIsLogged(t *testing.T) {
 	cfg, _ := loadConfig(config.FromMap(map[string]string{
-		"SERVER_URL": "http://127.0.0.1:1", "DRONE_COUNT": "2", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": kerneltest.BuildMockgen(t),
+		"SERVER_URL": "http://127.0.0.1:1", "DRONE_COUNT": "2", "CONTROL_ADDR": "127.0.0.1:0", "KERNEL_SOCKET_DIR": shortDir(t), "MOCKGEN_PATH": kerneltest.BuildMockgen(t),
 		"READY_FILE": filepath.Join(t.TempDir(), "missing-dir", "ready"),
 	}))
 	var logs testutil.SyncBuffer
@@ -227,7 +231,7 @@ func TestReadyFileThatCannotBeWrittenIsLogged(t *testing.T) {
 func TestRunWithoutCDronesNeedsNoGenerator(t *testing.T) {
 	var buf testutil.SyncBuffer
 	cfg, err := loadConfig(config.FromMap(map[string]string{
-		"SERVER_URL": "http://127.0.0.1:1", "DRONE_COUNT": "2", "C_KERNEL_DRONES": "0",
+		"SERVER_URL": "http://127.0.0.1:1", "DRONE_COUNT": "2", "CONTROL_ADDR": "127.0.0.1:0", "C_KERNEL_DRONES": "0",
 		"MOCKGEN_PATH": filepath.Join(t.TempDir(), "missing"),
 	}))
 	if err != nil {
@@ -243,5 +247,68 @@ func TestRunWithoutCDronesNeedsNoGenerator(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), `"c_kernel_drones":0`) {
 		t.Fatalf("ready log lacks the C drone count:\n%s", buf.String())
+	}
+}
+
+func TestRunServesTheControlAPI(t *testing.T) {
+	var buf testutil.SyncBuffer
+	cfg, err := loadConfig(config.FromMap(map[string]string{
+		"SERVER_URL": "http://127.0.0.1:1", "DRONE_COUNT": "2", "C_KERNEL_DRONES": "0", "CONTROL_ADDR": "127.0.0.1:0",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&buf, nil)), cfg) }()
+
+	var addr string
+	testutil.Eventually(t, 5*time.Second, func() bool {
+		for line := range strings.Lines(buf.String()) {
+			var rec struct{ Msg, Addr string }
+			if json.Unmarshal([]byte(line), &rec) == nil && rec.Msg == "control API listening" {
+				addr = rec.Addr
+				return true
+			}
+		}
+		return false
+	})
+	// The API may answer 503 until the fleet has started its drones.
+	testutil.Eventually(t, 5*time.Second, func() bool {
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+addr+"/control/drones/drn-0002/kill", nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("kill drn-0002: %s", resp.Status)
+		}
+		return resp.StatusCode == http.StatusOK
+	})
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunFailsWhenTheControlAddressIsTaken(t *testing.T) {
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	cfg, _ := loadConfig(config.FromMap(map[string]string{"C_KERNEL_DRONES": "0", "DRONE_COUNT": "1", "CONTROL_ADDR": ln.Addr().String()}))
+	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil || !strings.Contains(err.Error(), "CONTROL_ADDR") {
+		t.Fatalf("run = %v, want an error naming CONTROL_ADDR", err)
+	}
+}
+
+func TestRunReportsABadFleetConfig(t *testing.T) {
+	cfg, _ := loadConfig(config.FromMap(map[string]string{"C_KERNEL_DRONES": "0", "CONTROL_ADDR": "127.0.0.1:0"}))
+	cfg.DroneCount = 0 // loadConfig refuses it; run must too
+	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil {
+		t.Fatal("run accepted 0 drones")
 	}
 }

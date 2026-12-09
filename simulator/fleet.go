@@ -9,6 +9,9 @@ import (
 	"strconv"
 	"sync"
 	"time"
+
+	"drone-telemetry/agent"
+	"drone-telemetry/simulator/model"
 )
 
 // FleetConfig configures a fleet of simulated drones.
@@ -54,50 +57,252 @@ func (cfg FleetConfig) CDrones() int {
 // DroneID returns the ID of drone number n, such as drn-0042.
 func DroneID(n int) string { return fmt.Sprintf("drn-%04d", n) }
 
-// RunFleet runs Count drones until ctx is done, each in its own goroutines.
-// Their starts are spread evenly over the first telemetry interval, so the
-// fleet does not send in lockstep. All drones share one HTTP client whose
-// pool keeps two idle connections per drone. If a drone stops with an
-// error, the whole fleet stops and RunFleet returns the errors.
+// RunFleet runs a fleet until ctx is done; see Fleet.Run.
 func RunFleet(ctx context.Context, cfg FleetConfig, logger *slog.Logger) error {
+	f, err := NewFleet(cfg, logger)
+	if err != nil {
+		return err
+	}
+	return f.Run(ctx)
+}
+
+// Drone states in a fleet.
+const (
+	StateRunning  = "running"
+	StateStopping = "stopping" // being killed
+	StateKilled   = "killed"
+)
+
+// Errors from Fleet.Kill and Fleet.Revive.
+var (
+	ErrUnknownDrone = errors.New("no such drone")
+	ErrDroneState   = errors.New("drone is not in a state that allows this")
+	ErrFleetStopped = errors.New("the fleet is not running (not started yet, or stopped)")
+)
+
+// Fleet runs Count drones, each in its own goroutines, and can kill and
+// revive them one by one.
+type Fleet struct {
+	cfg    FleetConfig
+	logger *slog.Logger
+	drones []*fleetDrone
+	byID   map[string]*fleetDrone
+
+	mu   sync.Mutex
+	ctx  context.Context // the fleet's, while Run runs; nil before and after
+	fail func(error)     // stops the fleet with a drone's error
+	wg   sync.WaitGroup
+}
+
+// fleetDrone is one drone of a fleet. Its sensors (the drone model) live as
+// long as the fleet, so a revived drone carries on where the model is now:
+// it kept flying while it was down.
+type fleetDrone struct {
+	cfg DroneConfig
+
+	// ready counts the drone toward the fleet's readiness, once over the
+	// fleet's life: on its first kernel record, or when it is killed first.
+	ready func()
+
+	mu      sync.Mutex // held for a whole kill or revive
+	state   string
+	cancel  context.CancelFunc
+	done    chan struct{}
+	agent   *agent.Agent
+	revives int
+}
+
+// DroneInfo is a drone's state as the control API lists it.
+type DroneInfo struct {
+	DroneID  string        `json:"drone_id"`
+	State    string        `json:"state"` // StateRunning, StateStopping or StateKilled
+	BootID   string        `json:"boot_id,omitempty"`
+	Scenario string        `json:"scenario"`
+	Kernel   string        `json:"kernel"` // "c" or "go"
+	Counters DroneCounters `json:"counters"`
+}
+
+// DroneCounters are a drone's counters since its agent last started; Revives
+// counts over the fleet's life.
+type DroneCounters struct {
+	LogsSent      int64 `json:"logs_sent"`
+	FramesSent    int64 `json:"frames_sent"`
+	Dropped       int64 `json:"dropped"`
+	UnknownLevels int64 `json:"unknown_levels"`
+	Revives       int   `json:"revives"`
+}
+
+// NewFleet checks cfg and prepares its drones.
+func NewFleet(cfg FleetConfig, logger *slog.Logger) (*Fleet, error) {
 	if cfg.Count < 1 {
-		return fmt.Errorf("simulator: drone count %d must be at least 1", cfg.Count)
+		return nil, fmt.Errorf("simulator: drone count %d must be at least 1", cfg.Count)
 	}
 	if cfg.IDOffset < 0 {
-		return fmt.Errorf("simulator: drone ID offset %d must not be negative", cfg.IDOffset)
+		return nil, fmt.Errorf("simulator: drone ID offset %d must not be negative", cfg.IDOffset)
 	}
 	if cfg.CKernelDrones != nil && *cfg.CKernelDrones < 0 {
-		return fmt.Errorf("simulator: C kernel drones %d must not be negative", *cfg.CKernelDrones)
+		return nil, fmt.Errorf("simulator: C kernel drones %d must not be negative", *cfg.CKernelDrones)
 	}
+	f := &Fleet{cfg: cfg, logger: logger, byID: make(map[string]*fleetDrone, cfg.Count)}
 	client := newFleetClient(cfg.Count)
 	cDrones := cfg.CDrones()
 	ready := newReadyCounter(cfg.Count, cfg.OnReady)
-	stagger := cfg.Drone.Agent.TelemetryInterval / time.Duration(cfg.Count)
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var wg sync.WaitGroup
-	errs := make([]error, cfg.Count)
 	for i := range cfg.Count {
-		drone := cfg.Drone
-		drone.Agent.DroneID = DroneID(cfg.IDOffset + i + 1)
-		drone.Agent.HTTPClient = client
-		drone.OnReady = ready.done
-		drone.GoKernel = i >= cDrones
-		wg.Go(func() {
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Duration(i) * stagger):
-			}
-			if err := RunDrone(ctx, drone, logger); err != nil {
-				errs[i] = fmt.Errorf("%s: %w", drone.Agent.DroneID, err)
-				cancel()
-			}
-		})
+		d := &fleetDrone{cfg: cfg.Drone, state: StateRunning}
+		d.cfg.Agent.DroneID = DroneID(cfg.IDOffset + i + 1)
+		d.cfg.Agent.HTTPClient = client
+		d.cfg.Agent.Sensors = newModelSensors(model.New(d.cfg.Agent.DroneID, d.cfg.Seed))
+		d.ready = sync.OnceFunc(ready.done)
+		d.cfg.OnReady = d.ready
+		d.cfg.GoKernel = i >= cDrones
+		f.drones = append(f.drones, d)
+		f.byID[d.cfg.Agent.DroneID] = d
 	}
-	wg.Wait()
+	return f, nil
+}
+
+// Run runs every drone until ctx is done. Starts are spread evenly over the
+// first telemetry interval, so the fleet does not send in lockstep. All
+// drones share one HTTP client whose pool keeps two idle connections per
+// drone. If a drone stops with an error, the whole fleet stops and Run
+// returns the error. Run a fleet once.
+func (f *Fleet) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var errMu sync.Mutex
+	var errs []error
+	f.mu.Lock()
+	f.ctx = ctx
+	f.fail = func(err error) {
+		errMu.Lock()
+		errs = append(errs, err)
+		errMu.Unlock()
+		cancel(err)
+	}
+	stagger := f.cfg.Drone.Agent.TelemetryInterval / time.Duration(f.cfg.Count)
+	for i, d := range f.drones {
+		d.mu.Lock()
+		f.start(ctx, d, time.Duration(i)*stagger)
+		d.mu.Unlock()
+	}
+	f.mu.Unlock()
+
+	<-ctx.Done()
+	f.mu.Lock()
+	f.ctx = nil // no revives from now on
+	f.mu.Unlock()
+	f.wg.Wait()
 	return errors.Join(errs...)
+}
+
+// start runs d under the fleet's context after delay, under f.mu and d.mu.
+func (f *Fleet) start(fleetCtx context.Context, d *fleetDrone, delay time.Duration) {
+	ctx, cancel := context.WithCancel(fleetCtx)
+	done := make(chan struct{})
+	d.state, d.cancel, d.done, d.agent = StateRunning, cancel, done, nil
+	fail := f.fail
+	cfg := d.cfg
+	f.wg.Go(func() {
+		defer close(done)
+		defer cancel()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+		cfg.OnAgent = func(a *agent.Agent) {
+			d.mu.Lock()
+			d.agent = a
+			d.mu.Unlock()
+		}
+		if err := RunDrone(ctx, cfg, f.logger); err != nil && ctx.Err() == nil {
+			fail(fmt.Errorf("%s: %w", cfg.Agent.DroneID, err))
+		}
+	})
+}
+
+// Kill stops a running drone and waits until it has stopped: no more
+// telemetry, logs or kernel generator. A killed drone no longer holds back
+// the fleet's readiness.
+func (f *Fleet) Kill(id string) (DroneInfo, error) {
+	d, ok := f.byID[id]
+	if !ok {
+		return DroneInfo{}, fmt.Errorf("%w: %s", ErrUnknownDrone, id)
+	}
+	f.mu.Lock()
+	running := f.running()
+	d.mu.Lock()
+	f.mu.Unlock()
+	defer d.mu.Unlock()
+	if !running {
+		return d.info(), ErrFleetStopped
+	}
+	if d.state != StateRunning {
+		return d.info(), fmt.Errorf("%w: %s is %s", ErrDroneState, id, d.state)
+	}
+	d.state = StateStopping
+	d.cancel()
+	d.mu.Unlock()
+	<-d.done // RunDrone may need d.mu to record its agent
+	d.mu.Lock()
+	d.state = StateKilled
+	d.ready()
+	f.logger.Info("drone killed", "drone_id", id)
+	return d.info(), nil
+}
+
+// Revive restarts a killed drone, with a new agent and so a new boot ID.
+func (f *Fleet) Revive(id string) (DroneInfo, error) {
+	d, ok := f.byID[id]
+	if !ok {
+		return DroneInfo{}, fmt.Errorf("%w: %s", ErrUnknownDrone, id)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !f.running() {
+		return d.info(), ErrFleetStopped
+	}
+	if d.state != StateKilled {
+		return d.info(), fmt.Errorf("%w: %s is %s", ErrDroneState, id, d.state)
+	}
+	d.revives++
+	f.start(f.ctx, d, 0)
+	f.logger.Info("drone revived", "drone_id", id)
+	return d.info(), nil
+}
+
+// running reports, under f.mu, whether Run has started the drones and the
+// fleet has not stopped.
+func (f *Fleet) running() bool { return f.ctx != nil && f.ctx.Err() == nil }
+
+// Drones lists every drone, in ID order.
+func (f *Fleet) Drones() []DroneInfo {
+	out := make([]DroneInfo, len(f.drones))
+	for i, d := range f.drones {
+		d.mu.Lock()
+		out[i] = d.info()
+		d.mu.Unlock()
+	}
+	return out
+}
+
+// info describes d, under d.mu.
+func (d *fleetDrone) info() DroneInfo {
+	i := DroneInfo{
+		DroneID: d.cfg.Agent.DroneID, State: d.state, Scenario: "nominal", Kernel: "c",
+		Counters: DroneCounters{Revives: d.revives},
+	}
+	if d.cfg.GoKernel {
+		i.Kernel = "go"
+	}
+	if a := d.agent; a != nil {
+		i.BootID = a.BootID()
+		i.Counters.LogsSent, i.Counters.FramesSent = a.LogsSent(), a.FramesSent()
+		i.Counters.Dropped, i.Counters.UnknownLevels = a.Dropped(), a.UnknownLevels()
+	}
+	return i
 }
 
 // newFleetClient returns the HTTP client the fleet shares. Each drone keeps
@@ -111,7 +316,7 @@ func newFleetClient(drones int) *http.Client {
 	return &http.Client{Transport: t}
 }
 
-// readyCounter calls onReady once n drones have called done.
+// readyCounter calls onReady once done has been called n times.
 type readyCounter struct {
 	mu      sync.Mutex
 	left    int
@@ -122,8 +327,8 @@ func newReadyCounter(n int, onReady func()) *readyCounter {
 	return &readyCounter{left: n, onReady: onReady}
 }
 
-// done records that one drone is ready. Each drone calls it at most once
-// (RunDrone's OnReady fires once).
+// done records that one drone is ready. Each fleet drone calls it at most
+// once (through its sync.OnceFunc), however often it is revived.
 func (r *readyCounter) done() {
 	r.mu.Lock()
 	r.left--

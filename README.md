@@ -54,6 +54,14 @@ make reset    # stop and delete the data volume
 
 Then open the dashboard at http://localhost:3000: kernel log lines from the simulated drones `drn-0001` … `drn-0010` arrive live (`DRONE_COUNT` and `DRONE_ID_OFFSET` in `deploy/.env` set how many and from which number). The server listens on http://localhost:8080 (`/healthz`, `/v1/ingest`, `/ws`).
 
+The simulator's control API listens on http://localhost:9090 (reachable from this machine only):
+
+```sh
+curl localhost:9090/control/drones                      # every drone's state, boot_id and counters
+curl -X POST localhost:9090/control/drones/drn-0005/kill    # stop a drone: its traffic stops
+curl -X POST localhost:9090/control/drones/drn-0005/revive  # restart it, with a new boot_id
+```
+
 Shared settings live in `deploy/.env`. To override one on your machine, put it in `deploy/.env.local`, which git ignores; `make up` reads it after `deploy/.env`. A setting reaches a container only once `deploy/docker-compose.yml` passes it to that service under `environment:`; each task wires in the settings its service starts reading. For example, `POSTGRES_PORT=55432` moves PostgreSQL off port 5432 if that port is taken. Connect with `psql postgres://fleet:fleet@localhost:5432/fleet`.
 
 ## Work on the Go code

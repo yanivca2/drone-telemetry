@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -42,6 +44,7 @@ type Config struct {
 	StopTimeout     time.Duration // GENERATOR_STOP_TIMEOUT: time a generator gets to exit after SIGTERM
 	ReconnectMin    time.Duration // KERNEL_RECONNECT_MIN: first wait before reconnecting to a closed kernel socket
 	ReconnectMax    time.Duration // KERNEL_RECONNECT_MAX: the wait doubles up to this
+	ControlAddr     string        // CONTROL_ADDR: control API address
 	LogLevel        string        // LOG_LEVEL: debug, info, warn or error
 	ReadyFile       string        // READY_FILE: if set, created once the simulator is ready (for health checks)
 }
@@ -59,6 +62,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		StopTimeout:       env.Duration("GENERATOR_STOP_TIMEOUT", 5*time.Second),
 		ReconnectMin:      env.Duration("KERNEL_RECONNECT_MIN", 100*time.Millisecond),
 		ReconnectMax:      env.Duration("KERNEL_RECONNECT_MAX", 5*time.Second),
+		ControlAddr:       env.String("CONTROL_ADDR", ":9090"),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 		ReadyFile:         env.String("READY_FILE", ""),
 	}
@@ -152,13 +156,38 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			"first", simulator.DroneID(cfg.DroneIDOffset+1), "last", simulator.DroneID(cfg.DroneIDOffset+cfg.DroneCount),
 			"server_url", cfg.ServerURL, "generator", generator)
 	}
+	f, err := simulator.NewFleet(fleet, logger)
+	if err != nil {
+		return err
+	}
+	var lc net.ListenConfig
+	ln, err := lc.Listen(ctx, "tcp", cfg.ControlAddr)
+	if err != nil {
+		return fmt.Errorf("CONTROL_ADDR: %w", err)
+	}
+	control := &http.Server{Handler: simulator.ControlHandler(f), ReadHeaderTimeout: 10 * time.Second}
+	served := make(chan error, 1)
+	go func() { served <- control.Serve(ln) }()
+	logger.Info("control API listening", "addr", ln.Addr().String())
+
 	if cfg.ReadyFile != "" {
 		_ = os.Remove(cfg.ReadyFile) // not ready until this run says so
 		defer func() { _ = os.Remove(cfg.ReadyFile) }()
 	}
-	err := simulator.RunFleet(ctx, fleet, logger)
+	err = f.Run(ctx)
 	if ctx.Err() != nil {
 		logger.Info("shutting down", "reason", context.Cause(ctx).Error())
 	}
+	// The fleet has stopped, so kill and revive only answer 503 from here on.
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlShutdownTimeout)
+	defer cancel()
+	_ = control.Shutdown(shutdownCtx)
+	if serveErr := <-served; !errors.Is(serveErr, http.ErrServerClosed) {
+		err = errors.Join(err, fmt.Errorf("control API: %w", serveErr))
+	}
 	return err
 }
+
+// controlShutdownTimeout bounds the wait for control API requests in
+// flight at shutdown; they answer at once, as the fleet has stopped.
+const controlShutdownTimeout = 5 * time.Second

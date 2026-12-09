@@ -108,6 +108,8 @@ type Agent struct {
 	// unknownLevels counts kernel records with a level the header doesn't
 	// define; each connection's decoder adds to it as it decodes.
 	unknownLevels atomic.Int64
+	// logsSent and framesSent count items the server accepted.
+	logsSent, framesSent atomic.Int64
 
 	mu       sync.Mutex
 	logSeq   int64
@@ -174,6 +176,12 @@ func (a *Agent) Dropped() int64 {
 	defer a.mu.Unlock()
 	return a.dropped
 }
+
+// LogsSent is the number of logs the server has accepted.
+func (a *Agent) LogsSent() int64 { return a.logsSent.Load() }
+
+// FramesSent is the number of telemetry frames the server has accepted.
+func (a *Agent) FramesSent() int64 { return a.framesSent.Load() }
 
 // UnknownLevels is the number of kernel records so far, over every generator
 // connection, whose level the header doesn't define.
@@ -376,7 +384,12 @@ func (a *Agent) sendLoop(ctx context.Context) {
 		case b := <-a.outbox:
 			b.V, b.DroneID, b.BootID, b.BatchSeq = contract.Version, a.cfg.DroneID, a.bootID, batchSeq
 			batchSeq++
-			if err := a.post(ctx, b); err != nil && ctx.Err() == nil {
+			err := a.post(ctx, b)
+			switch {
+			case err == nil:
+				a.logsSent.Add(int64(len(b.Logs)))
+				a.framesSent.Add(int64(len(b.Telemetry)))
+			case ctx.Err() == nil:
 				a.log.Warn("ingest failed; batch dropped", "batch_seq", b.BatchSeq, "err", err)
 			}
 		}

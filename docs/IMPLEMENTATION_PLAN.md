@@ -231,7 +231,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Using the generated layout from E2.4, a Go emitter writes byte-identical `kernel_log` records into an in-memory pipe that feeds the same decoder. `C_KERNEL_DRONES` sets how many drones run the real C generator. The default is `all`, so every drone's logs travel C generator → socket → Go agent, the path the team named. A number such as `5` in the untracked `deploy/.env.local` gives the remaining drones the Go emitter, for lighter runs on a laptop; tests that start many drones in-process use the emitter too. The simulator's Compose service gets `init: true` (so exited generators are cleaned up), a raised open-file limit (`ulimits: nofile`) and staggered generator start-up.
 
   *Done when:* a test shows the Go emitter's bytes decode exactly like the golden C records, and a unit test covers `all`, numbers and invalid values. *Commit:* `feat(simulator): Go kernel source and C_KERNEL_DRONES`
-- [ ] **E3.5 Control API v1**
+- [x] **E3.5 Control API v1**
 
   On `CONTROL_ADDR` (`:9090`): `GET /control/drones` lists each drone's state and counters; `POST /control/drones/{id}/kill` and `/revive` stop and restart a drone, and a revived drone gets a new `boot_id`. Scenario switching is added in E8 and E11.
 
