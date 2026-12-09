@@ -21,6 +21,9 @@ func TestDefaultsWhenUnsetOrBlank(t *testing.T) {
 	if got := e.Duration("MISSING", time.Second); got != time.Second {
 		t.Errorf("Duration = %v", got)
 	}
+	if got := e.Bytes("MISSING", 1024); got != 1024 {
+		t.Errorf("Bytes = %d", got)
+	}
 	if got := e.List("MISSING", []string{"a"}); !slices.Equal(got, []string{"a"}) {
 		t.Errorf("List = %v", got)
 	}
@@ -37,6 +40,21 @@ func TestParsesValues(t *testing.T) {
 	}
 	if err := e.Err(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestParsesSizes(t *testing.T) {
+	for in, want := range map[string]int{"512": 512, "256KB": 256 << 10, "256 kb": 256 << 10, "16MB": 16 << 20, "1mb": 1 << 20} {
+		e := FromMap(map[string]string{"B": in})
+		if got := e.Bytes("B", 0); got != want || e.Err() != nil {
+			t.Errorf("Bytes(%q) = %d, %v; want %d", in, got, e.Err(), want)
+		}
+	}
+	for _, bad := range []string{"0", "-1KB", "KB", "1GB", "1.5MB", "99999999999999999MB"} {
+		e := FromMap(map[string]string{"B": bad})
+		if got := e.Bytes("B", 7); got != 7 || e.Err() == nil || !strings.Contains(e.Err().Error(), "B=") {
+			t.Errorf("Bytes(%q) = %d, %v; want the default and an error", bad, got, e.Err())
+		}
 	}
 }
 

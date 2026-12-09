@@ -11,6 +11,10 @@ type Batch struct {
 	DroneID  string `json:"drone_id"`
 	BootID   string `json:"boot_id"`
 	BatchSeq int64  `json:"batch_seq"`
+	// Dropped counts, per level, the logs the agent has dropped since it
+	// started (in this boot). Being totals, they stay right when a batch is
+	// repeated or arrives out of order. Absent when nothing was dropped.
+	Dropped map[string]int64 `json:"dropped,omitempty"`
 	// CommandReports repeats command reports the server has not confirmed yet.
 	CommandReports []CommandReport  `json:"command_reports,omitempty"`
 	Logs           []LogEntry       `json:"logs,omitempty"`
@@ -77,6 +81,9 @@ type TelemetryFrame struct {
 	SignalDBm  float64   `json:"signal_dbm"`
 	MotorTempC float64   `json:"motor_temp_c"`
 	Status     string    `json:"status"`
+	// LogsDropped is how many logs the agent dropped since its previous
+	// frame; absent means none.
+	LogsDropped int64 `json:"logs_dropped,omitempty"`
 }
 
 // Location is a position in degrees.

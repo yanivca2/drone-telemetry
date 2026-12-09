@@ -175,20 +175,19 @@ func TestFleetRunsTheFirstCKernelDronesOnTheCGenerator(t *testing.T) {
 	stop := runFleet(t, cfg)
 	// Ready means every drone's kernel logs flow, C and Go alike.
 	testutil.Eventually(t, 10*time.Second, ready.Load)
+	// Their logs then reach the server, within a batch interval.
+	testutil.Eventually(t, 10*time.Second, func() bool {
+		kernelLogs := map[string]bool{}
+		for _, id := range collector.logDrones() {
+			kernelLogs[id] = true
+		}
+		return kernelLogs["drn-0001"] && kernelLogs["drn-0002"] && kernelLogs["drn-0003"] && kernelLogs["drn-0004"]
+	})
 	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
 	if n := generators.Load(); n != 2 {
 		t.Fatalf("%d C generators started, want 2", n)
-	}
-	kernelLogs := map[string]bool{}
-	for _, id := range collector.logDrones() {
-		kernelLogs[id] = true
-	}
-	for _, id := range []string{"drn-0001", "drn-0002", "drn-0003", "drn-0004"} {
-		if !kernelLogs[id] {
-			t.Errorf("no kernel logs from %s", id)
-		}
 	}
 }
 

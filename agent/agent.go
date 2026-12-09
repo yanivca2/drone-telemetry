@@ -2,16 +2,14 @@
 // log records from the kernel's Unix socket, enriches them and ships them to
 // the central server, together with telemetry frames.
 //
-// Logs and frames wait in bounded priority rings (buffers). For now every
-// item still goes out as its own one-item batch, with no gzip or retrying.
+// Logs and frames wait in bounded priority rings (buffers), and the shipper
+// sends them in batches. There is no gzip or retrying yet.
 package agent
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -55,6 +53,12 @@ type Config struct {
 	// it is more than RingLowDebugPct percent full. Zero means the default: 50000, 10000,
 	// 600 and 80 (RING_HIGH, RING_LOW, RING_TELEMETRY, RING_LOW_DEBUG_PCT).
 	RingHigh, RingLow, RingTelemetry, RingLowDebugPct int
+	// A batch goes out at BatchMaxItems items, BatchMaxBytes bytes of JSON, or
+	// BatchMaxWait after the previous one, whichever comes first. Zero means
+	// the default: 500, 256 KB and 1s (BATCH_MAX_ITEMS, BATCH_MAX_BYTES,
+	// BATCH_MAX_WAIT).
+	BatchMaxItems, BatchMaxBytes int
+	BatchMaxWait                 time.Duration
 
 	// Optional.
 	// KernelSource, if set, opens the stream of kernel records in place of
@@ -116,6 +120,9 @@ type Agent struct {
 
 	// enrich numbers every log and frame and adds location and firmware to logs.
 	enrich enricher
+	// onShipperIdle, if set (in tests), is called with the number of items
+	// waiting each time the shipper has decided not to flush yet.
+	onShipperIdle func(pending int)
 }
 
 // New checks cfg and returns an agent with a fresh boot ID.
@@ -137,6 +144,8 @@ func New(cfg Config) (*Agent, error) {
 		return nil, errors.New("agent: Sensors is required")
 	case cfg.RingHigh < 0 || cfg.RingLow < 0 || cfg.RingTelemetry < 0:
 		return nil, errors.New("agent: ring sizes must not be negative")
+	case cfg.BatchMaxItems < 0 || cfg.BatchMaxBytes < 0 || cfg.BatchMaxWait < 0:
+		return nil, errors.New("agent: batch limits must not be negative")
 	case cfg.RingLowDebugPct < 0 || cfg.RingLowDebugPct > 100:
 		return nil, fmt.Errorf("agent: RingLowDebugPct %d is outside 0–100", cfg.RingLowDebugPct)
 	}
@@ -166,6 +175,9 @@ func New(cfg Config) (*Agent, error) {
 	cfg.RingLow = cmp.Or(cfg.RingLow, DefaultRingLow)
 	cfg.RingTelemetry = cmp.Or(cfg.RingTelemetry, DefaultRingTelemetry)
 	cfg.RingLowDebugPct = cmp.Or(cfg.RingLowDebugPct, DefaultRingLowDebugPct)
+	cfg.BatchMaxItems = cmp.Or(cfg.BatchMaxItems, DefaultBatchMaxItems)
+	cfg.BatchMaxBytes = cmp.Or(cfg.BatchMaxBytes, DefaultBatchMaxBytes)
+	cfg.BatchMaxWait = cmp.Or(cfg.BatchMaxWait, DefaultBatchMaxWait)
 	return &Agent{
 		cfg:       cfg,
 		ingestURL: base.JoinPath("v1", "ingest").String(),
@@ -346,6 +358,7 @@ func (a *Agent) telemetryLoop(ctx context.Context) {
 			a.enrich.frame(contract.TelemetryFrame{
 				Timestamp: contract.NewTimestamp(now), Location: r.Location,
 				BatteryPct: r.BatteryPct, SignalDBm: r.SignalDBm, MotorTempC: r.MotorTempC, Status: r.Status,
+				LogsDropped: a.bufs.takeDroppedSinceFrame(),
 			}, a.bufs.pushFrame)
 			a.reportHighOverwrites()
 		}
@@ -370,76 +383,6 @@ func (a *Agent) reportHighOverwrites() {
 			Message: fmt.Sprintf("high-priority buffer full: %d oldest entries overwritten", n),
 		}, a.bufs.pushReport)
 	}
-}
-
-// sendLoop posts the buffered items one at a time, numbering the batches in
-// order: high-priority logs first, then telemetry, then low-priority logs.
-// An item leaves its ring once its post is done.
-func (a *Agent) sendLoop(ctx context.Context) {
-	var batchSeq int64
-	for {
-		b, commit, ok := a.nextBatch()
-		if !ok {
-			select {
-			case <-ctx.Done():
-				return
-			case <-a.bufs.ready:
-				continue
-			}
-		}
-		b.V, b.DroneID, b.BootID, b.BatchSeq = contract.Version, a.cfg.DroneID, a.bootID, batchSeq
-		batchSeq++
-		err := a.post(ctx, b)
-		switch {
-		case err == nil:
-			a.logsSent.Add(int64(len(b.Logs)))
-			a.framesSent.Add(int64(len(b.Telemetry)))
-		case ctx.Err() != nil:
-			return
-		default:
-			a.log.Warn("ingest failed; batch dropped", "batch_seq", b.BatchSeq, "err", err)
-		}
-		commit()
-	}
-}
-
-// nextBatch peeks the next item, in priority order, as a one-item batch;
-// commit removes it from its ring.
-func (a *Agent) nextBatch() (b contract.Batch, commit func(), ok bool) {
-	if logs, at := a.bufs.high.peek(nil, 1); len(logs) > 0 {
-		return contract.Batch{Logs: logs}, func() { a.bufs.high.commit(at + 1) }, true
-	}
-	if frames, at := a.bufs.frames.peek(nil, 1); len(frames) > 0 {
-		return contract.Batch{Telemetry: frames}, func() { a.bufs.frames.commit(at + 1) }, true
-	}
-	if logs, at := a.bufs.low.peek(nil, 1); len(logs) > 0 {
-		return contract.Batch{Logs: logs}, func() { a.bufs.low.commit(at + 1) }, true
-	}
-	return b, nil, false
-}
-
-func (a *Agent) post(ctx context.Context, b contract.Batch) error {
-	body, err := json.Marshal(b)
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, a.cfg.RequestTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.ingestURL, bytes.NewReader(body))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := a.cfg.HTTPClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, resp.Body)
-	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("server answered %s", resp.Status)
-	}
-	return nil
 }
 
 // newUUID returns a random version 4 UUID.

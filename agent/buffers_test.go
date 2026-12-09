@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"encoding/json"
 	"strconv"
 	"testing"
+	"time"
 
 	"pgregory.net/rapid"
 
@@ -55,10 +57,10 @@ func TestBuffersFollowTheDropRules(t *testing.T) {
 		highCap, lowCap := rapid.IntRange(1, 12).Draw(t, "high"), rapid.IntRange(1, 12).Draw(t, "low")
 		pct := rapid.IntRange(1, 100).Draw(t, "pct")
 		b := newBuffers(highCap, lowCap, 1, pct)
-		models := map[*ring[contract.LogEntry]]*modelRing{b.high: {cap: highCap}, b.low: {cap: lowCap}}
+		models := map[*ring[logItem]]*modelRing{b.high: {cap: highCap}, b.low: {cap: lowCap}}
 		pushed, committed, dropped, inFlight := map[string]int64{}, map[string]int64{}, map[string]int64{}, map[string]int64{}
 		type peeked struct {
-			r  *ring[contract.LogEntry]
+			r  *ring[logItem]
 			at uint64
 			n  int
 		}
@@ -100,9 +102,10 @@ func TestBuffersFollowTheDropRules(t *testing.T) {
 					}
 				}
 			case 2: // peek some entries of one ring
-				r := rapid.SampledFrom([]*ring[contract.LogEntry]{b.high, b.low}).Draw(t, "peek ring")
+				r := rapid.SampledFrom([]*ring[logItem]{b.high, b.low}).Draw(t, "peek ring")
 				limit := rapid.IntRange(0, 12).Draw(t, "limit")
-				got, at := r.peek(nil, limit)
+				peekedItems, at := r.peek(nil, limit, nil)
+				got := decodeItems(t, peekedItems)
 				m := models[r]
 				want := m.items[:min(limit, len(m.items))]
 				if len(want) > 0 {
@@ -129,8 +132,8 @@ func TestBuffersFollowTheDropRules(t *testing.T) {
 				}
 			}
 			for r, m := range models {
-				if r.len() != len(m.items) {
-					t.Fatalf("step %d: ring holds %d, model %d", i, r.len(), len(m.items))
+				if r.count() != len(m.items) {
+					t.Fatalf("step %d: ring holds %d, model %d", i, r.count(), len(m.items))
 				}
 			}
 			for _, level := range []string{contract.LevelError, contract.LevelCritical, contract.LevelUnknown} {
@@ -147,7 +150,7 @@ func TestBuffersFollowTheDropRules(t *testing.T) {
 			}
 			buffered := int64(0)
 			for _, m := range models {
-				for _, l := range m.items {
+				for _, l := range m.items { //nolint:gocritic // small test entries
 					if l.Level == level {
 						buffered++
 					}
@@ -184,8 +187,8 @@ func TestNoImportantLogIsDroppedWhileThereIsRoom(t *testing.T) {
 				t.Fatalf("%d %s dropped with room in the high ring", got[level], level)
 			}
 		}
-		if b.high.len() != highCap {
-			t.Fatalf("high ring holds %d, want %d", b.high.len(), highCap)
+		if b.high.count() != highCap {
+			t.Fatalf("high ring holds %d, want %d", b.high.count(), highCap)
 		}
 	})
 }
@@ -218,7 +221,8 @@ func TestTelemetryRingKeepsTheNewestFrames(t *testing.T) {
 	for i := range 5 {
 		b.pushFrame(contract.TelemetryFrame{Seq: int64(i)})
 	}
-	frames, at := b.frames.peek(nil, 10)
+	raw, at := b.frames.peek(nil, 10, nil)
+	frames := decodeFrames(t, raw)
 	if len(frames) != 3 || frames[0].Seq != 2 || frames[2].Seq != 4 || at != 2 {
 		t.Fatalf("frames %+v at %d; want seq 2–4 at 2", frames, at)
 	}
@@ -230,23 +234,23 @@ func TestTelemetryRingKeepsTheNewestFrames(t *testing.T) {
 // A commit after the producer overwrote some peeked entries removes only
 // entries up to the peeked ones, never newer entries.
 func TestCommitAfterOverwriteKeepsNewerEntries(t *testing.T) {
-	r := newRing[int](3)
+	r := newRing[int](3, nil)
 	for i := range 3 {
 		r.push(i, nil)
 	}
-	peeked, at := r.peek(nil, 2) // 0, 1
-	r.push(3, nil)               // overwrites 0
-	r.push(4, nil)               // overwrites 1
+	peeked, at := r.peek(nil, 2, nil) // 0, 1
+	r.push(3, nil)                    // overwrites 0
+	r.push(4, nil)                    // overwrites 1
 	r.commit(at + uint64(len(peeked)))
-	if got, _ := r.peek(nil, 10); len(got) != 3 || got[0] != 2 || got[2] != 4 {
+	if got, _ := r.peek(nil, 10, nil); len(got) != 3 || got[0] != 2 || got[2] != 4 {
 		t.Fatalf("after commit: %v, want [2 3 4]", got)
 	}
 	r.commit(100) // past the end: removes everything there is
-	if r.len() != 0 {
-		t.Fatalf("len = %d after committing everything", r.len())
+	if r.count() != 0 {
+		t.Fatalf("len = %d after committing everything", r.count())
 	}
 	r.push(5, nil)
-	if got, at := r.peek(nil, 1); len(got) != 1 || got[0] != 5 || at != 5 {
+	if got, at := r.peek(nil, 1, nil); len(got) != 1 || got[0] != 5 || at != 5 {
 		t.Fatalf("peek after reuse = %v at %d", got, at)
 	}
 }
@@ -257,7 +261,7 @@ func TestOverwritingAPeekedEntryIsNotADrop(t *testing.T) {
 	b := newBuffers(2, 1, 1, 80)
 	b.pushLog(contract.LogEntry{Level: contract.LevelError, Message: "a"})
 	b.pushLog(contract.LogEntry{Level: contract.LevelError, Message: "b"})
-	if got, _ := b.high.peek(nil, 1); len(got) != 1 || got[0].Message != "a" {
+	if got, _ := b.high.peek(nil, 1, nil); len(got) != 1 || decodeItems(t, got)[0].Message != "a" {
 		t.Fatalf("peek = %+v", got)
 	}
 	b.pushLog(contract.LogEntry{Level: contract.LevelError, Message: "c"}) // overwrites the peeked "a"
@@ -275,7 +279,7 @@ func TestOverwritingAPeekedEntryIsNotADrop(t *testing.T) {
 // overwritten; go test -race checks the locking.
 func TestRingWithConcurrentProducerAndConsumer(t *testing.T) {
 	const total = 20000
-	r := newRing[int](64)
+	r := newRing[int](64, nil)
 	var overwritten int
 	produced := make(chan struct{})
 	go func() {
@@ -293,10 +297,10 @@ func TestRingWithConcurrentProducerAndConsumer(t *testing.T) {
 			finished = true
 		default:
 		}
-		batch, at := r.peek(nil, 16)
+		batch, at := r.peek(nil, 16, nil)
 		received = append(received, batch...)
 		r.commit(at + uint64(len(batch)))
-		if finished && r.len() == 0 {
+		if finished && r.count() == 0 {
 			break
 		}
 	}
@@ -310,6 +314,45 @@ func TestRingWithConcurrentProducerAndConsumer(t *testing.T) {
 	}
 }
 
+// count returns the number of entries.
+func (r *ring[T]) count() int {
+	n, _ := r.len()
+	return n
+}
+
+// decodeItems decodes buffered logs.
+func decodeItems(t interface {
+	Helper()
+	Fatalf(string, ...any)
+}, items []logItem) []contract.LogEntry {
+	t.Helper()
+	out := make([]contract.LogEntry, len(items))
+	for i, l := range items {
+		if err := json.Unmarshal(l.json, &out[i]); err != nil {
+			t.Fatalf("buffered log %d: %v", i, err)
+		}
+		if out[i].Level != l.level {
+			t.Fatalf("buffered log %d has level %s, item says %s", i, out[i].Level, l.level)
+		}
+	}
+	return out
+}
+
+// decodeFrames decodes buffered frames.
+func decodeFrames(t interface {
+	Helper()
+	Fatalf(string, ...any)
+}, raw []frameItem) []contract.TelemetryFrame {
+	t.Helper()
+	out := make([]contract.TelemetryFrame, len(raw))
+	for i, f := range raw {
+		if err := json.Unmarshal(f.json, &out[i]); err != nil {
+			t.Fatalf("buffered frame %d: %v", i, err)
+		}
+	}
+	return out
+}
+
 // items returns every entry without marking it peeked.
 func (r *ring[T]) items() []T {
 	r.mu.Lock()
@@ -319,4 +362,36 @@ func (r *ring[T]) items() []T {
 		out = append(out, r.buf[p%r.cap])
 	}
 	return out
+}
+
+// An item JSON cannot encode is dropped and counted, not buffered.
+func TestUnencodableItemsAreCountedAsDropped(t *testing.T) {
+	b := newBuffers(1, 1, 1, 80)
+	tooFar := contract.NewTimestamp(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)) // past RFC 3339
+	if b.pushLog(contract.LogEntry{Level: contract.LevelError, Timestamp: tooFar}) {
+		t.Fatal("unencodable log stored")
+	}
+	b.pushFrame(contract.TelemetryFrame{Timestamp: tooFar})
+	if n, _ := b.pending(); n != 0 || b.droppedTotal() != 2 || b.droppedLogs()[contract.LevelError] != 1 {
+		t.Fatalf("pending %d, dropped %d %v", n, b.droppedTotal(), b.droppedLogs())
+	}
+	if b.takeHighOverwritten() != 0 || b.takeDroppedSinceFrame() != 1 || b.takeDroppedSinceFrame() != 0 {
+		t.Fatal("unencodable log miscounted")
+	}
+}
+
+// A frame that is overwritten, or cannot be encoded, passes its logs_dropped
+// on to the next frame, so the frames delivered still add up.
+func TestALostFrameHandsItsLogsDroppedOn(t *testing.T) {
+	b := newBuffers(1, 1, 1, 80)
+	b.pushFrame(contract.TelemetryFrame{Seq: 0, LogsDropped: 3})
+	b.pushFrame(contract.TelemetryFrame{Seq: 1, LogsDropped: 4}) // overwrites frame 0
+	tooFar := contract.NewTimestamp(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))
+	b.pushFrame(contract.TelemetryFrame{Seq: 2, Timestamp: tooFar, LogsDropped: 5}) // cannot be encoded
+	if got := b.takeDroppedSinceFrame(); got != 8 {
+		t.Fatalf("passed on %d, want 3 + 5", got)
+	}
+	if b.droppedTotal() != 2 {
+		t.Fatalf("frames dropped = %d, want 2", b.droppedTotal())
+	}
 }

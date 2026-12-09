@@ -6,6 +6,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -87,6 +88,28 @@ func (e *Env) Duration(name string, def time.Duration) time.Duration {
 		return def
 	}
 	return d
+}
+
+// Bytes returns the variable as a positive size in bytes, or def. It takes a
+// plain number of bytes or one with a KB or MB suffix (1 KB = 1024 bytes), as
+// in "256KB" or "16MB".
+func (e *Env) Bytes(name string, def int) int {
+	v, ok := e.raw(name)
+	if !ok {
+		return def
+	}
+	digits, unit := v, 1
+	for suffix, size := range map[string]int{"KB": 1 << 10, "MB": 1 << 20} {
+		if d, found := strings.CutSuffix(strings.ToUpper(v), suffix); found {
+			digits, unit = strings.TrimSpace(d), size
+		}
+	}
+	n, err := strconv.Atoi(digits)
+	if err != nil || n <= 0 || n > math.MaxInt/unit {
+		e.fail(name, v, "a positive size such as 262144, 256KB or 16MB")
+		return def
+	}
+	return n * unit
 }
 
 // Err returns every parse error so far, joined, or nil.

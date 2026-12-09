@@ -37,6 +37,7 @@ func DecodeBatch(data []byte) (DecodedBatch, error) {
 		DroneID        *string           `json:"drone_id"`
 		BootID         *string           `json:"boot_id"`
 		BatchSeq       *int64            `json:"batch_seq"`
+		Dropped        map[string]int64  `json:"dropped"`
 		CommandReports []json.RawMessage `json:"command_reports"`
 		Logs           []json.RawMessage `json:"logs"`
 		Telemetry      []json.RawMessage `json:"telemetry"`
@@ -55,7 +56,9 @@ func DecodeBatch(data []byte) (DecodedBatch, error) {
 		return DecodedBatch{}, fmt.Errorf("%w: missing batch_seq", ErrInvalidEnvelope)
 	}
 
-	out := DecodedBatch{Batch: Batch{V: *wire.V, DroneID: *wire.DroneID, BootID: *wire.BootID, BatchSeq: *wire.BatchSeq}}
+	out := DecodedBatch{Batch: Batch{
+		V: *wire.V, DroneID: *wire.DroneID, BootID: *wire.BootID, BatchSeq: *wire.BatchSeq, Dropped: wire.Dropped,
+	}}
 	invalid := func(kind string, i int, err error) {
 		out.InvalidItems++
 		if len(out.ItemErrors) < maxItemErrors {
@@ -119,13 +122,14 @@ func decodeLog(raw json.RawMessage) (LogEntry, error) {
 
 func decodeFrame(raw json.RawMessage) (TelemetryFrame, error) {
 	var w struct {
-		Seq        *int64     `json:"seq"`
-		Timestamp  *Timestamp `json:"timestamp"`
-		Location   *Location  `json:"location"`
-		BatteryPct *float64   `json:"battery_pct"`
-		SignalDBm  *float64   `json:"signal_dbm"`
-		MotorTempC *float64   `json:"motor_temp_c"`
-		Status     *string    `json:"status"`
+		Seq         *int64     `json:"seq"`
+		Timestamp   *Timestamp `json:"timestamp"`
+		Location    *Location  `json:"location"`
+		BatteryPct  *float64   `json:"battery_pct"`
+		SignalDBm   *float64   `json:"signal_dbm"`
+		MotorTempC  *float64   `json:"motor_temp_c"`
+		Status      *string    `json:"status"`
+		LogsDropped int64      `json:"logs_dropped"`
 	}
 	if err := json.Unmarshal(raw, &w); err != nil {
 		return TelemetryFrame{}, err
@@ -143,6 +147,7 @@ func decodeFrame(raw json.RawMessage) (TelemetryFrame, error) {
 	return TelemetryFrame{
 		Seq: *w.Seq, Timestamp: *w.Timestamp, Location: *w.Location,
 		BatteryPct: *w.BatteryPct, SignalDBm: *w.SignalDBm, MotorTempC: *w.MotorTempC, Status: *w.Status,
+		LogsDropped: w.LogsDropped,
 	}, nil
 }
 

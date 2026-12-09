@@ -48,9 +48,13 @@ type Config struct {
 	// RING_TELEMETRY: each drone's ring sizes. RingLowDebugPct is
 	// RING_LOW_DEBUG_PCT: the low ring refuses DEBUG logs above this percentage full.
 	RingHigh, RingLow, RingTelemetry, RingLowDebugPct int
-	ControlAddr                                       string // CONTROL_ADDR: control API address
-	LogLevel                                          string // LOG_LEVEL: debug, info, warn or error
-	ReadyFile                                         string // READY_FILE: if set, created once the simulator is ready (for health checks)
+	// BatchMaxItems, BatchMaxBytes and BatchMaxWait are BATCH_MAX_ITEMS,
+	// BATCH_MAX_BYTES and BATCH_MAX_WAIT: a batch goes out at whichever comes first.
+	BatchMaxItems, BatchMaxBytes int
+	BatchMaxWait                 time.Duration
+	ControlAddr                  string // CONTROL_ADDR: control API address
+	LogLevel                     string // LOG_LEVEL: debug, info, warn or error
+	ReadyFile                    string // READY_FILE: if set, created once the simulator is ready (for health checks)
 }
 
 func loadConfig(env *config.Env) (Config, error) {
@@ -70,6 +74,9 @@ func loadConfig(env *config.Env) (Config, error) {
 		RingLow:           env.Int("RING_LOW", agent.DefaultRingLow, 1),
 		RingTelemetry:     env.Int("RING_TELEMETRY", agent.DefaultRingTelemetry, 1),
 		RingLowDebugPct:   env.Int("RING_LOW_DEBUG_PCT", agent.DefaultRingLowDebugPct, 1),
+		BatchMaxItems:     env.Int("BATCH_MAX_ITEMS", agent.DefaultBatchMaxItems, 1),
+		BatchMaxBytes:     env.Bytes("BATCH_MAX_BYTES", agent.DefaultBatchMaxBytes),
+		BatchMaxWait:      env.Duration("BATCH_MAX_WAIT", agent.DefaultBatchMaxWait),
 		ControlAddr:       env.String("CONTROL_ADDR", ":9090"),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 		ReadyFile:         env.String("READY_FILE", ""),
@@ -153,6 +160,9 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			RingLow:           cfg.RingLow,
 			RingTelemetry:     cfg.RingTelemetry,
 			RingLowDebugPct:   cfg.RingLowDebugPct,
+			BatchMaxItems:     cfg.BatchMaxItems,
+			BatchMaxBytes:     cfg.BatchMaxBytes,
+			BatchMaxWait:      cfg.BatchMaxWait,
 		},
 		Seed:         cfg.SimSeed,
 		KernelRate:   cfg.KernelLogRate,

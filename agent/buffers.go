@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"maps"
 	"sync"
 
@@ -15,34 +16,55 @@ const (
 	DefaultRingLowDebugPct = 80
 )
 
+// logItem is a buffered log, already encoded as JSON, with its level for
+// drop accounting.
+type logItem struct {
+	level string
+	json  json.RawMessage
+}
+
+// frameItem is a buffered telemetry frame, already encoded as JSON, with its
+// logs_dropped: if the frame is lost, that count passes to the next frame.
+type frameItem struct {
+	json        json.RawMessage
+	logsDropped int64
+}
+
+func logItemSize(l logItem) int { return len(l.json) }
+func frameSize(f frameItem) int { return len(f.json) }
+
 // buffers are one drone's three rings: high-priority logs (ERROR, CRITICAL,
 // UNKNOWN), low-priority logs (DEBUG, INFO, WARN) and telemetry frames.
 // Memory stays bounded however long the server is away: under pressure DEBUG
 // goes first, then the oldest INFO and WARN, and ERROR and CRITICAL are kept
 // while the high ring has room.
 //
+// Items are stored encoded, so the shipper knows the size of what is waiting
+// and a batch is built from the same bytes every time.
+//
 // Every drop is counted: logs per level, frames on their own. A drop is a
-// DEBUG log refused because the low ring is more than lowDebugPct full, or
-// the oldest entry of a full ring overwritten by a new one before the shipper
-// took it.
+// DEBUG log refused because the low ring is more than lowDebugPct full, the
+// oldest entry of a full ring overwritten by a new one before the shipper
+// took it, or an item that cannot be encoded.
 type buffers struct {
-	high, low *ring[contract.LogEntry]
-	frames    *ring[contract.TelemetryFrame]
+	high, low *ring[logItem]
+	frames    *ring[frameItem]
 	// refuseDebug refuses DEBUG logs while the low ring is more than lowDebugPct full.
 	refuseDebug func(n, capacity uint64) bool
 	// ready wakes the shipper when an item arrives; it holds at most one signal.
 	ready chan struct{}
 
 	mu              sync.Mutex
-	dropped         map[string]int64 // logs per level
+	dropped         map[string]int64 // logs per level, since the agent started
 	framesDropped   int64
 	highOverwritten int64 // high-priority logs overwritten since takeHighOverwritten
+	sinceFrame      int64 // logs dropped since takeDroppedSinceFrame
 }
 
 func newBuffers(high, low, frames, lowDebugPct int) *buffers {
 	return &buffers{
-		high: newRing[contract.LogEntry](high), low: newRing[contract.LogEntry](low),
-		frames: newRing[contract.TelemetryFrame](frames),
+		high: newRing(high, logItemSize), low: newRing(low, logItemSize),
+		frames: newRing(frames, frameSize),
 		refuseDebug: func(n, capacity uint64) bool {
 			return n*100 > capacity*uint64(lowDebugPct) //nolint:gosec // G115: checked to be 1–100.
 		},
@@ -71,18 +93,23 @@ func (b *buffers) pushLog(l contract.LogEntry) bool { return b.push(l, true) }
 func (b *buffers) pushReport(l contract.LogEntry) bool { return b.push(l, false) }
 
 func (b *buffers) push(l contract.LogEntry, report bool) bool {
+	data, err := json.Marshal(l)
+	if err != nil { // a value JSON cannot hold, such as a NaN location
+		b.countLog(l.Level, false)
+		return false
+	}
 	r, refuse := b.low, func(uint64, uint64) bool { return false }
 	if highPriority(l.Level) {
 		r = b.high
 	} else if l.Level == contract.LevelDebug {
 		refuse = b.refuseDebug
 	}
-	stored, evicted, overwrote := r.push(l, refuse)
+	stored, evicted, overwrote := r.push(logItem{l.Level, data}, refuse)
 	switch {
 	case !stored:
 		b.countLog(l.Level, false)
 	case overwrote:
-		b.countLog(evicted.Level, report && r == b.high)
+		b.countLog(evicted.level, report && r == b.high)
 	}
 	if stored {
 		b.wake()
@@ -94,26 +121,84 @@ func (b *buffers) countLog(level string, high bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.dropped[level]++
+	b.sinceFrame++
 	if high {
 		b.highOverwritten++
 	}
 }
 
 // pushFrame stores f, overwriting the oldest frame if the ring is full, so the
-// newest state always survives.
+// newest state always survives. A frame lost this way, or one that cannot be
+// encoded, hands its logs_dropped on to the next frame.
 func (b *buffers) pushFrame(f contract.TelemetryFrame) {
-	if _, _, overwrote := b.frames.push(f, nil); overwrote {
+	lost := frameItem{logsDropped: f.LogsDropped}
+	data, err := json.Marshal(f)
+	overwrote := err != nil // a value JSON cannot hold, such as a NaN reading
+	if !overwrote {
+		_, lost, overwrote = b.frames.push(frameItem{data, f.LogsDropped}, nil)
+		b.wake()
+	}
+	if overwrote {
 		b.mu.Lock()
 		b.framesDropped++
+		b.sinceFrame += lost.logsDropped
 		b.mu.Unlock()
 	}
-	b.wake()
 }
 
 func (b *buffers) wake() {
 	select {
 	case b.ready <- struct{}{}:
 	default: // a wake-up is already pending
+	}
+}
+
+// pending returns the number of buffered items and their encoded size.
+func (b *buffers) pending() (n, bytes int) {
+	for _, r := range []interface{ len() (int, int) }{b.high, b.frames, b.low} {
+		rn, rb := r.len()
+		n, bytes = n+rn, bytes+rb
+	}
+	return n, bytes
+}
+
+// take peeks the next batch's items: the oldest high-priority logs, then
+// frames, then low-priority logs, stopping at maxItems or at the first item
+// that would take the items past maxBytes (counting a comma per item). The
+// first item is always taken, however large, so one big item cannot stall
+// the drone. commit removes the taken items from their rings.
+func (b *buffers) take(maxItems, maxBytes int) (logs, frames []json.RawMessage, commit func()) {
+	n, size, full := 0, 0, false
+	fits := func(data []byte) bool {
+		if full || n == maxItems || (n > 0 && size+len(data)+1 > maxBytes) {
+			full = true
+			return false
+		}
+		n, size = n+1, size+len(data)+1
+		return true
+	}
+	fitsLog := func(l logItem) bool { return fits(l.json) }
+	fitsFrame := func(f frameItem) bool { return fits(f.json) }
+
+	high, highAt := b.high.peek(nil, maxItems, fitsLog)
+	frameItems, framesAt := b.frames.peek(nil, maxItems, fitsFrame)
+	low, lowAt := b.low.peek(nil, maxItems, fitsLog)
+	frames = make([]json.RawMessage, len(frameItems))
+	for i, f := range frameItems {
+		frames[i] = f.json
+	}
+	logs = make([]json.RawMessage, 0, len(high)+len(low))
+	for _, l := range high {
+		logs = append(logs, l.json)
+	}
+	for _, l := range low {
+		logs = append(logs, l.json)
+	}
+	nh, nf, nl := uint64(len(high)), uint64(len(frames)), uint64(len(low))
+	return logs, frames, func() {
+		b.high.commit(highAt + nh)
+		b.frames.commit(framesAt + nf)
+		b.low.commit(lowAt + nl)
 	}
 }
 
@@ -132,6 +217,16 @@ func (b *buffers) droppedTotal() int64 {
 	for _, c := range b.dropped {
 		n += c
 	}
+	return n
+}
+
+// takeDroppedSinceFrame returns how many logs were dropped since the last
+// call, for a telemetry frame's logs_dropped.
+func (b *buffers) takeDroppedSinceFrame() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	n := b.sinceFrame
+	b.sinceFrame = 0
 	return n
 }
 

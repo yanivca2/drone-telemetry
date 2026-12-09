@@ -42,7 +42,8 @@ func TestLoadConfig(t *testing.T) {
 		cfg.StopTimeout != 5*time.Second || cfg.ReconnectMin != 100*time.Millisecond || cfg.ReconnectMax != 5*time.Second ||
 		cfg.LogLevel != "info" || cfg.SimSeed != 42 || cfg.DroneCount != 1000 || cfg.DroneIDOffset != 0 ||
 		cfg.CKernelDrones != nil || cfg.KernelLogRate != 5 || cfg.ControlAddr != ":9090" ||
-		cfg.RingHigh != 50000 || cfg.RingLow != 10000 || cfg.RingTelemetry != 600 || cfg.RingLowDebugPct != 80 {
+		cfg.RingHigh != 50000 || cfg.RingLow != 10000 || cfg.RingTelemetry != 600 || cfg.RingLowDebugPct != 80 ||
+		cfg.BatchMaxItems != 500 || cfg.BatchMaxBytes != 256<<10 || cfg.BatchMaxWait != time.Second {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if cfg, err := loadConfig(config.FromMap(map[string]string{"SIM_SEED": "7"})); err != nil || cfg.SimSeed != 7 {
@@ -60,9 +61,14 @@ func TestLoadConfig(t *testing.T) {
 		cfg.RingHigh != 5 || cfg.RingLow != 6 || cfg.RingTelemetry != 7 || cfg.RingLowDebugPct != 100 {
 		t.Fatalf("ring settings: %+v, %v", cfg, err)
 	}
+	if cfg, err := loadConfig(config.FromMap(map[string]string{"BATCH_MAX_ITEMS": "50", "BATCH_MAX_BYTES": "64KB", "BATCH_MAX_WAIT": "2s"})); err != nil ||
+		cfg.BatchMaxItems != 50 || cfg.BatchMaxBytes != 64<<10 || cfg.BatchMaxWait != 2*time.Second {
+		t.Fatalf("batch settings: %+v, %v", cfg, err)
+	}
 	for name, value := range map[string]string{
 		"DRONE_COUNT": "0", "DRONE_ID_OFFSET": "-1", "C_KERNEL_DRONES": "some", "KERNEL_LOG_RATE": "5/min",
 		"RING_HIGH": "0", "RING_LOW": "0", "RING_TELEMETRY": "0", "RING_LOW_DEBUG_PCT": "101",
+		"BATCH_MAX_ITEMS": "0", "BATCH_MAX_BYTES": "1GB", "BATCH_MAX_WAIT": "0s",
 	} {
 		if _, err := loadConfig(config.FromMap(map[string]string{name: value})); err == nil || !strings.Contains(err.Error(), name) {
 			t.Fatalf("%s=%s: %v", name, value, err)

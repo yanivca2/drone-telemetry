@@ -87,11 +87,20 @@ type ingestServer struct {
 	batches []contract.Batch
 	status  int
 	url     string
+	gate    chan struct{} // while set, requests wait for it to close
+	held    chan struct{} // receives a signal when a request starts waiting
 }
 
 func newIngestServer(t *testing.T) *ingestServer {
-	s := &ingestServer{status: http.StatusAccepted}
+	s := &ingestServer{status: http.StatusAccepted, held: make(chan struct{}, 16)}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		gate := s.gate
+		s.mu.Unlock()
+		if gate != nil {
+			s.held <- struct{}{}
+			<-gate
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/ingest" || r.Header.Get("Content-Type") != "application/json" {
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
@@ -117,6 +126,31 @@ func (s *ingestServer) received() []contract.Batch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]contract.Batch(nil), s.batches...)
+}
+
+// hold makes requests wait until release.
+func (s *ingestServer) hold() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.gate = make(chan struct{})
+}
+
+// waitHeld waits until a request is waiting at the gate.
+func (s *ingestServer) waitHeld(t *testing.T) {
+	t.Helper()
+	select {
+	case <-s.held:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no request reached the server")
+	}
+}
+
+// release lets held and later requests through.
+func (s *ingestServer) release() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	close(s.gate)
+	s.gate = nil
 }
 
 func (s *ingestServer) setStatus(code int) {
@@ -178,6 +212,7 @@ func startAgentOn(t *testing.T, server *ingestServer) *harness {
 	a, err := New(Config{
 		DroneID: "drn-0001", SocketPath: h.socket, ServerURL: h.server.url,
 		TelemetryInterval: time.Second, RequestTimeout: 5 * time.Second,
+		BatchMaxItems:   1, // one item per batch, so tests see each item arrive
 		OnKernelConnect: func() { h.connects.Add(1) },
 		Clock:           h.clock, Logger: slog.New(slog.DiscardHandler), Sensors: h.sensors,
 	})
@@ -545,7 +580,7 @@ func TestAgentCountsRefusedDebugWithoutUsingASeq(t *testing.T) {
 	if got := a.DroppedLogs(); a.Dropped() != 1 || got[contract.LevelDebug] != 1 {
 		t.Fatalf("dropped %d, per level %v; want one DEBUG", a.Dropped(), got)
 	}
-	logs := a.bufs.low.items()
+	logs := decodeItems(t, a.bufs.low.items())
 	if len(logs) != 4 || logs[3].Seq != 3 || logs[3].Level != contract.LevelWarn {
 		t.Fatalf("low ring = %+v; want the WARN with seq 3", logs)
 	}
@@ -566,7 +601,7 @@ func TestAgentReportsHighPriorityOverwritesOnce(t *testing.T) {
 		// the report itself overwrote an entry of the full ring
 		a.reportHighOverwrites()
 	}
-	logs := a.bufs.high.items()
+	logs := decodeItems(t, a.bufs.high.items())
 	if len(logs) != 2 || logs[0].Level != contract.LevelError {
 		t.Fatalf("high ring = %+v; want one ERROR and one report", logs)
 	}
@@ -592,16 +627,21 @@ func TestShipperTakesHighThenTelemetryThenLow(t *testing.T) {
 	a.enqueueLog(&Event{Level: contract.LevelCritical})
 	var order []string
 	for {
-		b, commit, ok := a.nextBatch()
-		if !ok {
-			break
-		}
-		if len(b.Telemetry) == 1 {
+		logs, frames, commit := a.bufs.take(1, 1<<20)
+		switch {
+		case len(frames) == 1:
 			order = append(order, "telemetry")
-		} else {
-			order = append(order, b.Logs[0].Level)
+		case len(logs) == 1:
+			var l contract.LogEntry
+			if err := json.Unmarshal(logs[0], &l); err != nil {
+				t.Fatal(err)
+			}
+			order = append(order, l.Level)
 		}
 		commit()
+		if len(logs)+len(frames) == 0 {
+			break
+		}
 	}
 	if strings.Join(order, ",") != "CRITICAL,telemetry,INFO" {
 		t.Fatalf("order = %v", order)
@@ -613,6 +653,7 @@ func TestNewChecksTheConfig(t *testing.T) {
 	for name, mutate := range map[string]func(*Config){
 		"drone":    func(c *Config) { c.DroneID = "" },
 		"ring":     func(c *Config) { c.RingLow = -1 },
+		"batch":    func(c *Config) { c.BatchMaxWait = -time.Second },
 		"pct low":  func(c *Config) { c.RingLowDebugPct = -1 },
 		"pct high": func(c *Config) { c.RingLowDebugPct = 101 },
 		"socket":   func(c *Config) { c.SocketPath = "" },
@@ -691,7 +732,7 @@ func TestReconnectBacksOffUntilTheKernelSocketAppears(t *testing.T) {
 	connected := make(chan struct{}, 1)
 	a, err := New(Config{DroneID: "d", SocketPath: path, ServerURL: server.url, TelemetryInterval: time.Hour,
 		RequestTimeout: time.Second, Clock: clk, Logger: slog.New(slog.DiscardHandler), Sensors: idleSensors,
-		ReconnectMin: 100 * time.Millisecond, ReconnectMax: 400 * time.Millisecond,
+		ReconnectMin: 100 * time.Millisecond, ReconnectMax: 400 * time.Millisecond, BatchMaxItems: 1,
 		OnKernelConnect: func() { connected <- struct{}{} }})
 	if err != nil {
 		t.Fatal(err)
@@ -809,15 +850,10 @@ func TestPostReportsEachKindOfFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ok := contract.Batch{V: 1, DroneID: "d", BootID: "b"}
+	ok := []byte(`{"v":1,"drone_id":"d","boot_id":"b","batch_seq":0}`)
 
 	if err := a.post(t.Context(), ok); err == nil {
 		t.Error("post to a stopped server succeeded")
-	}
-
-	tooFar := contract.Batch{Telemetry: []contract.TelemetryFrame{{Timestamp: contract.NewTimestamp(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))}}}
-	if err := a.post(t.Context(), tooFar); err == nil {
-		t.Error("post of an unencodable batch succeeded")
 	}
 
 	a.ingestURL = "http://bad host/"
@@ -870,8 +906,8 @@ func TestAgentReadsAKernelSourceInPlaceOfTheSocket(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
 	testutil.Eventually(t, 2*time.Second, func() bool {
-		for _, b := range server.received() {
-			if len(b.Logs) == 1 && b.Logs[0].Message == "second" {
+		for _, l := range logsOf(server.received()) {
+			if l.Message == "second" {
 				return true
 			}
 		}

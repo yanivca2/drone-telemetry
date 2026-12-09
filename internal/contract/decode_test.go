@@ -111,6 +111,29 @@ func TestDecodeBatchKeepsOptionalFieldsAndIgnoresUnknownOnes(t *testing.T) {
 	}
 }
 
+// The drop counts are optional: a batch carries its agent's totals per
+// level, and a frame the logs dropped since the previous frame.
+func TestDecodeBatchKeepsDropCounts(t *testing.T) {
+	frame := `{"seq":3,"timestamp":"2026-12-07T10:00:00Z","location":{"lat":1,"lon":2},` +
+		`"battery_pct":50,"signal_dbm":-70,"motor_temp_c":30,"status":"IDLE"`
+	got, err := DecodeBatch([]byte(`{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1,"dropped":{"DEBUG":7,"INFO":1},` +
+		`"telemetry":[` + frame + `,"logs_dropped":4},` + frame + `}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Dropped, map[string]int64{"DEBUG": 7, "INFO": 1}) ||
+		got.Telemetry[0].LogsDropped != 4 || got.Telemetry[1].LogsDropped != 0 {
+		t.Fatalf("dropped = %v, frames = %+v", got.Dropped, got.Telemetry)
+	}
+	if b, err := DecodeBatch([]byte(`{"v":1,"drone_id":"d","boot_id":"b","batch_seq":1}`)); err != nil || b.Dropped != nil {
+		t.Fatalf("batch without drops: %+v, %v", b.Batch, err)
+	}
+	encoded, encErr := json.Marshal(Batch{Telemetry: []TelemetryFrame{{}}})
+	if encErr != nil || strings.Contains(string(encoded), "dropped") {
+		t.Fatalf("zero drop counts are encoded: %s, %v", encoded, encErr)
+	}
+}
+
 func TestDecodeBatchCapsItemErrorsButCountsAll(t *testing.T) {
 	bad := make([]string, maxItemErrors+5)
 	for i := range bad {

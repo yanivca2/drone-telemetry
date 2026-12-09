@@ -253,7 +253,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Three fixed rings per drone, each behind a mutex: high (ERROR/CRITICAL/UNKNOWN, 50,000), low (DEBUG/INFO/WARN, 10,000) and telemetry (600). The low ring refuses DEBUG above 80% full; full rings overwrite their oldest entry; every drop is counted per level. Reading is peek-then-commit.
 
   *Done when:* property tests show no ERROR/CRITICAL is dropped while there is room and the drop counts add up; `go test -race` is clean. *Commit:* `feat(agent): priority ring buffers with drop accounting`
-- [ ] **E4.3 Batcher**
+- [x] **E4.3 Batcher**
 
   Flush at 500 items, 256 KB or 1 s, whichever comes first, filled high-priority first, then telemetry, then low. Each batch gets a `batch_seq` and the `dropped` counters; frames carry `logs_dropped`.
 
