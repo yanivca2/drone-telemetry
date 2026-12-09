@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"drone-telemetry/internal/contract"
 )
@@ -88,12 +89,31 @@ func validateEnvelope(b *contract.DecodedBatch) error {
 	return nil
 }
 
+// timeWindow is the span of timestamps the server takes logs and frames in,
+// by its own clock: from now minus TELEMETRY_RETENTION to now plus
+// CLOCK_SKEW_MAX. A zero bound leaves that side open.
+type timeWindow struct{ from, to time.Time }
+
+// holds reports whether ts lies inside w.
+func (w timeWindow) holds(ts time.Time) bool {
+	return (w.from.IsZero() || !ts.Before(w.from)) && (w.to.IsZero() || !ts.After(w.to))
+}
+
 // validateItems drops the items that fail validation, and the drop counts
 // that do not name a known level or are negative, counting each in
 // InvalidItems and describing the first few in ItemErrors. Drop counts are
 // totals the agent repeats in every batch, so one bad entry must not cost
-// the batches that carry it.
-func validateItems(b *contract.DecodedBatch) {
+// the batches that carry it. Valid logs and frames whose timestamp lies
+// outside w are dropped too, and counted in ClockSkewed: a drone whose clock
+// was reset (say to 1970 after a reboot) would otherwise send data that is
+// never current, or that no partition can hold.
+func validateItems(b *contract.DecodedBatch, w timeWindow) {
+	skewed := func(ts contract.Timestamp) {
+		if b.ClockSkewed == 0 {
+			b.ClockSkewExample = ts
+		}
+		b.ClockSkewed++
+	}
 	invalid := func(err error) {
 		b.InvalidItems++
 		if len(b.ItemErrors) < maxItemErrors {
@@ -109,18 +129,26 @@ func validateItems(b *contract.DecodedBatch) {
 	// Each error is formatted only when there is one: boxing the seq for an
 	// error message on every item would allocate on the hot path.
 	b.Logs = keep(b.Logs, func(l contract.LogEntry) bool {
-		err := validateLog(&l)
-		if err != nil {
+		if err := validateLog(&l); err != nil {
 			invalid(fmt.Errorf("log seq %d: %w", l.Seq, err))
+			return false
 		}
-		return err == nil
+		if !w.holds(l.Timestamp.Time) {
+			skewed(l.Timestamp)
+			return false
+		}
+		return true
 	})
 	b.Telemetry = keep(b.Telemetry, func(f contract.TelemetryFrame) bool {
-		err := validateFrame(&f)
-		if err != nil {
+		if err := validateFrame(&f); err != nil {
 			invalid(fmt.Errorf("telemetry seq %d: %w", f.Seq, err))
+			return false
 		}
-		return err == nil
+		if !w.holds(f.Timestamp.Time) {
+			skewed(f.Timestamp)
+			return false
+		}
+		return true
 	})
 	b.CommandReports = keep(b.CommandReports, func(r contract.CommandReport) bool {
 		err := validateReport(&r)

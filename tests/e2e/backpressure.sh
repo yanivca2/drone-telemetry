@@ -30,7 +30,11 @@ quick=${QUICK:-}
 outage=${OUTAGE_SECONDS:-$([ -n "$quick" ] && echo 20 || echo 60)}
 drain=${DRAIN_SECONDS:-90}         # retries back off up to 30 s, then send the backlog
 settle=${SETTLE_SECONDS:-30}       # then each drone must show an empty high ring with nothing in flight
-max_growth=${MEM_GROWTH_MAX_MB:-64} # allowed rise of the simulator's memory during the outage
+# MEM_GROWTH_MAX_MB is the allowed rise of the simulator's memory during the
+# outage. By default 64 MiB for the storming drone and the process, plus
+# 0.1 MiB per drone: in 60 s each drone buffers about 60 frames and 300 logs,
+# far from filling its rings, so the fleet grows by about that much, bounded.
+max_growth=${MEM_GROWTH_MAX_MB:-}
 # The stack's compose command; make e2e passes its own.
 read -r -a compose <<<"${COMPOSE:-docker compose --file deploy/docker-compose.yml --env-file deploy/.env}"
 
@@ -40,6 +44,10 @@ fail() {
   exit 1
 }
 drones() { curl -fsS "$control/control/drones"; }
+if [ -z "$max_growth" ]; then
+  fleet=$(drones | jq '.drones | length') || fail "cannot list the simulator's drones at $control"
+  max_growth=$((64 + fleet / 10))
+fi
 info() { drones | jq -c --arg d "$drone" '.drones[] | select(.drone_id == $d)'; }
 level() { jq -r --arg l "$2" ".counters.levels[\$l].$3 // 0" <<<"$1"; } # level <info> <LEVEL> <logged|sent|dropped>
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/testutil"
 )
 
@@ -149,6 +150,7 @@ func TestUpkeepMakesPartitionsWhenADropCannotLock(t *testing.T) {
 	t.Parallel()
 	pool, url := migrated(t)
 	k, _ := newKeeper(pool, at(10, 20), &testutil.SyncBuffer{})
+	k.Coverage = NewCoverage()
 	if err := k.Upkeep(t.Context(), at(10, 20)); err != nil {
 		t.Fatal(err)
 	}
@@ -175,19 +177,33 @@ func TestUpkeepMakesPartitionsWhenADropCannotLock(t *testing.T) {
 	}
 	if got, want := partitionsOf(t, pool, "telemetry"), hourly("telemetry", 5, 14); !slices.Equal(got, want) {
 		t.Fatalf("telemetry partitions = %v, want %v", got, want)
+	} // The creates went through, so the writer may use the new hour.
+	if !k.Coverage.Covers("logs", at(14, 59)) || k.Coverage.Covers("logs", at(15, 0)) {
+		t.Fatal("coverage did not follow the partitions made")
 	}
 }
 
 func TestUpkeepReportsFailures(t *testing.T) {
 	t.Parallel()
 	pool, _ := migrated(t)
-	// A partition under another name already holds 10:00-11:00.
+	// A partition under another name already holds 10:00-11:00, and one
+	// from 00:00 is past retention.
 	mustExec(t, pool, `CREATE TABLE logs_other PARTITION OF logs FOR VALUES FROM ('2026-12-09 10:00Z') TO ('2026-12-09 11:00Z')`)
+	mustExec(t, pool, `CREATE TABLE logs_p2026120900 PARTITION OF logs FOR VALUES FROM ('2026-12-09 00:00Z') TO ('2026-12-09 01:00Z')`)
 	var logs testutil.SyncBuffer
 	k, clk := newKeeper(pool, at(10, 20), &logs)
+	k.Coverage = NewCoverage()
 	err := k.Upkeep(t.Context(), at(10, 20))
 	if err == nil || !strings.Contains(err.Error(), "partitions of logs") || strings.Contains(err.Error(), "partitions of telemetry") {
 		t.Fatalf("err = %v, want a logs failure only", err)
+	}
+	// Logs' partitions were not made, so the writer keeps every log row out.
+	if k.Coverage.Covers("logs", at(10, 20)) || !k.Coverage.Covers("telemetry", at(10, 20)) || k.Coverage.CoversAll(at(10, 20)) {
+		t.Fatal("coverage counts a pass whose creates failed")
+	}
+	// A pass whose creates failed drops nothing.
+	if !slices.Contains(partitionsOf(t, pool, "logs"), "logs_p2026120900") {
+		t.Fatal("a pass whose creates failed dropped an old partition")
 	}
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -202,5 +218,35 @@ func TestUpkeepReportsFailures(t *testing.T) {
 	testutil.Eventually(t, 10*time.Second, func() bool { return strings.Contains(logs.String(), "partition upkeep failed") })
 	if strings.Contains(logs.String(), "partitions kept") {
 		t.Fatal("a failed pass was logged as kept")
+	}
+}
+
+// A batch mixing valid rows with rows no partition holds: the valid rows are
+// stored, the others dropped and counted, and none fails the flush. Upkeep
+// here made partitions only 1 hour ahead, while the writer's window reaches
+// 3, so one row falls in the gap; another is from 1970.
+func TestWriterStoresTheValidRowsOfAMixedBatch(t *testing.T) {
+	t.Parallel()
+	pool, _ := migrated(t)
+	k, _ := newKeeper(pool, at(10, 20), &testutil.SyncBuffer{})
+	k.Retention.Ahead = 1
+	k.Coverage = NewCoverage()
+	if err := k.Upkeep(t.Context(), at(10, 20)); err != nil {
+		t.Fatal(err)
+	}
+	w := startWriter(t, pool, WriterConfig{Retention: testRetention, Coverage: k.Coverage, Clock: testutil.NewFakeClock(at(10, 20))})
+	for seq, ts := range []time.Time{at(10, 0), at(12, 30), at(10, 1), time.Unix(5, 0).UTC(), at(11, 59)} {
+		f := testFrame(int64(seq))
+		f.Timestamp = contract.NewTimestamp(ts)
+		w.AddTelemetry(f)
+	}
+	if err := w.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if st := w.Stats().Telemetry; st.Written != 3 || st.OutOfRange != 2 || st.Failed != 0 || st.Retries != 0 {
+		t.Fatalf("stats = %+v, want 3 written and 2 out of range", st)
+	}
+	if got := queryStrings(t, pool, `SELECT seq::text FROM telemetry ORDER BY seq`); !slices.Equal(got, []string{"0", "2", "4"}) {
+		t.Fatalf("stored seqs = %v", got)
 	}
 }

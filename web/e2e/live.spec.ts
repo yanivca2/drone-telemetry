@@ -20,6 +20,27 @@ test("dashboard shows kernel log lines arriving from the simulated drone", async
 // E3.2: the telemetry card follows the drone models, so its values change
 // every second. It shows whichever drone of the fleet reported last.
 test("telemetry card shows the drone model's values changing every second", async ({ page }) => {
+  // With the full fleet, the card rarely shows the same drone twice a second
+  // apart, so also record drn-0001's frames as they reach the page, on the
+  // page's own socket, to check its 1 s cadence.
+  await page.addInitScript(() => {
+    const times: string[] = [];
+    (window as unknown as { droneFrames: string[] }).droneFrames = times;
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        super(url, protocols);
+        this.addEventListener("message", (e: MessageEvent) => {
+          try {
+            const m = JSON.parse(String(e.data));
+            if (m.stream === "telemetry" && m.data?.drone_id === "drn-0001") times.push(m.data.timestamp);
+          } catch {
+            // not JSON: not ours
+          }
+        });
+      }
+    };
+  });
   await page.goto("/");
   const card = page.getByRole("region", { name: "Latest telemetry" });
   const value = (term: string) => card.locator(`dt:text-is("${term}") + dd`);
@@ -59,7 +80,12 @@ test("telemetry card shows the drone model's values changing every second", asyn
     const off = gap % 1000;
     expect(Math.min(off, 1000 - off), `gap of ${gap} ms`).toBeLessThanOrEqual(200);
   }
-  expect(Math.min(...gaps)).toBeLessThanOrEqual(1_200);
+  // drn-0001's own frames come one telemetry interval apart.
+  const own = await page.evaluate(() => (window as unknown as { droneFrames: string[] }).droneFrames.map((t) => Date.parse(t)));
+  const ownGaps = [...new Set(own)].sort((a, b) => a - b).flatMap((t, i, all) => (i ? [t - all[i - 1]] : []));
+  expect(ownGaps.length, "drn-0001 frames seen").toBeGreaterThan(0);
+  expect(Math.min(...ownGaps)).toBeGreaterThanOrEqual(800);
+  expect(Math.min(...ownGaps)).toBeLessThanOrEqual(1_200);
 
   // Measured values move too, and are plausible: a battery percentage and a
   // position in the Netherlands.

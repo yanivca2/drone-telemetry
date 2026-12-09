@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -61,6 +62,39 @@ func partitionHour(table, name string) (time.Time, bool) {
 	return hour, err == nil
 }
 
+// Coverage records, per table, the hours its partitions are known to cover:
+// the keeper sets it after each pass that made them, and the writer drops
+// any row it would not hold. A row without a partition fails the whole COPY
+// it is in, so the writer must never send one, whatever the clock says; there
+// is no DEFAULT partition to catch it. Safe for concurrent use.
+type Coverage struct {
+	mu    sync.RWMutex
+	spans map[string][2]time.Time
+}
+
+// NewCoverage returns a Coverage that covers nothing yet.
+func NewCoverage() *Coverage { return &Coverage{spans: map[string][2]time.Time{}} }
+
+func (c *Coverage) set(table string, from, to time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.spans[table] = [2]time.Time{from, to}
+}
+
+// CoversAll reports whether every partitioned table has a partition for a
+// row at ts.
+func (c *Coverage) CoversAll(ts time.Time) bool {
+	return c.Covers("telemetry", ts) && c.Covers("logs", ts)
+}
+
+// Covers reports whether table has a partition for a row at ts.
+func (c *Coverage) Covers(table string, ts time.Time) bool {
+	c.mu.RLock()
+	span, ok := c.spans[table]
+	c.mu.RUnlock()
+	return ok && !ts.Before(span[0]) && ts.Before(span[1])
+}
+
 // PartitionKeeper makes and drops the hourly partitions: Upkeep does one
 // pass, Run one every Interval.
 type PartitionKeeper struct {
@@ -78,6 +112,8 @@ type PartitionKeeper struct {
 	LockTimeout time.Duration
 	Clock       clock.Clock
 	Logger      *slog.Logger
+	// Coverage, if set, learns what each pass made.
+	Coverage *Coverage
 }
 
 // Upkeep makes sure each partitioned table has an hourly partition for
@@ -104,7 +140,8 @@ func (k *PartitionKeeper) upkeepTable(ctx context.Context, t partitionedTable, n
 	}
 
 	// Creating partitions comes first and on its own, so a partition that
-	// cannot be dropped never keeps the next hours from being made.
+	// cannot be dropped never keeps the next hours from being made; if the
+	// creates fail, nothing is dropped.
 	from, to := k.Retention.window(t.retention, now)
 	var creates, drops []string
 	for hour := from.UTC().Truncate(time.Hour); !hour.After(to); hour = hour.Add(time.Hour) {
@@ -117,7 +154,17 @@ func (k *PartitionKeeper) upkeepTable(ctx context.Context, t partitionedTable, n
 			drops = append(drops, "DROP TABLE IF EXISTS "+pgx.Identifier{name}.Sanitize())
 		}
 	}
-	return errors.Join(k.script(ctx, creates), k.script(ctx, drops))
+	if err := k.script(ctx, creates); err != nil {
+		// Drop nothing either, so Coverage, still the last good pass's, never
+		// claims an hour that is gone.
+		return err
+	}
+	if k.Coverage != nil {
+		// Every hour of the window now has its partition; older ones that
+		// are still there are about to go, and are outside the window anyway.
+		k.Coverage.set(t.name, from.UTC().Truncate(time.Hour), to.UTC().Truncate(time.Hour).Add(time.Hour))
+	}
+	return k.script(ctx, drops)
 }
 
 // script runs statements in one round trip and, as a simple query, in one

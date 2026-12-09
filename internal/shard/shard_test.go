@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -425,5 +426,63 @@ func TestFirmwareFollowsTheCurrentBoot(t *testing.T) {
 	}
 	if want := []string{"drn-0001 create(52.3,2.0.0) firmware=2.0.0 latest=b/0"}; fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("rows = %v, want %v", got, want)
+	}
+}
+
+// A drone reboots and its new boot's clock starts at 1970: ingest drops the
+// new boot's items for their timestamps (ClockSkewed), so the drone's state
+// stays on the old boot, and the worker stores and streams a CRITICAL server
+// log about it, at most once an hour.
+func TestClockSkewIsLoggedHourlyPerDrone(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{}
+	clk := testutil.NewFakeClock(t0.Add(time.Minute))
+	s := New(Config{Count: 1, Inbox: 16, StaleAfter: time.Minute, RowInterval: time.Hour, Sink: rec, Publisher: rec, Clock: clk})
+	skewed := func(seq int64) *contract.DecodedBatch {
+		b := batchOf("drn-0001", bootB, seq, nil, nil) // its frames all dropped at ingest
+		b.ClockSkewed, b.ClockSkewExample = 3, contract.NewTimestamp(time.Unix(5, 0))
+		return b
+	}
+	step := func(b *contract.DecodedBatch) {
+		t.Helper()
+		route(t, s, b)
+		drain(t, s, s.Stats().Batches+1)
+	}
+	step(batchOf("drn-0001", bootA, 0, nil, []item{{0, 0}, {1, time.Second}}))
+	step(skewed(0))
+	clk.Advance(59 * time.Minute)
+	step(skewed(1)) // within the hour: no second log
+	clk.Advance(time.Minute)
+	step(skewed(2))                               // an hour on: logged again
+	step(batchOf("drn-0002", bootB, 0, nil, nil)) // another drone, no skew: nothing
+
+	var skewLogs []LogEvent
+	rec.mu.Lock()
+	for _, p := range rec.published {
+		if e, ok := p.(LogEvent); ok {
+			skewLogs = append(skewLogs, e)
+		}
+	}
+	stored := append([]string(nil), rec.logs...)
+	rec.mu.Unlock()
+	if len(skewLogs) != 2 || fmt.Sprint(stored) != "[drn-0001/b/-2 drn-0001/b/-2]" {
+		t.Fatalf("streamed %d logs, stored %v; want 2 clock skew logs", len(skewLogs), stored)
+	}
+	first := skewLogs[0]
+	if first.DroneID != "drn-0001" || first.BootID != bootB || first.Seq != contract.ServerSeqClockSkew || first.Source != contract.SourceServer ||
+		first.Level != contract.LevelCritical || !strings.HasPrefix(first.Message, ClockSkewMessage) ||
+		!strings.Contains(first.Message, "3 items") || !strings.Contains(first.Message, "1970-01-01T00:00:05Z") ||
+		!first.Timestamp.Equal(t0.Add(time.Minute)) {
+		t.Fatalf("clock skew log = %+v", first)
+	}
+	if !skewLogs[1].Timestamp.Equal(t0.Add(time.Hour + time.Minute)) {
+		t.Fatalf("second log at %v", skewLogs[1].Timestamp)
+	}
+	// The reset clock froze nothing: the state is the old boot's, as sent.
+	if v, _ := s.View("drn-0001"); v.Latest == nil || v.Latest.BootID != bootA || v.Latest.Seq != 1 {
+		t.Fatalf("latest = %+v", v.Latest)
+	}
+	if err := s.Close(t.Context()); err != nil {
+		t.Fatal(err)
 	}
 }

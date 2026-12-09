@@ -43,6 +43,7 @@ Dependencies point inwards: `shard` uses `fleet` and `alerts`; adapters use `sha
 
 1. Reject bodies over 1 MB compressed. Decompress through a 16 MB limit, so a gzip bomb cannot exhaust memory.
 2. Decode and validate: `v` supported, `drone_id` well formed, `boot_id` a UUID, `firmware_ver` present, `home_location` in range, `seq` present, levels known, numbers in range (battery 0–100, location.lat −90–90, location.lon −180–180, and so on). Invalid items are dropped and counted; if the envelope itself is invalid, the whole batch gets `400`.
+   Logs and frames must also be timestamped inside what the server takes, by its own clock at arrival: at most `CLOCK_SKEW_MAX` (5 min) ahead and no older than `TELEMETRY_RETENTION`. Others are dropped and counted as clock skew, and the shard worker writes a clock skew log for the drone (below). `CLOCK_SKEW_MAX` may be at most `PARTITIONS_AHEAD` − 1 hours (checked at start-up), so a telemetry frame that passes always has a partition. A log older than `LOG_RETENTION` (but newer than `TELEMETRY_RETENTION`) passes ingest and is dropped and counted by the database writer (data layer doc).
 3. Pick the shard: `fnv32a(drone_id) % SHARD_COUNT`.
 4. Try to put the batch on that shard's inbox without waiting. If the inbox is full, answer `429` with `Retry-After: 1`.
 5. Answer `202 Accepted`.
@@ -103,6 +104,8 @@ func (d *DroneState) classify(f Frame, now time.Time) Class {
 - A new `boot_id` with a newer timestamp means the agent restarted. The old boot is added to `oldBoots`, so its late frames become history only.
 - **Stale frames** usually come from a backlog after a reconnect. They bring the latest state up to date, but they do not open or resolve alerts: an overheating episode that ended 3 minutes ago should not page anyone now.
 - **Logs** are never reordered. They are deduplicated, stored and streamed in arrival order with their own `timestamp`, plus `late: true` when they are older than `staleAfter`, so the dashboard can mark them.
+
+**Clock skew log.** When ingest dropped some of a batch's items for their timestamps, the shard worker writes a CRITICAL log for that drone, at most once an hour per drone: source `server`, the message "clock skew: timestamps rejected", followed by how many items, their boot, one rejected timestamp and the server's time. It is keyed by the batch's `boot_id` with `seq = -2`, its own reserved value, so it never shares a key with the restart marker (`seq = -1`) written for the same batch; it is timed by the server's clock and stored and streamed like any other log. Items older than `TELEMETRY_RETENTION` count too, so a backlog held through an outage longer than that raises it as well. A drone whose clock was reset, for example to 1970 by a reboot, would otherwise look like a drone whose state silently stopped changing.
 
 **Restart marker.** When a drone's `boot_id` changes, the shard worker writes a WARN log for that drone. It has source `server`, the old and new boot IDs, and the message "drone restarted: data buffered before the restart may be lost". It is stored and streamed like any other log, so operators see it in the live log view and the Drone Inspector. Its key uses the new `boot_id` with `seq = -1`, a value agents never use, so detecting the same restart twice still stores one marker. The agent can't report this loss itself, because its buffers and counters are gone after the restart.
 
@@ -200,7 +203,7 @@ One connection per browser tab carries every live stream that tab subscribes to.
 | `alerts` | Alert opened, updated, acknowledged, resolved | None needed (low volume) | Send `resync`; the client reloads `/api/alerts` |
 | `commands` | Command state transitions | None needed (low volume) | Send `resync` |
 | `logs` | Log lines matching the filter | Max 200 per second per subscription | Skip lines; send `skipped` with a count |
-| `telemetry` | Every frame of one drone (Drone Inspector) | One drone only | Skip frames |
+| `telemetry` | Every accepted frame of one drone (Drone Inspector), late ones included, each with `class`: `current`, `stale` or `history` (the shard's classification). Duplicates are never streamed | One drone only | Skip frames |
 
 State streams send `resync` instead of silently dropping, because a lost state change would leave the dashboard wrong. Logs and telemetry can safely skip, because the next message carries fresh information.
 
@@ -272,6 +275,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `PARTITION_LOCK_TIMEOUT` | `2s` | How long upkeep waits for a table lock before leaving the work to the next pass |
 | `HTTP_ADDR` | `:8080` | One port for agent, REST and WebSocket traffic |
 | `INGEST_MAX_BODY_BYTES` / `INGEST_MAX_DECOMPRESSED_BYTES` | `1MB` / `16MB` | Largest ingest body as sent (gzipped), and once decompressed |
+| `CLOCK_SKEW_MAX` | `5m` | How far ahead of the server's clock a log or frame timestamp may be; one older than `TELEMETRY_RETENTION` is dropped too. At most `PARTITIONS_AHEAD` − 1 hours |
 | `SHARD_COUNT` / `SHARD_INBOX` | `32` / `256` | Shard workers and inbox capacity |
 | `OFFLINE_AFTER` | `10s` | Silence before Offline |
 | `STALE_AFTER` | `30s` | Age past which a frame skips alerts |
@@ -284,9 +288,9 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 
 **Metrics** (Prometheus, at `/metrics`)
 
-- Ingest: `ingest_batches_total{result}`, `ingest_items_total{kind,result=accepted|duplicate|history|stale|invalid}`
+- Ingest: `ingest_batches_total{result}`, `ingest_items_total{kind,result=accepted|duplicate|history|stale|invalid|clock_skew}`
 - Shards: `shard_inbox_depth`, `shard_process_seconds`
-- Database writer: `db_write_lag_seconds`, `db_rows_shed_total{table}`
+- Database writer: `db_write_lag_seconds`, `db_rows_shed_total{table}`, `db_rows_out_of_range_total{table}` (rows no partition holds)
 - Presence and alerts: `drones{status}`, `alerts_open{rule}`, `alert_transitions_total{from,to}`
 - Commands: `commands_total{state}`, `command_late_results_total`
 - WebSocket: `ws_clients`, `ws_skipped_total{stream}`, `ws_resyncs_total`
@@ -304,7 +308,7 @@ The most important test feeds the same telemetry in a scrambled order and checks
 | Alert state machine | Every transition in a table: open, update without duplicating, acknowledge (twice), resolve with hysteresis, re-open after resolve, stale frames ignored |
 | Command state machine | Every allowed transition; late results after Timed Out change nothing; `Idempotency-Key` returns the first command |
 | Presence | Silence past `OFFLINE_AFTER` gives Offline; a backlog batch gives Online; a restart gives `UNKNOWN` |
-| Ingest limits | Gzip bomb, oversized body, malformed envelope, full shard inbox each give the documented status |
+| Ingest limits | Gzip bomb, oversized body, malformed envelope, full shard inbox each give the documented status; items outside the clock window are dropped and counted, including a reboot whose new boot starts at 1970, which also gives one CRITICAL clock skew log |
 | Broker | A client that never reads gets `skipped` on logs and `resync` on state streams, while a fast client on the same stream gets everything |
 | API contract | Every REST handler test validates its response against the published OpenAPI spec, and ingest tests decode batches built by the agent's own encoder, so the two sides cannot drift apart |
 | Seed consistency | The generated seed is identical for the same seed value, every Resolved alert matches a breach in the history, and seeding twice changes nothing |

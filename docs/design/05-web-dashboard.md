@@ -129,16 +129,17 @@ Changing a server-side filter resubscribes, clears the buffer and backfills the 
 
 | Area | Content | Data |
 | --- | --- | --- |
-| Header | Drone ID, status pill, last seen ("3 s ago"), firmware, current location, boot ID | REST snapshot + `fleet` stream |
-| Metric cards | Battery, motor temperature, signal, flight status, location. A card turns amber or red while its rule is breached | `telemetry` stream for this drone |
+| Header | Drone ID, status pill, last seen ("3 s ago"), firmware, current location, boot ID | REST snapshot + `fleet` stream; location from `current` and `stale` telemetry frames |
+| Metric cards | Battery, motor temperature, signal, flight status, location. A card turns amber or red while its rule is breached. A value from a `stale` frame is shown dimmed, with its age | `telemetry` stream for this drone: `current` and `stale` frames only; a `history` frame never changes a card |
 | Drone alerts | This drone's open alerts, with Acknowledge | `alerts` stream, filtered |
-| Telemetry chart | Tabs for Temperature, Battery and Signal; ranges 15 min, 1 h, 6 h, 24 h; a dashed line at each alert threshold | REST history (bucketed); live frames appended for the 15 min and 1 h ranges |
+| Telemetry chart | Tabs for Temperature, Battery and Signal; ranges 15 min, 1 h, 6 h, 24 h; a dashed line at each alert threshold | REST history (bucketed); for the 15 min and 1 h ranges, live frames of every class inserted at their timestamp |
 | Command panel | Send commands and watch them progress (next section) | REST + `commands` stream |
 | Drone logs | The live log view, locked to this drone | `logs` stream, filtered |
 
 - **Thresholds come from the server.** The chart reads them from `GET /api/alert-rules`, so its dashed lines always match what the alert engine uses.
 - **Chart library.** Recharts: at most 500 points per series, which it draws comfortably, and it is easy to read and theme.
 - **Gaps stay visible.** An Offline period shows as a break in the line, not a straight segment across the gap. The operator can see when the drone was silent.
+- **Late frames fill in, in place.** The `telemetry` stream carries every accepted frame with its `class` (`current`, `stale` or `history`). The chart takes all three and inserts each point at its timestamp, deduplicated by `(boot_id, seq)`, so a backlog arriving after a reconnect fills the gap instead of being appended at the end. Cards and header take only `current` and `stale` frames.
 
 ## Command panel and async UX
 
@@ -205,6 +206,7 @@ The UI tests focus on the two hardest requirements: the log view under heavy loa
 | Log view under load | 50,000 synthetic lines: the DOM never holds more than \~60 rows, the buffer never exceeds 5,000, the pause counter is exact, auto-scroll stops when scrolled up | Vitest + Testing Library |
 | Socket client | Reconnect with backoff, re-subscribe, `seq` gap triggers refetch, `resync` and `skipped` handled | Vitest + `mock-socket` |
 | Snapshot vs. stream | A late REST snapshot never overwrites a newer WebSocket event | Vitest |
+| Late telemetry | An out-of-order frame lands in the right place in the chart; a `history` frame never changes a card; a `stale` value is dimmed with its age | Vitest |
 | Optimistic actions | Acknowledge rolls back on error; command rows reach every final state; retry reuses the idempotency key | Vitest + MSW |
 | End-to-end smoke | Against the Compose stack: counts appear, an alert is acknowledged, Return to Base reaches Completed | Playwright |
 | Performance budget | During a log storm against the running stack (5 minutes; 2 in make e2e), frames stay under 16 ms, the DOM holds a bounded number of rows, and the JavaScript heap, measured after a forced garbage collection, returns to within 20% of its starting size | Playwright with Chrome DevTools Protocol heap metrics (automated); React Profiler for investigation |

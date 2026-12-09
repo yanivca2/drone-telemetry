@@ -31,10 +31,13 @@ while :; do
 done
 say "telemetry from $seen drones after $((limit - (deadline - SECONDS)))s"
 
-for table in telemetry logs; do
+# The server's own logs use one negative seq per kind (-1 restart marker, -2
+# clock skew) and may repeat for a boot at different times; only the agents'
+# items must be unique by seq.
+for table in telemetry "logs WHERE source <> 'server'"; do
   rows=$(sql "SELECT count(*) FROM $table")
   dups=$(sql "SELECT count(*) FROM (SELECT 1 FROM $table GROUP BY drone_id, boot_id, seq HAVING count(*) > 1) d")
   [ "$dups" = 0 ] || fail "$dups keys appear more than once in $table: $(sql "SELECT drone_id, boot_id, seq, count(*) FROM $table GROUP BY 1, 2, 3 HAVING count(*) > 1 LIMIT 5")"
-  say "$table: $rows rows, no key twice"
+  say "${table%% *}: $rows rows, no key twice"
 done
 say "OK"

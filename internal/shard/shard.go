@@ -7,6 +7,7 @@ package shard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"hash/fnv"
 	"log/slog"
 	"sync"
@@ -157,7 +158,16 @@ type drone struct {
 	firmware string
 	rowAt    time.Time // when the latest state was last written
 	dirty    bool      // a frame applied since then
+	skewAt   time.Time // when the last clock skew log was written
 }
+
+// ClockSkewLogInterval is the least time between two clock skew logs of one
+// drone: a drone with a stuck clock sends skewed items in every batch.
+const ClockSkewLogInterval = time.Hour
+
+// ClockSkewMessage starts the CRITICAL log the server writes for a drone
+// whose items it rejected for their timestamps.
+const ClockSkewMessage = "clock skew: timestamps rejected"
 
 // New starts cfg.Count workers.
 func New(cfg Config) *Shards {
@@ -305,6 +315,10 @@ func (w *worker) process(m message) {
 		return
 	}
 	d.state.NoteDropped(b.BootID, b.Dropped)
+	if b.ClockSkewed > 0 && (d.skewAt.IsZero() || now.Sub(d.skewAt) >= ClockSkewLogInterval) {
+		d.skewAt = now
+		w.logClockSkew(b, m.receivedAt)
+	}
 
 	for i := range b.Logs {
 		l := &b.Logs[i]
@@ -341,6 +355,23 @@ func (w *worker) process(m message) {
 		row.Latest, d.rowAt, d.dirty = v.Latest, now, false
 	}
 	w.writeRow(row)
+}
+
+// logClockSkew stores and streams a CRITICAL server log for b's drone:
+// some of its items were dropped for their timestamps (ingest's clock skew
+// check): more than CLOCK_SKEW_MAX ahead of the server, or older than
+// TELEMETRY_RETENTION, as a backlog from a long outage can be too. It is
+// keyed by the batch's boot with its own seq, -2, and timed by the server's
+// clock.
+func (w *worker) logClockSkew(b *contract.DecodedBatch, receivedAt time.Time) {
+	l := contract.LogEntry{
+		Seq: contract.ServerSeqClockSkew, Source: contract.SourceServer, Level: contract.LevelCritical,
+		Timestamp: contract.NewTimestamp(receivedAt), FirmwareVer: b.FirmwareVer,
+		Message: fmt.Sprintf("%s: %d items of boot %s outside the server's window, e.g. one at %s, server time %s",
+			ClockSkewMessage, b.ClockSkewed, b.BootID, b.ClockSkewExample.Format(time.RFC3339Nano), receivedAt.UTC().Format(time.RFC3339Nano)),
+	}
+	w.s.cfg.Sink.Log(b.DroneID, b.BootID, &l, receivedAt)
+	w.s.cfg.Publisher.Publish(StreamLogs, LogEvent{DroneID: b.DroneID, BootID: b.BootID, LogEntry: l})
 }
 
 // writeRow passes row to the sink if it changes anything.

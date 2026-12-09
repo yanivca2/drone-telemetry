@@ -34,9 +34,13 @@ const (
 	SourceServer = "server"
 )
 
-// ServerSeq is the seq of logs the server writes itself. Agents number items
-// from 0 upwards, so a negative seq never collides with theirs.
-const ServerSeq = -1
+// Seqs of logs the server writes itself, one per kind, so two kinds never
+// share a key (drone_id, boot_id, seq, timestamp). Agents number items from
+// 0 upwards, so a negative seq never collides with theirs.
+const (
+	ServerSeq          = -1 // the restart marker
+	ServerSeqClockSkew = -2 // the clock skew log
+)
 
 // Log levels, lowest to highest. UNKNOWN marks a kernel level the decoder did not recognize.
 const (

@@ -502,19 +502,19 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   *Done when:* tests cover both sources and the 500-point cap. *Commit:* `feat(api): bucketed telemetry history`
 - [ ] **E10.3 Per-drone telemetry stream**
 
-  A `telemetry` stream that sends every frame of one subscribed drone.
+  A `telemetry` stream that sends every accepted frame of one subscribed drone, late ones included, as the server design says. Each event carries `class: "current" | "stale" | "history"`, from the shard's classification; duplicates are never streamed. Today the shards publish only current and stale frames; publish history frames too, and make the v0 home page's telemetry card ignore `history` frames until the Inspector replaces it.
 
-  *Done when:* a test subscribes to one drone and receives only that drone's frames. *Commit:* `feat(stream): per-drone telemetry stream`
+  *Done when:* a test subscribes to one drone and receives only that drone's frames, each with its class: a late frame arrives as `history`, a backlog frame as `stale`, and a duplicate not at all. *Commit:* `feat(stream): per-drone telemetry stream`
 - [ ] **E10.4 Inspector header, cards and alerts**
 
-  A header with drone ID, status pill, last seen, firmware, current location and boot ID. Metric cards for battery, motor temperature, signal, flight status and location, each turning amber or red while its rule is breached. Below them, the drone's open alerts with Acknowledge.
+  A header with drone ID, status pill, last seen, firmware, current location and boot ID. Metric cards for battery, motor temperature, signal, flight status and location, each turning amber or red while its rule is breached. Cards and header update only from `current` and `stale` frames of the `telemetry` stream (E10.3); a `stale` value is shown dimmed, with its age. Below them, the drone's open alerts with Acknowledge.
 
-  *Done when:* component tests cover a breached card and an Offline header. *Commit:* `feat(web): Drone Inspector header, cards and alerts`
+  *Done when:* component tests cover a breached card, an Offline header, a dimmed stale value with its age, and a `history` frame that never changes a card. *Commit:* `feat(web): Drone Inspector header, cards and alerts`
 - [ ] **E10.5 Telemetry chart**
 
-  Recharts, styled through shadcn/ui's chart components, with tabs for temperature, battery and signal, and ranges of 15 min, 1 h, 6 h and 24 h. Dashed lines mark each threshold from `/api/alert-rules`. Live frames are appended for the 15 min and 1 h ranges. Offline periods show as gaps in the line.
+  Recharts, styled through shadcn/ui's chart components, with tabs for temperature, battery and signal, and ranges of 15 min, 1 h, 6 h and 24 h. Dashed lines mark each threshold from `/api/alert-rules`. For the 15 min and 1 h ranges, live frames of every class (`current`, `stale` and `history`) are inserted at their timestamp, deduplicated by `(boot_id, seq)`, so a late backlog fills gaps instead of being appended at the end. Offline periods show as gaps in the line.
 
-  *Done when:* component tests cover the threshold lines and a gap. *Commit:* `feat(web): telemetry history chart`
+  *Done when:* component tests cover the threshold lines, a gap, and an out-of-order frame landing in the right place. *Commit:* `feat(web): telemetry history chart`
 - [ ] **E10.6 Assemble the Inspector \[E2E\]**
 
   Lay out header, cards, alerts, chart, command panel (from E9.6) and the live log view locked to this drone. Handle unknown IDs with a not-found page.
@@ -650,7 +650,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   *Done when:* every row of the high-level design's failure-modes table is covered. *Commit:* `docs: resilience strategy`
 - [ ] **E14.4 Containers, trade-offs and scaling**
 
-  The Compose services and the single command, what was prioritised and what was left out (authentication, high availability, disk spooling on drones), and the path to 10,000+ drones. Include the load-test results from E13.4, and explain `C_KERNEL_DRONES` with the simulator's resource use when every drone runs the C generator (E5.8).
+  The Compose services and the single command, what was prioritised and what was left out (authentication, high availability, disk spooling on drones), and the path to 10,000+ drones. Include the load-test results from E13.4, and explain `C_KERNEL_DRONES` with the simulator's resource use when every drone runs the C generator (E5.8). Among the trade-offs, record the clock assumption (drone clocks are roughly right, and keep running across a reboot) and its guard: items more than `CLOCK_SKEW_MAX` ahead of the server or older than `TELEMETRY_RETENTION` are dropped and counted, with a CRITICAL server log per drone per hour, so a reset clock is a visible error rather than a silently frozen state.
 
   *Done when:* the brief's five README requirements each have a section. *Commit:* `docs: containers, trade-offs and scaling`
 - [ ] **E14.5 Final check and release**

@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"drone-telemetry/internal/clock"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/shard"
 )
@@ -39,11 +40,13 @@ const (
 	ResultUnavailable = "unavailable" // 503: shutting down, or database writes backed up
 )
 
-// Stats counts the handler's batches by result, and the items dropped as
-// invalid from batches otherwise accepted.
+// Stats counts the handler's batches by result, and the items dropped from
+// batches otherwise accepted: as invalid, or for a timestamp outside what
+// the server takes (clock skew).
 type Stats struct {
-	Batches      map[string]int64
-	InvalidItems int64
+	Batches          map[string]int64
+	InvalidItems     int64
+	ClockSkewedItems int64
 }
 
 // Handler serves POST /v1/ingest.
@@ -61,11 +64,19 @@ type Handler struct {
 	// WritesBackedUp reports whether the database writer's buffers are full;
 	// while they are, batches get 503. Nil means never.
 	WritesBackedUp func() bool
-	Logger         *slog.Logger
+	// ClockSkewMax (CLOCK_SKEW_MAX) and MaxAge (TELEMETRY_RETENTION) bound
+	// log and frame timestamps by the server's clock: more than ClockSkewMax
+	// ahead of it, or more than MaxAge behind, and the item is dropped and
+	// counted. Zero leaves that side unchecked.
+	ClockSkewMax time.Duration
+	MaxAge       time.Duration
+	Clock        clock.Clock // defaults to the real clock
+	Logger       *slog.Logger
 
 	draining     atomic.Bool
 	batches      [len(resultOrder)]atomic.Int64 // by result, in resultOrder
 	invalidItems atomic.Int64
+	clockSkewed  atomic.Int64
 }
 
 // resultOrder lists the results in the order of their statuses in resultIndex.
@@ -92,7 +103,8 @@ func (h *Handler) Drain() { h.draining.Store(true) }
 
 // Stats returns the handler's counts so far.
 func (h *Handler) Stats() Stats {
-	st := Stats{Batches: make(map[string]int64, len(resultOrder)), InvalidItems: h.invalidItems.Load()}
+	st := Stats{Batches: make(map[string]int64, len(resultOrder)), InvalidItems: h.invalidItems.Load(),
+		ClockSkewedItems: h.clockSkewed.Load()}
 	for i, r := range resultOrder {
 		st.Batches[r] = h.batches[i].Load()
 	}
@@ -171,7 +183,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.answer(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	validateItems(&batch)
+	validateItems(&batch, h.window())
 	if err := h.Router.Route(&batch); errors.Is(err, ErrBusy) {
 		h.answer(w, http.StatusTooManyRequests, "busy")
 		return
@@ -189,9 +201,29 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		h.logger().Warn("ingest: invalid items dropped", "drone_id", batch.DroneID,
 			"count", batch.InvalidItems, "errors", errors.Join(batch.ItemErrors...))
 	}
+	// The shard worker reports skew as a CRITICAL log of the drone's, at
+	// most hourly, so a stuck clock is not logged per batch here.
+	h.clockSkewed.Add(int64(batch.ClockSkewed))
 	h.logger().Debug("ingest: batch accepted", "drone_id", batch.DroneID, "batch_seq", batch.BatchSeq,
 		"logs", len(batch.Logs), "telemetry", len(batch.Telemetry))
 	h.answer(w, http.StatusAccepted, "")
+}
+
+// window is the span of item timestamps taken now.
+func (h *Handler) window() timeWindow {
+	clk := h.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
+	now := clk.Now()
+	var w timeWindow
+	if h.ClockSkewMax > 0 {
+		w.to = now.Add(h.ClockSkewMax)
+	}
+	if h.MaxAge > 0 {
+		w.from = now.Add(-h.MaxAge)
+	}
+	return w
 }
 
 // gzipReaders and inflateBuffers reuse gzip readers and decompression

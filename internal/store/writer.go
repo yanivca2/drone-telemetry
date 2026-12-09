@@ -32,8 +32,12 @@ type WriterConfig struct {
 	// than retention, or too far ahead) before they are queued. A zero
 	// retention keeps every row.
 	Retention Retention
-	Clock     clock.Clock // defaults to the real clock
-	Logger    *slog.Logger
+	// Coverage, if set, also drops rows the partitions the keeper actually
+	// made do not cover, say while upkeep keeps failing: the safety net
+	// that keeps such a row from failing a whole flush.
+	Coverage *Coverage
+	Clock    clock.Clock // defaults to the real clock
+	Logger   *slog.Logger
 }
 
 // TableStats counts one table's rows since the writer started.
@@ -43,7 +47,7 @@ type TableStats struct {
 	Duplicates int64 // skipped by the table's unique key: already stored
 	Shed       int64 // dropped because the queue was full
 	Rejected   int64 // not storable: a boot_id that is not a UUID, or a DEBUG or unknown level
-	OutOfRange int64 // timestamp older than retention or too far ahead, when added or when flushed: no partition to hold it
+	OutOfRange int64 // no partition to hold it, when added or when flushed: older than retention, too far ahead, or not covered by the partitions made
 	Failed     int64 // refused by the database for their data (each found by halving the flush), and dropped
 	Retries    int64 // flushes that failed for a connection or server-side reason, to be tried again
 }
@@ -194,6 +198,9 @@ func (t *tableWriter) stats() TableStats {
 
 // inWindow reports whether a row at ts has a partition to go to.
 func (t *tableWriter) inWindow(ts time.Time) bool {
+	if t.cfg.Coverage != nil && !t.cfg.Coverage.Covers(t.table, ts) {
+		return false
+	}
 	if t.retention <= 0 {
 		return true
 	}

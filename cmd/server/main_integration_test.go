@@ -98,6 +98,7 @@ func TestRunServesAndShutsDownClosingWebSockets(t *testing.T) {
 	// Dial returns before the server registers the client, so keep posting
 	// until one batch reaches it.
 	stopPosting := make(chan struct{})
+	batch, _ := exampleBatch()
 	go func() {
 		for {
 			select {
@@ -105,7 +106,7 @@ func TestRunServesAndShutsDownClosingWebSockets(t *testing.T) {
 				return
 			case <-time.After(20 * time.Millisecond):
 			}
-			if resp, err := http.Post("http://"+addr+"/v1/ingest", "application/json", bytes.NewBufferString(exampleBatch)); err == nil { //nolint:noctx // test
+			if resp, err := http.Post("http://"+addr+"/v1/ingest", "application/json", bytes.NewBufferString(batch)); err == nil { //nolint:noctx // test
 				_ = resp.Body.Close()
 			}
 		}

@@ -164,7 +164,9 @@ Every write can safely run twice. High-volume rows arrive in batches through `CO
 
 **Why the staging table?** `COPY` is the fastest way into PostgreSQL but cannot skip conflicts on its own. Copying into an unlogged staging table and moving rows across with `ON CONFLICT DO NOTHING` keeps both the speed and the dedup.
 
-**Partition upkeep.** A server goroutine runs every 5 minutes. It creates the next 3 hourly partitions of `telemetry` and `logs`, and drops partitions older than the retention window. Dropping a partition is instant, whereas a `DELETE` of millions of rows would bloat the table.
+**Partition upkeep.** At start-up, before ingest opens, the server creates the hourly partitions of `telemetry` and `logs` for the whole retention window plus the next 3 hours; it does not start without them, but an old partition it cannot drop yet (a lock held elsewhere) does not stop it. A server goroutine then repeats this every 5 minutes, and drops partitions older than the retention window. A pass whose creates fail drops nothing, so the hours the writer relies on never shrink. Dropping a partition is instant, whereas a `DELETE` of millions of rows would bloat the table.
+
+**No row without a partition.** A row no partition holds fails the whole `COPY` it is in, and there is deliberately no `DEFAULT` partition to catch it: such rows would pile up there unseen and outlive retention. Two guards keep them out. Ingest drops items whose timestamp is more than `CLOCK_SKEW_MAX` ahead of the server's clock or older than `TELEMETRY_RETENTION` (server design). As a safety net, the database writer drops and counts any row outside the hours that upkeep has actually created (if upkeep keeps failing, that range stops growing) or outside the table's retention. This includes a log older than `LOG_RETENTION` but newer than `TELEMETRY_RETENTION`, which ingest lets through.
 
 ## Read paths and indexes
 

@@ -42,6 +42,7 @@ type Config struct {
 	IngestMaxBody     int64           // INGEST_MAX_BODY_BYTES: largest ingest body as sent (compressed)
 	IngestMaxInflated int64           // INGEST_MAX_DECOMPRESSED_BYTES: largest a gzipped body may decompress to
 	IngestReadTimeout time.Duration   // INGEST_READ_TIMEOUT: time allowed to read one ingest body
+	ClockSkewMax      time.Duration   // CLOCK_SKEW_MAX: how far ahead of the server's clock a log or frame may be
 	IdleTimeout       time.Duration   // HTTP_IDLE_TIMEOUT: how long an idle keep-alive connection stays open
 	WSClientBuffer    int             // WS_CLIENT_BUFFER: messages queued per dashboard client
 	WSAllowedOrigins  []string        // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
@@ -74,6 +75,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		IngestMaxBody:     int64(env.Bytes("INGEST_MAX_BODY_BYTES", 1<<20)),
 		IngestMaxInflated: int64(env.Bytes("INGEST_MAX_DECOMPRESSED_BYTES", 16<<20)),
 		IngestReadTimeout: env.Duration("INGEST_READ_TIMEOUT", 10*time.Second),
+		ClockSkewMax:      env.Duration("CLOCK_SKEW_MAX", 5*time.Minute),
 		IdleTimeout:       env.Duration("HTTP_IDLE_TIMEOUT", 60*time.Second),
 		WSClientBuffer:    env.Int("WS_CLIENT_BUFFER", 1024, 1),
 		WSAllowedOrigins:  env.List("WS_ALLOWED_ORIGINS", []string{"localhost:3000", "127.0.0.1:3000"}),
@@ -81,6 +83,11 @@ func loadConfig(env *config.Env) (Config, error) {
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 	}
 	err := env.Err()
+	if ahead := time.Duration(cfg.Retention.Ahead-1) * time.Hour; cfg.ClockSkewMax > ahead {
+		// The writer takes rows up to the start of the PARTITIONS_AHEAD-th
+		// hour ahead; an item ingest lets through must fit before it.
+		err = errors.Join(err, fmt.Errorf("CLOCK_SKEW_MAX=%v: want at most PARTITIONS_AHEAD-1 hours (%v)", cfg.ClockSkewMax, ahead))
+	}
 	if cfg.PartitionUpkeep >= time.Hour {
 		// The writer's window counts on partitions made within the last hour.
 		err = errors.Join(err, fmt.Errorf("PARTITION_UPKEEP_INTERVAL=%v: want less than 1h", cfg.PartitionUpkeep))
@@ -119,6 +126,7 @@ func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, router i
 	ingester := &ingest.Handler{
 		MaxBody: cfg.IngestMaxBody, MaxDecompressed: cfg.IngestMaxInflated, ReadTimeout: cfg.IngestReadTimeout,
 		Router: router, WritesBackedUp: writesBackedUp, Logger: logger,
+		ClockSkewMax: cfg.ClockSkewMax, MaxAge: cfg.Retention.Telemetry,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /v1/ingest", ingester)
@@ -142,13 +150,21 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		return err
 	}
 	logger.Info("database schema up to date")
-	// Partitions for the current hours exist before the first row arrives.
+	// Partitions for the whole retention window and the hours ahead exist
+	// before ingest opens; the writer sends only rows they cover.
+	coverage := store.NewCoverage()
 	keeper := &store.PartitionKeeper{
 		Pool: pool, Retention: cfg.Retention, Interval: cfg.PartitionUpkeep, LockTimeout: cfg.PartitionLock,
-		Clock: clock.Real(), Logger: logger,
+		Clock: clock.Real(), Logger: logger, Coverage: coverage,
 	}
-	if err = keeper.Upkeep(ctx, time.Now()); err != nil {
-		return err
+	now := time.Now()
+	if err = keeper.Upkeep(ctx, now); err != nil {
+		// Ingest needs the partitions made; old ones that could not be
+		// dropped (a lock held elsewhere) can wait for the next pass.
+		if !coverage.CoversAll(now) {
+			return err
+		}
+		logger.Warn("store: old partitions not dropped yet", "err", err)
 	}
 	keeperCtx, stopKeeper := context.WithCancel(ctx)
 	keeperDone := make(chan struct{})
@@ -157,6 +173,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 
 	writerCfg := cfg.Writer
 	writerCfg.Retention = cfg.Retention
+	writerCfg.Coverage = coverage
 	writerCfg.Logger = logger
 	writer := store.NewWriter(pool, writerCfg)
 	writer.Start(ctx)

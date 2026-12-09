@@ -33,9 +33,15 @@ func testConfig() Config {
 	return cfg
 }
 
-const exampleBatch = `{"v":1,"drone_id":"drn-0001","boot_id":"6f1c1f5e-0000-4000-8000-000000000001","batch_seq":0,"firmware_ver":"0.1.0","home_location":{"lat":52.3,"lon":4.8},
- "logs":[{"seq":0,"source":"kernel","level":"INFO","timestamp":"2026-12-08T12:00:00.000Z","message":"hello","location":{"lat":52.37,"lon":4.89},"firmware_ver":"0.1.0"}],
- "telemetry":[{"seq":0,"timestamp":"2026-12-08T12:00:01.000Z","location":{"lat":52.37,"lon":4.89},"battery_pct":99.5,"signal_dbm":-60,"motor_temp_c":20,"status":"IDLE"}]}`
+// exampleBatch is a batch with one log and one frame, stamped now (the
+// server drops items outside its clock window), and the log's timestamp.
+func exampleBatch() (body, logTimestamp string) {
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	logTimestamp = now.Format("2006-01-02T15:04:05.000Z")
+	return `{"v":1,"drone_id":"drn-0001","boot_id":"6f1c1f5e-0000-4000-8000-000000000001","batch_seq":0,"firmware_ver":"0.1.0","home_location":{"lat":52.3,"lon":4.8},
+ "logs":[{"seq":0,"source":"kernel","level":"INFO","timestamp":"` + logTimestamp + `","message":"hello","location":{"lat":52.37,"lon":4.89},"firmware_ver":"0.1.0"}],
+ "telemetry":[{"seq":0,"timestamp":"` + now.Add(time.Second).Format("2006-01-02T15:04:05.000Z") + `","location":{"lat":52.37,"lon":4.89},"battery_pct":99.5,"signal_dbm":-60,"motor_temp_c":20,"status":"IDLE"}]}`, logTimestamp
+}
 
 // The "Done when" check: a posted batch reaches a WebSocket client.
 // discardSink drops the shards' rows.
@@ -64,7 +70,8 @@ func TestPostedBatchReachesWebSocketClients(t *testing.T) {
 	ws := wstest.Dial(t, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws")
 	testutil.Eventually(t, 2*time.Second, func() bool { return broker.Clients() == 1 })
 
-	resp, err := http.Post(srv.URL+"/v1/ingest", "application/json", strings.NewReader(exampleBatch)) //nolint:noctx // test
+	body, logTimestamp := exampleBatch()
+	resp, err := http.Post(srv.URL+"/v1/ingest", "application/json", strings.NewReader(body)) //nolint:noctx // test
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +87,7 @@ func TestPostedBatchReachesWebSocketClients(t *testing.T) {
 	ws.ReadJSON(&logMsg)
 	ws.ReadJSON(&frameMsg)
 	if logMsg.Type != "event" || logMsg.Stream != "logs" || logMsg.Seq != 1 ||
-		logMsg.Data["drone_id"] != "drn-0001" || logMsg.Data["message"] != "hello" || logMsg.Data["timestamp"] != "2026-12-08T12:00:00.000Z" {
+		logMsg.Data["drone_id"] != "drn-0001" || logMsg.Data["message"] != "hello" || logMsg.Data["timestamp"] != logTimestamp {
 		t.Fatalf("log message = %+v", logMsg)
 	}
 	if frameMsg.Stream != "telemetry" || frameMsg.Seq != 2 || frameMsg.Data["battery_pct"] != 99.5 {
@@ -109,7 +116,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.Retention.Telemetry != 6*time.Hour || cfg.Retention.Logs != 2*time.Hour || cfg.Retention.Ahead != 3 ||
 		cfg.PartitionUpkeep != 5*time.Minute || cfg.PartitionLock != 2*time.Second ||
 		cfg.ShardCount != 32 || cfg.ShardInbox != 256 || cfg.StaleAfter != 30*time.Second || cfg.DedupKeys != 2048 ||
-		cfg.DroneRowInterval != 5*time.Second {
+		cfg.DroneRowInterval != 5*time.Second || cfg.ClockSkewMax != 5*time.Minute {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {
@@ -118,6 +125,14 @@ func TestLoadConfig(t *testing.T) {
 	if _, err = loadConfig(config.FromMap(map[string]string{"PARTITION_UPKEEP_INTERVAL": "1h"})); err == nil ||
 		!strings.Contains(err.Error(), "less than 1h") {
 		t.Fatalf("an hourly upkeep interval: err = %v, want it refused", err)
+	}
+	// An item ingest takes must fit before the last hour made ahead.
+	if _, err = loadConfig(config.FromMap(map[string]string{"PARTITIONS_AHEAD": "1"})); err == nil ||
+		!strings.Contains(err.Error(), "CLOCK_SKEW_MAX") {
+		t.Fatalf("a clock window past the partitions ahead: err = %v, want it refused", err)
+	}
+	if _, err = loadConfig(config.FromMap(map[string]string{"PARTITIONS_AHEAD": "2", "CLOCK_SKEW_MAX": "1h"})); err != nil {
+		t.Fatalf("CLOCK_SKEW_MAX of exactly the hours ahead: %v", err)
 	}
 	cfg, err = loadConfig(config.FromMap(map[string]string{"INGEST_MAX_BODY_BYTES": "2MB", "INGEST_MAX_DECOMPRESSED_BYTES": "32MB"}))
 	if err != nil || cfg.IngestMaxBody != 2<<20 || cfg.IngestMaxInflated != 32<<20 {

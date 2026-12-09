@@ -92,3 +92,54 @@ func TestWriterDropsRowsThatExpireWhileQueued(t *testing.T) {
 		t.Fatalf("stats = %+v, want 1 out of range and 1 in flight", st)
 	}
 }
+
+func TestCoverage(t *testing.T) {
+	t.Parallel()
+	c := NewCoverage()
+	if c.Covers("logs", time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)) {
+		t.Fatal("a table no pass made covers a row")
+	}
+	c.set("logs", time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC))
+	for ts, want := range map[time.Time]bool{
+		time.Date(2026, 12, 9, 7, 59, 59, 0, time.UTC):  false,
+		time.Date(2026, 12, 9, 8, 0, 0, 0, time.UTC):    true,
+		time.Date(2026, 12, 9, 11, 59, 59, 0, time.UTC): true,
+		time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC):   false,
+		time.Unix(0, 0): false,
+	} {
+		if got := c.Covers("logs", ts); got != want {
+			t.Errorf("Covers(logs, %v) = %v, want %v", ts, got, want)
+		}
+	}
+	if c.Covers("telemetry", time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)) || c.CoversAll(time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)) {
+		t.Fatal("one table's coverage counted for another")
+	}
+	c.set("telemetry", time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC), time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC))
+	if !c.CoversAll(time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)) {
+		t.Fatal("both tables covered, CoversAll says no")
+	}
+}
+
+// Inside the retention window but past the partitions actually made (upkeep
+// failing for hours, say), a row is dropped and counted, not sent.
+func TestWriterDropsRowsThePartitionsDoNotCover(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 9, 10, 30, 0, 0, time.UTC)
+	c := NewCoverage()
+	c.set("telemetry", time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC), time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC))
+	w := NewWriter(nil, WriterConfig{FlushInterval: time.Hour, FlushRows: 100, QueueRows: 100,
+		Retention: Retention{Telemetry: 6 * time.Hour, Logs: 2 * time.Hour, Ahead: 3}, Coverage: c, Clock: testutil.NewFakeClock(now)})
+	frame := func(ts time.Time) TelemetryRow { f := testFrame(0); f.Timestamp = contract.NewTimestamp(ts); return f }
+	w.AddTelemetry(frame(now))                       // covered
+	w.AddTelemetry(frame(now.Add(45 * time.Minute))) // in the window, not covered
+	w.AddLog(testLog(0, contract.LevelWarn))         // logs: nothing covered yet
+	if st := w.Stats(); st.Telemetry.Queued != 1 || st.Telemetry.OutOfRange != 1 || st.Logs.Queued != 0 || st.Logs.OutOfRange != 1 {
+		t.Fatalf("stats = %+v", st)
+	}
+	// With no retention set, coverage still applies.
+	open := NewWriter(nil, WriterConfig{FlushInterval: time.Hour, FlushRows: 100, QueueRows: 100, Coverage: c, Clock: testutil.NewFakeClock(now)})
+	open.AddTelemetry(frame(now.Add(45 * time.Minute)))
+	if st := open.Stats().Telemetry; st.Queued != 0 || st.OutOfRange != 1 {
+		t.Fatalf("no retention: stats = %+v", st)
+	}
+}
