@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import { Activity, type ReactNode, StrictMode } from "react";
 import { describe, expect, test, vi } from "vitest";
 
-import { ConnectionProvider } from "@/lib/connection";
+import { LiveSocketProvider } from "@/lib/liveSocket";
 import { installFakeLiveServer } from "@/test/fakeLiveServer";
 
 import { ConnectionBadge } from "./common/ConnectionBadge";
@@ -16,6 +16,7 @@ function logEvent(message: string, level = "INFO") {
   seq += 1;
   return {
     type: "event",
+    sub: "s1", // the feed subscribes to logs first
     stream: "logs",
     seq,
     data: {
@@ -27,6 +28,7 @@ function logEvent(message: string, level = "INFO") {
 
 const frameEvent = {
   type: "event",
+  sub: "s2",
   stream: "telemetry",
   seq: 99,
   data: {
@@ -35,20 +37,21 @@ const frameEvent = {
   },
 };
 
-/** The feed reports its connection to the shell, so render it with the top bar's badge. */
-function withBadge(feed: ReactNode) {
+/** The feed on the app's live socket, with the top bar's badge. */
+function withSocket(feed: ReactNode) {
   return (
-    <ConnectionProvider>
+    <LiveSocketProvider url={URL}>
       <ConnectionBadge />
       {feed}
-    </ConnectionProvider>
+    </LiveSocketProvider>
   );
 }
 
 async function renderLive() {
   const { server } = installFakeLiveServer(URL);
-  render(withBadge(<LiveFeed url={URL} />));
+  render(withSocket(<LiveFeed />));
   await screen.findByText("Live");
+  await waitFor(() => expect(server.received).toHaveLength(2));
   return server;
 }
 
@@ -108,36 +111,22 @@ describe("LiveFeed", () => {
     expect(within(screen.getByRole("list", { name: "Log lines" })).getAllByRole("listitem")).toHaveLength(1);
   });
 
-  test("subscribes to every drone's logs and telemetry, again after reconnecting", async () => {
-    const server = await renderLive();
-    const subscriptions = [
-      { type: "subscribe", sub: "logs", stream: "logs" },
-      { type: "subscribe", sub: "telemetry", stream: "telemetry" },
-    ];
-    await waitFor(() => expect(server.received).toEqual(subscriptions));
-    server.disconnectAll();
-    await screen.findByText("Reconnecting…");
-    await screen.findByText("Live", {}, { timeout: 3000 });
-    await waitFor(() => expect(server.received).toEqual([...subscriptions, ...subscriptions]));
-  });
-
-  test("reconnects after the server drops the connection", async () => {
-    const server = await renderLive();
-    server.disconnectAll();
-    await screen.findByText("Reconnecting…");
-
-    await screen.findByText("Live", {}, { timeout: 3000 });
-    expect(server.connections).toBe(1);
-    server.send(logEvent("after reconnect"));
-    await screen.findByText("after reconnect");
-  });
-
-  test("closes its socket when unmounted", async () => {
+  test("subscribes to every drone's logs and telemetry, and ends both when unmounted", async () => {
     const { server } = installFakeLiveServer(URL);
-    const { unmount } = render(withBadge(<LiveFeed url={URL} />));
-    await screen.findByText("Live");
-    unmount();
-    await waitFor(() => expect(server.connections).toBe(0));
+    const { rerender } = render(withSocket(<LiveFeed />));
+    await waitFor(() =>
+      expect(server.received).toEqual([
+        { type: "subscribe", sub: "s1", stream: "logs" },
+        { type: "subscribe", sub: "s2", stream: "telemetry" },
+      ]),
+    );
+    rerender(withSocket(null));
+    await waitFor(() =>
+      expect(server.received.slice(2)).toEqual([
+        { type: "unsubscribe", sub: "s1" },
+        { type: "unsubscribe", sub: "s2" },
+      ]),
+    );
   });
 
   test("shows a line delivered twice twice, without duplicate React keys", async () => {
@@ -152,32 +141,41 @@ describe("LiveFeed", () => {
     errors.mockRestore();
   });
 
-  test("keeps its lines while hidden and reconnects once when shown again", async () => {
+  test("keeps its lines while hidden, and subscribes again when shown", async () => {
     const { server } = installFakeLiveServer(URL);
     const view = (mode: "visible" | "hidden") => (
       <StrictMode>
-        {withBadge(
+        {withSocket(
           <Activity mode={mode}>
-            <LiveFeed url={URL} />
+            <LiveFeed />
           </Activity>,
         )}
       </StrictMode>
     );
+    // StrictMode subscribes twice before the socket opens, so read the IDs
+    // the server was given.
+    const subOf = (i: number) => (server.received[i] as { sub: string }).sub;
     const { rerender } = render(view("visible"));
-    await screen.findByText("Live");
-    expect(server.connections).toBe(1);
-    server.send(logEvent("before hiding"));
+    await waitFor(() => expect(server.received).toHaveLength(2));
+    const logs = subOf(0);
+    server.send({ ...logEvent("before hiding"), sub: logs });
     await screen.findByText("before hiding");
 
     rerender(view("hidden"));
-    await waitFor(() => expect(server.connections).toBe(0));
-    expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Not live");
+    await waitFor(() => expect(server.received[2]).toEqual({ type: "unsubscribe", sub: logs }));
+    expect(server.connections).toBe(1); // the app's socket stays up
 
     rerender(view("visible"));
-    await screen.findByText("Live");
-    expect(server.connections).toBe(1);
+    // The live logs subscription: the last one made, and not ended since.
+    const current = () => {
+      const msgs = server.received as { type: string; sub: string; stream?: string }[];
+      const made = msgs.filter((m) => m.type === "subscribe" && m.stream === "logs").at(-1)?.sub;
+      return made && !msgs.some((m) => m.type === "unsubscribe" && m.sub === made) ? made : undefined;
+    };
+    await waitFor(() => expect(current()).not.toBe(logs));
+    await waitFor(() => expect(current()).toBeDefined());
     expect(screen.getByText("before hiding")).toBeInTheDocument();
-    server.send(logEvent("after showing"));
+    server.send({ ...logEvent("after showing"), sub: current() });
     await screen.findByText("after showing");
   });
 });

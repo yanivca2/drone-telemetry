@@ -1,72 +1,37 @@
-import { act, render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 
-import { ConnectionProvider, type SocketState, useReportConnection } from "@/lib/connection";
+import { LiveSocketProvider } from "@/lib/liveSocket";
+import { LiveSocket } from "@/lib/socket";
+import { installFakeLiveServer } from "@/test/fakeLiveServer";
 
 import { ConnectionBadge } from "./ConnectionBadge";
 
-function Reporter({ state }: { state: SocketState }) {
-  useReportConnection(state);
-  return null;
-}
+const URL = "ws://localhost:8080/ws";
 
 describe("ConnectionBadge", () => {
-  test.each([
-    ["connecting", "Connecting…", "text-muted-foreground"],
-    ["live", "Live", "text-status-nominal"],
-    ["reconnecting", "Reconnecting…", "text-status-warning"],
-  ] as const)("shows %s with a label, an icon and its colour", (state, label, colour) => {
+  test("follows the socket: connecting, live, reconnecting, live", async () => {
+    const { server } = installFakeLiveServer(URL);
     render(
-      <ConnectionProvider>
-        <Reporter state={state} />
+      <LiveSocketProvider url={URL} socket={new LiveSocket(URL, { minBackoffMs: 200 })}>
         <ConnectionBadge />
-      </ConnectionProvider>,
-    );
-
-    const badge = screen.getByRole("status", { name: "Connection" });
-    expect(badge).toHaveTextContent(label);
-    expect(badge).toHaveClass(colour);
-    expect(badge.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
-  });
-
-  test("says it is not live while no view reports a socket", () => {
-    render(
-      <ConnectionProvider>
-        <ConnectionBadge />
-      </ConnectionProvider>,
+      </LiveSocketProvider>,
     );
     const badge = screen.getByRole("status", { name: "Connection" });
-    expect(badge).toHaveTextContent("Not live");
+    expect(badge).toHaveTextContent("Connecting…");
     expect(badge).toHaveClass("text-muted-foreground");
+    await waitFor(() => expect(badge).toHaveTextContent("Live"));
+    expect(badge).toHaveClass("text-status-nominal");
     expect(badge.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+
+    server.disconnectAll();
+    await waitFor(() => expect(badge).toHaveTextContent("Reconnecting…"));
+    expect(badge).toHaveClass("text-status-warning");
+    await waitFor(() => expect(badge).toHaveTextContent("Live"));
   });
 
-  test("follows the reported state, and goes back to not live when the reporter goes away", () => {
-    const view = (state: SocketState | null) => (
-      <ConnectionProvider>
-        {state && <Reporter state={state} />}
-        <ConnectionBadge />
-      </ConnectionProvider>
-    );
-    const { rerender } = render(view("live"));
-    const badge = screen.getByRole("status", { name: "Connection" });
-    expect(badge).toHaveTextContent("Live");
-
-    rerender(view("reconnecting"));
-    expect(badge).toHaveTextContent("Reconnecting…");
-
-    rerender(view(null));
-    expect(badge).toHaveTextContent("Not live");
-  });
-
-  test("is not live outside a ConnectionProvider, and reporting there is harmless", () => {
-    render(
-      <>
-        <Reporter state="live" />
-        <ConnectionBadge />
-      </>,
-    );
-    act(() => {});
-    expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Not live");
+  test("shows connecting outside a provider", () => {
+    render(<ConnectionBadge />);
+    expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connecting…");
   });
 });

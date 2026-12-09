@@ -352,7 +352,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `GET /api/fleet/summary`, `GET /api/drones` (with `status`, `q`, `has_alert`, `bbox`, cursor pagination), `GET /api/drones/{id}`, and errors as `application/problem+json`. Handler tests validate every response against the OpenAPI spec, published at `/api/openapi.json`. `bbox` reads `drones.location` through the GiST index.
 
   *Done when:* handler tests cover each filter, including an area search. *Commit:* `feat(api): fleet and drone endpoints with OpenAPI spec`
-- [ ] **E6.5 Web data layer**
+- [x] **E6.5 Web data layer**
 
   TanStack Query for REST; `openapi-typescript` generates `types.ts` at build time. Add `LiveSocket` with `useLiveStream`: reconnect with backoff (0.5 s to 10 s), re-subscribe, refetch on a `seq` gap or `resync`, reference-counted subscriptions, and a `ConnectionBadge`. Views use snapshot-then-stream with version checks.
 

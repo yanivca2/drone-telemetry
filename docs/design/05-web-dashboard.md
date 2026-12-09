@@ -72,7 +72,7 @@ useLiveStream('commands', { droneId }, onCommandUpdate);
 
 | Situation | `LiveSocket` does |
 | --- | --- |
-| Connection drops | Reconnects with exponential backoff (0.5 s doubling to 10 s, with jitter) and shows "Reconnecting" |
+| Connection drops | Reconnects with exponential backoff (`NEXT_PUBLIC_WS_BACKOFF_MIN_MS`, 0.5 s, doubling to `NEXT_PUBLIC_WS_BACKOFF_MAX_MS`, 10 s; each wait jittered down by up to half) and shows "Reconnecting" |
 | Reconnected | Re-sends every active subscription, then refetches snapshots for state streams and backfills logs |
 | Gap in `seq` | Treats state streams as stale and refetches their snapshots |
 | `resync` message | Refetches that stream's snapshot |

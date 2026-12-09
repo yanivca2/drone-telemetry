@@ -6,9 +6,15 @@ WORKDIR /app
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN pnpm install --frozen-lockfile
 COPY web/ ./
+# The server's OpenAPI spec: the build generates lib/types.ts from it.
+COPY internal/api/openapi.json /internal/api/openapi.json
 # The browser's address for the server, inlined into the client bundle at build time.
 ARG NEXT_PUBLIC_API_URL=http://localhost:8080
-ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL NEXT_TELEMETRY_DISABLED=1
+# The live socket's reconnect backoff, inlined the same way.
+ARG NEXT_PUBLIC_WS_BACKOFF_MIN_MS=500
+ARG NEXT_PUBLIC_WS_BACKOFF_MAX_MS=10000
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL NEXT_PUBLIC_WS_BACKOFF_MIN_MS=$NEXT_PUBLIC_WS_BACKOFF_MIN_MS \
+    NEXT_PUBLIC_WS_BACKOFF_MAX_MS=$NEXT_PUBLIC_WS_BACKOFF_MAX_MS NEXT_TELEMETRY_DISABLED=1
 RUN pnpm build
 
 FROM node:26-alpine

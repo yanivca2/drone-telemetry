@@ -124,6 +124,7 @@ The web dashboard is a Next.js app in `web/` and needs Node.js 26 or later:
 ```sh
 pnpm --dir web install    # install dependencies
 pnpm --dir web lint       # ESLint
+pnpm --dir web gen:types  # lib/types.ts from the server's OpenAPI spec (typecheck and build run it)
 pnpm --dir web typecheck  # TypeScript
 pnpm --dir web test       # Vitest and Testing Library
 pnpm --dir web build      # production build

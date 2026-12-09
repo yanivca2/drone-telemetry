@@ -1,17 +1,17 @@
 "use client";
 
-import { LoaderCircle, RefreshCw, Wifi, WifiOff } from "lucide-react";
+import { LoaderCircle, RefreshCw, Wifi } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
-import { type ConnectionState, useConnectionState } from "@/lib/connection";
+import { useConnectionState } from "@/lib/liveSocket";
+import type { SocketState } from "@/lib/socket";
 import { cn } from "@/lib/utils";
 
 const view = {
-  idle: { label: "Not live", Icon: WifiOff, className: "text-muted-foreground" },
   connecting: { label: "Connecting…", Icon: LoaderCircle, className: "text-muted-foreground" },
   live: { label: "Live", Icon: Wifi, className: "text-status-nominal" },
   reconnecting: { label: "Reconnecting…", Icon: RefreshCw, className: "text-status-warning" },
-} satisfies Record<ConnectionState, unknown>;
+} satisfies Record<SocketState, unknown>;
 
 /** The live socket's state, with a label and an icon so it never relies on colour alone. */
 export function ConnectionBadge() {

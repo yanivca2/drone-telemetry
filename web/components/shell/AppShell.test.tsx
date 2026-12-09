@@ -13,7 +13,7 @@ describe("AppShell", () => {
     const bar = screen.getByRole("banner");
     expect(within(bar).getByRole("link", { name: "Drone Fleet" })).toHaveAttribute("href", "/");
     expect(within(bar).getByRole("search", { name: "Drone" })).toBeInTheDocument();
-    expect(within(bar).getByRole("status", { name: "Connection" })).toHaveTextContent("Not live");
+    expect(within(bar).getByRole("status", { name: "Connection" })).toHaveTextContent("Connecting…");
     expect(within(bar).getByRole("button", { name: "Light theme" })).toBeInTheDocument();
     expect(screen.getByRole("main")).toHaveTextContent("page content");
     expect(bar.compareDocumentPosition(screen.getByRole("main"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);

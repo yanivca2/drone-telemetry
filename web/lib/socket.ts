@@ -1,0 +1,210 @@
+/**
+ * LiveSocket: the dashboard's one WebSocket to the server's /ws (web
+ * dashboard design, "Data and state management"; protocol in the central
+ * server design). Views subscribe to streams through it; it shares one
+ * server subscription between views that want the same stream and filter,
+ * reconnects with backoff, subscribes again after a reconnect, and tells
+ * views to reload whenever they may have missed something: a resync from
+ * the server, a gap in seq, or a reconnect.
+ */
+
+import { WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS } from "./config";
+
+/** The socket's state, as the ConnectionBadge shows it. */
+export type SocketState = "connecting" | "live" | "reconnecting";
+
+export type StreamName = "fleet" | "alerts" | "commands" | "logs" | "telemetry";
+
+/** A subscription's filter; see the server's protocol. */
+export type StreamFilter = {
+  drone_id?: string;
+  severity?: string[];
+  source?: string;
+};
+
+/** What a view does with its subscription's messages. */
+export type StreamHandlers = {
+  /** An event's data. */
+  onEvent: (data: unknown) => void;
+  /** count events of the stream were dropped here (logs, telemetry). */
+  onSkipped?: (count: number) => void;
+  /** Events may have been missed: reload the snapshot. */
+  onResync?: () => void;
+};
+
+/**
+ * The wait before reconnect attempt n (0-based): doubling from min up to
+ * max, then jittered down by up to half (random in [0, 1)), so tabs that lost
+ * the server together do not all come back at the same instant.
+ */
+export function backoffDelay(attempt: number, min: number, max: number, random: () => number = Math.random): number {
+  return Math.min(max, min * 2 ** attempt) * (0.5 + random() / 2);
+}
+
+type Subscription = {
+  id: string;
+  stream: StreamName;
+  filter: StreamFilter;
+  handlers: Set<StreamHandlers>;
+};
+
+/** Message from the server, loosely typed. */
+type ServerMessage = { type?: unknown; sub?: unknown; seq?: unknown; data?: unknown; count?: unknown };
+
+/** A key that is the same for equal (stream, filter) pairs. */
+function keyOf(stream: StreamName, filter: StreamFilter): string {
+  const severity = filter.severity ? [...filter.severity].sort() : undefined;
+  return JSON.stringify([stream, filter.drone_id ?? null, severity ?? null, filter.source ?? null]);
+}
+
+export type LiveSocketOptions = {
+  /** The first wait before reconnecting; default WS_BACKOFF_MIN_MS. */
+  minBackoffMs?: number;
+  /** The longest wait; default WS_BACKOFF_MAX_MS. */
+  maxBackoffMs?: number;
+  /** Source of the jitter; default Math.random. */
+  random?: () => number;
+};
+
+export class LiveSocket {
+  private ws: WebSocket | null = null;
+  private retry: ReturnType<typeof setTimeout> | undefined;
+  private running = false;
+  private attempt = 0;
+  private opened = false; // a connection has been open before: the next open is a reconnect
+  private lastSeq = 0;
+  private nextId = 0;
+  private stateValue: SocketState = "connecting";
+  private readonly stateListeners = new Set<() => void>();
+  private readonly byKey = new Map<string, Subscription>();
+  private readonly byId = new Map<string, Subscription>();
+
+  constructor(
+    private readonly url: string,
+    private readonly options: LiveSocketOptions = {},
+  ) {}
+
+  /** The current state. */
+  get state(): SocketState {
+    return this.stateValue;
+  }
+
+  /** Calls listener whenever the state changes; returns a function that stops it. */
+  onState = (listener: () => void): (() => void) => {
+    this.stateListeners.add(listener);
+    return () => this.stateListeners.delete(listener);
+  };
+
+  /** Connects, and keeps connecting until stop. Calling it again does nothing. */
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    this.attempt = 0;
+    this.opened = false;
+    this.setState("connecting");
+    this.connect();
+  }
+
+  /** Disconnects and stops reconnecting. Subscriptions are kept for the next start. */
+  stop(): void {
+    this.running = false;
+    clearTimeout(this.retry);
+    const ws = this.ws;
+    this.ws = null;
+    ws?.close();
+    this.setState("connecting");
+  }
+
+  /**
+   * Subscribes handlers to stream with filter. Views asking for the same
+   * stream and filter share one server subscription. Returns a function
+   * that ends this view's interest; the server subscription ends with the
+   * last one.
+   */
+  subscribe(stream: StreamName, filter: StreamFilter, handlers: StreamHandlers): () => void {
+    const key = keyOf(stream, filter);
+    let sub = this.byKey.get(key);
+    if (!sub) {
+      sub = { id: `s${++this.nextId}`, stream, filter, handlers: new Set() };
+      this.byKey.set(key, sub);
+      this.byId.set(sub.id, sub);
+      this.sendSubscribe(sub);
+    }
+    const added = { ...handlers }; // a distinct entry, even for the same object twice
+    sub.handlers.add(added);
+    const s = sub;
+    return () => {
+      if (!s.handlers.delete(added) || s.handlers.size > 0) return;
+      this.byKey.delete(key);
+      this.byId.delete(s.id);
+      this.send({ type: "unsubscribe", sub: s.id });
+    };
+  }
+
+  private connect(): void {
+    const ws = new WebSocket(this.url);
+    this.ws = ws;
+    // Only the current socket can open or receive: stop clears this.ws
+    // before closing, and a socket closed before opening sends nothing.
+    ws.addEventListener("open", () => {
+      const reconnect = this.opened;
+      this.opened = true;
+      this.attempt = 0;
+      this.lastSeq = 0; // seq counts per connection, from 1
+      for (const sub of this.byId.values()) this.sendSubscribe(sub);
+      this.setState("live");
+      // Whatever happened while disconnected was missed.
+      if (reconnect) this.resyncAll();
+    });
+    ws.addEventListener("message", (e: MessageEvent) => this.receive(e.data));
+    ws.addEventListener("close", () => {
+      if (this.ws !== ws) return; // closed by stop: no reconnect
+      this.ws = null;
+      this.setState("reconnecting");
+      const { minBackoffMs = WS_BACKOFF_MIN_MS, maxBackoffMs = WS_BACKOFF_MAX_MS, random } = this.options;
+      const delay = backoffDelay(this.attempt++, minBackoffMs, maxBackoffMs, random);
+      this.retry = setTimeout(() => this.connect(), delay);
+    });
+  }
+
+  private receive(raw: unknown): void {
+    let m: ServerMessage;
+    try {
+      m = JSON.parse(String(raw)) as ServerMessage;
+    } catch {
+      return;
+    }
+    if (typeof m !== "object" || m === null) return;
+    if (typeof m.seq === "number") {
+      // A gap is a loss the server did not report: reload everything.
+      if (m.seq !== this.lastSeq + 1) this.resyncAll();
+      this.lastSeq = m.seq;
+    }
+    const sub = typeof m.sub === "string" ? this.byId.get(m.sub) : undefined;
+    if (!sub) return; // ended meanwhile, or not ours
+    for (const h of [...sub.handlers]) {
+      if (m.type === "event") h.onEvent(m.data);
+      else if (m.type === "skipped" && typeof m.count === "number") h.onSkipped?.(m.count);
+      else if (m.type === "resync") h.onResync?.();
+    }
+  }
+
+  private resyncAll(): void {
+    for (const sub of [...this.byId.values()]) for (const h of [...sub.handlers]) h.onResync?.();
+  }
+
+  private sendSubscribe(sub: Subscription): void {
+    const filter = Object.keys(sub.filter).length > 0 ? sub.filter : undefined;
+    this.send({ type: "subscribe", sub: sub.id, stream: sub.stream, filter });
+  }
+
+  private send(message: object): void {
+    if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(JSON.stringify(message));
+  }
+
+  private setState(state: SocketState): void {
+    if (state === this.stateValue) return;
+    this.stateValue = state;
+    for (const l of [...this.stateListeners]) l();
+  }
+}

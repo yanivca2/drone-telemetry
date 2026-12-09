@@ -1,7 +1,5 @@
 "use client";
 
-import { useReportConnection } from "@/lib/connection";
-
 import { useLiveFeed } from "./useLiveFeed";
 
 const levelColors: Record<string, string> = {
@@ -17,10 +15,8 @@ function time(timestamp: string): string {
 }
 
 /** Version 0 of the dashboard: a telemetry card and the newest log lines. */
-export function LiveFeed({ url }: { url: string }) {
-  const { lines, latest, connection } = useLiveFeed(url);
-  // The top bar's ConnectionBadge shows it.
-  useReportConnection(connection);
+export function LiveFeed() {
+  const { lines, latest } = useLiveFeed();
 
   return (
     <div className="flex w-full flex-col gap-6">

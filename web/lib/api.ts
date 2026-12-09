@@ -1,0 +1,77 @@
+import { API_URL } from "./config";
+import type { components, operations } from "./types";
+
+export type FleetSummary = components["schemas"]["FleetSummary"];
+export type DroneState = components["schemas"]["DroneState"];
+export type DronePage = components["schemas"]["DronePage"];
+export type DroneDetail = components["schemas"]["DroneDetail"];
+export type Problem = components["schemas"]["Problem"];
+export type DroneListQuery = NonNullable<operations["listDrones"]["parameters"]["query"]>;
+
+/** A request the server answered with an error: its RFC 9457 problem. */
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly problem: Problem,
+  ) {
+    super(problem.detail ?? problem.title);
+    this.name = "ApiError";
+  }
+}
+
+/** A typed client for the server's dashboard API (internal/api/openapi.json). */
+export class ApiClient {
+  constructor(private readonly baseUrl: string = API_URL) {}
+
+  /** The fleet's counts. */
+  fleetSummary(signal?: AbortSignal): Promise<FleetSummary> {
+    return this.get("/api/fleet/summary", {}, signal);
+  }
+
+  /** One page of the drone list. */
+  drones(query: DroneListQuery = {}, signal?: AbortSignal): Promise<DronePage> {
+    return this.get("/api/drones", query, signal);
+  }
+
+  /** Every drone matching query, following the cursor through all pages. */
+  async allDrones(query: Omit<DroneListQuery, "cursor"> = {}, signal?: AbortSignal): Promise<DroneState[]> {
+    const drones: DroneState[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.drones({ ...query, cursor }, signal);
+      drones.push(...page.drones);
+      cursor = page.next_cursor ?? undefined;
+    } while (cursor);
+    return drones;
+  }
+
+  /** One drone's latest state and open alerts. */
+  drone(id: string, signal?: AbortSignal): Promise<DroneDetail> {
+    return this.get(`/api/drones/${encodeURIComponent(id)}`, {}, signal);
+  }
+
+  private async get<T>(path: string, query: Record<string, string | number | boolean | undefined>, signal?: AbortSignal): Promise<T> {
+    const url = new URL(path, this.baseUrl);
+    for (const [key, value] of Object.entries(query)) {
+      if (value !== undefined && value !== "") url.searchParams.set(key, String(value));
+    }
+    const res = await fetch(url, { signal, headers: { Accept: "application/json" } });
+    if (!res.ok) throw new ApiError(res.status, await problemOf(res));
+    return (await res.json()) as T;
+  }
+}
+
+/** The problem in an error response, or one made up from its status. */
+async function problemOf(res: Response): Promise<Problem> {
+  if (res.headers.get("Content-Type")?.includes("json")) {
+    try {
+      return (await res.json()) as Problem;
+    } catch {
+      // not the JSON it claimed to be: fall through
+    }
+  }
+  return { type: "about:blank", title: res.statusText || `HTTP ${res.status}`, status: res.status };
+}
+
+/** The app's client. */
+export const api = new ApiClient();

@@ -38,6 +38,11 @@ export class FakeLiveServer {
     for (const socket of this.sockets) socket.send(data);
   }
 
+  /** Sends data as it is, not JSON-encoded, to every connected client. */
+  sendRaw(data: string): void {
+    for (const socket of this.sockets) socket.send(data);
+  }
+
   /** Closes every client connection with the given code, as a server restart would. */
   disconnectAll(code = 1001, reason = "going away"): void {
     for (const socket of this.sockets) socket.close({ code, reason, wasClean: true });

@@ -1,6 +1,18 @@
 import { describe, expect, test } from "vitest";
 
-import { apiUrlFrom, liveSocketUrl } from "./config";
+import { WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS, apiUrlFrom, liveSocketUrl, msFrom } from "./config";
+
+describe("msFrom", () => {
+  test("takes a positive whole number of milliseconds, else the default", () => {
+    expect(msFrom("250", 500)).toBe(250);
+    expect(msFrom(" 1000 ", 500)).toBe(1000);
+    for (const bad of [undefined, "", "0", "-5", "1.5", "soon"]) expect(msFrom(bad, 500)).toBe(500);
+  });
+
+  test("the reconnect backoff defaults to 0.5 s and 10 s", () => {
+    expect([WS_BACKOFF_MIN_MS, WS_BACKOFF_MAX_MS]).toEqual([500, 10_000]);
+  });
+});
 
 describe("liveSocketUrl", () => {
   test.each([

@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# generated from ../internal/api/openapi.json by `pnpm gen:types` (build and typecheck run it)
+/lib/types.ts

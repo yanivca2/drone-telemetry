@@ -44,8 +44,8 @@ test("drone ID search opens the drone's page", async ({ page }) => {
 
   await expect(page).toHaveURL(/\/drones\/drn-0042$/);
   await expect(page.getByRole("heading", { level: 1, name: "drn-0042" })).toBeVisible();
-  // The placeholder holds no live socket, and the hidden fleet page closed its own.
-  await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Not live");
+  // The app's one live socket stays connected across pages.
+  await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
 
   await page.goBack();
   await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });

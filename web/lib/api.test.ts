@@ -1,0 +1,70 @@
+import { http, HttpResponse } from "msw";
+import { describe, expect, test, vi } from "vitest";
+
+import { server as msw } from "@/test/msw/server";
+
+import { ApiClient, ApiError } from "./api";
+
+const BASE = "http://api.test";
+const client = new ApiClient(BASE);
+
+describe("ApiClient", () => {
+  test("sends the query, leaving out empty values, and returns the body", async () => {
+    let asked: URLSearchParams | undefined;
+    msw.use(
+      http.get(`${BASE}/api/drones`, ({ request }) => {
+        asked = new URL(request.url).searchParams;
+        return HttpResponse.json({ drones: [], next_cursor: null });
+      }),
+    );
+    expect(await client.drones({ status: "offline", q: "", has_alert: true, cursor: undefined })).toEqual({ drones: [], next_cursor: null });
+    expect(Object.fromEntries(asked!)).toEqual({ status: "offline", has_alert: "true" });
+  });
+
+  test("follows the cursor through every page", async () => {
+    msw.use(
+      http.get(`${BASE}/api/drones`, ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get("cursor");
+        const page = { null: ["a", "b", "p2"], p2: ["c", "p3"], p3: ["d", null] }[String(cursor)]!;
+        return HttpResponse.json({ drones: page.slice(0, -1).map((id) => ({ drone_id: id })), next_cursor: page.at(-1) });
+      }),
+    );
+    expect((await client.allDrones()).map((d) => d.drone_id)).toEqual(["a", "b", "c", "d"]);
+  });
+
+  test("gets the summary and one drone, its ID escaped", async () => {
+    msw.use(
+      http.get(`${BASE}/api/fleet/summary`, () => HttpResponse.json({ total: 3 })),
+      http.get(`${BASE}/api/drones/:id`, ({ params }) => HttpResponse.json({ id: params.id })),
+    );
+    expect(await client.fleetSummary()).toEqual({ total: 3 });
+    expect(await client.drone("drn/1")).toEqual({ id: "drn/1" });
+  });
+
+  test("turns an error into an ApiError with the server's problem", async () => {
+    msw.use(
+      http.get(`${BASE}/api/drones/:id`, () =>
+        HttpResponse.json(
+          { type: "urn:drone-telemetry:problem:drone-not-found", title: "Drone not found", status: 404, detail: 'no drone "x" has reported' },
+          { status: 404, headers: { "Content-Type": "application/problem+json" } },
+        ),
+      ),
+    );
+    const err = await client.drone("x").catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err).toMatchObject({ status: 404, message: 'no drone "x" has reported', problem: { type: "urn:drone-telemetry:problem:drone-not-found" } });
+  });
+
+  test("makes up a problem when the error has none", async () => {
+    msw.use(
+      http.get(`${BASE}/api/fleet/summary`, () => new HttpResponse("upstream down", { status: 502, statusText: "Bad Gateway" })),
+      http.get(`${BASE}/api/drones`, () => new HttpResponse("{", { status: 500, headers: { "Content-Type": "application/json" } })),
+    );
+    await expect(client.fleetSummary()).rejects.toMatchObject({ status: 502, message: "Bad Gateway", problem: { type: "about:blank" } });
+    await expect(client.drones()).rejects.toMatchObject({ status: 500, problem: { title: expect.any(String) } });
+    // A response with no status text (MSW always gives one, so stub fetch).
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 503, statusText: "" }));
+    await expect(client.drone("x")).rejects.toMatchObject({ status: 503, message: "HTTP 503" });
+    fetchSpy.mockRestore();
+  });
+});

@@ -5,6 +5,20 @@
  */
 export const API_URL = apiUrlFrom(process.env.NEXT_PUBLIC_API_URL);
 
+/**
+ * The live socket's reconnect backoff: the first wait and the longest, in
+ * milliseconds (NEXT_PUBLIC_WS_BACKOFF_MIN_MS, NEXT_PUBLIC_WS_BACKOFF_MAX_MS;
+ * inlined at build time like NEXT_PUBLIC_API_URL).
+ */
+export const WS_BACKOFF_MIN_MS = msFrom(process.env.NEXT_PUBLIC_WS_BACKOFF_MIN_MS, 500);
+export const WS_BACKOFF_MAX_MS = msFrom(process.env.NEXT_PUBLIC_WS_BACKOFF_MAX_MS, 10_000);
+
+/** A positive whole number of milliseconds from value, or def if it is not one. */
+export function msFrom(value: string | undefined, def: number): number {
+  const n = Number(value?.trim() || NaN);
+  return Number.isInteger(n) && n > 0 ? n : def;
+}
+
 export function apiUrlFrom(value: string | undefined): string {
   return value?.trim() || "http://localhost:8080";
 }
