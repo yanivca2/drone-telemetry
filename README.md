@@ -46,7 +46,7 @@ Docker Compose runs four containers from `deploy/docker-compose.yml`: PostgreSQL
 
 ```sh
 make up       # build and start everything; returns once every service is healthy
-make e2e      # end-to-end drills: smoke, control (kill/revive), backpressure (storm + 60 s server outage), browser tests
+make e2e      # end-to-end drills: smoke, control (kill/revive), backpressure (storm + 60 s server outage), browser tests; see tests/e2e/README.md
 make logs     # follow the logs
 make down     # stop, keeping the data
 make reset    # stop and delete the data volume
@@ -86,7 +86,7 @@ SERVER_URL=http://localhost:8080 \
   go run ./cmd/simulator
 ```
 
-Every setting is an environment variable with a default; `deploy/.env` lists the shared ones.
+Every setting is an environment variable with a default; `deploy/.env` lists the shared ones with their defaults, and the Configuration tables of the edge and server design docs (`docs/design/02-edge-layer.md`, `docs/design/03-central-server.md`) describe the main ones.
 
 ## Work on the mock kernel
 

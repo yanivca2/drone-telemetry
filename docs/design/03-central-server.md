@@ -264,6 +264,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | --- | --- | --- |
 | `DATABASE_URL` | `postgres://…@postgres:5432/fleet` | Connection string |
 | `HTTP_ADDR` | `:8080` | One port for agent, REST and WebSocket traffic |
+| `INGEST_MAX_BODY_BYTES` / `INGEST_MAX_DECOMPRESSED_BYTES` | `1MB` / `16MB` | Largest ingest body as sent (gzipped), and once decompressed |
 | `SHARD_COUNT` / `SHARD_INBOX` | `32` / `256` | Shard workers and inbox capacity |
 | `OFFLINE_AFTER` | `10s` | Silence before Offline |
 | `STALE_AFTER` | `30s` | Age past which a frame skips alerts |

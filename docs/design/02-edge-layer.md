@@ -91,11 +91,11 @@ Each drone has three fixed-size rings, so memory stays bounded no matter how lon
 
 | Ring | Holds | Size | When full |
 | --- | --- | --- | --- |
-| High priority | `ERROR`, `CRITICAL`, `UNKNOWN` | 50,000 entries | Overwrite the oldest and emit a `CRITICAL` agent event with the count. This only happens after a long outage |
+| High priority | `ERROR`, `CRITICAL`, `UNKNOWN` | 50,000 entries | Overwrite the oldest and emit a `CRITICAL` agent event with the count, at most one per telemetry tick and only in a tick when something was overwritten. The event waits in a reserved slot outside the ring, so it cannot be overwritten, and goes first in the next batch. This only happens after a long outage |
 | Low priority | `DEBUG`, `INFO`, `WARN` | 10,000 entries | Above 80% full, new `DEBUG` entries are refused at the door. At 100%, the oldest entry is overwritten |
 | Telemetry | Frames | 600 frames (10 min at 1 Hz) | Overwrite the oldest frame. The newest state always survives |
 
-**Drop accounting.** Every drop increments a counter per level. The counters ride along in each batch's `dropped` field, so the server and dashboard can show that logs were shed, and how many.
+**Drop accounting.** Every drop increments a counter per level. The counters ride along in each batch's `dropped` field, so the server and dashboard can show that logs were shed, and how many. They are totals since the agent started, so the server keeps the highest value per level and `(drone_id, boot_id)`, never sums across batches (a repeated or late batch changes nothing), and starts again from zero on a new `boot_id`.
 
 **Concurrency.** Each ring has one producer (the reader or model ticker) and one consumer (the shipper). It is a fixed array with head and tail indexes behind a mutex held for a few nanoseconds per operation. Contention is effectively zero because no two drones share a ring.
 
@@ -122,9 +122,9 @@ Each drone sends one batch at a time, and a retry resends the same bytes, so the
 | Server answer | Agent does |
 | --- | --- |
 | `202 Accepted` | Commit the batch's items; reset backoff |
-| `429` or `503` | Wait `Retry-After` if given, else back off; resend the same batch |
+| `400` (malformed batch) or `413` (too large) | Log a CRITICAL agent event, drop the batch, move on: resending the same bytes would get the same answer, so one bad batch would block the drone forever |
+| `408`, `429`, any `5xx`, any other `4xx` | Back off, waiting at least `Retry-After` if given; resend the same batch |
 | Network error or timeout (10 s) | Back off; resend the same batch |
-| Other `4xx` (malformed batch) | Log a CRITICAL agent event, drop the batch, move on, so one bad batch cannot block the drone forever |
 
 Backoff is exponential with full jitter: base 250 ms, cap 30 s. The jitter stops 1,000 drones from retrying in lockstep after a server restart.
 
@@ -210,6 +210,8 @@ Every setting is an environment variable with a CLI flag of the same name, and t
 | `TELEMETRY_INTERVAL` | `1s` | Default reporting interval |
 | `BATCH_MAX_ITEMS` / `BATCH_MAX_BYTES` / `BATCH_MAX_WAIT` | `500` / `256KB` / `1s` | Flush rules |
 | `RING_HIGH` / `RING_LOW` / `RING_TELEMETRY` | `50000` / `10000` / `600` | Ring sizes |
+| `RING_LOW_DEBUG_PCT` | `80` | The low-priority ring refuses DEBUG above this percentage full |
+| `RETRY_BACKOFF_BASE` / `RETRY_BACKOFF_MAX` | `250ms` / `30s` | Retry backoff: full jitter, doubling from the base up to the maximum |
 | `SIM_SEED` | `42` | Seed for all randomness |
 | `CONTROL_ADDR` | `:9090` | Control API address |
 

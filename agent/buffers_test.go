@@ -161,7 +161,7 @@ func TestBuffersFollowTheDropRules(t *testing.T) {
 					level, pushed[level], buffered, committed[level], inFlight[level], got[level])
 			}
 		}
-		if n := b.takeHighOverwritten(); n != highOverwrites || b.takeHighOverwritten() != 0 {
+		if n := b.takeOverwritesToReport(); n != highOverwrites || b.takeOverwritesToReport() != 0 {
 			t.Fatalf("high overwrites = %d, want %d once", n, highOverwrites)
 		}
 	})
@@ -211,7 +211,7 @@ func TestLowRingRefusesDebugAboveItsThreshold(t *testing.T) {
 	if got := b.droppedLogs(); got[contract.LevelDebug] != 3 || len(got) != 1 {
 		t.Fatalf("dropped = %v; want 1 DEBUG refused and 2 overwritten", got)
 	}
-	if b.takeHighOverwritten() != 0 {
+	if b.takeOverwritesToReport() != 0 {
 		t.Fatal("low-ring drops counted as high overwrites")
 	}
 }
@@ -265,11 +265,11 @@ func TestOverwritingAPeekedEntryIsNotADrop(t *testing.T) {
 		t.Fatalf("peek = %+v", got)
 	}
 	b.pushLog(contract.LogEntry{Level: contract.LevelError, Message: "c"}) // overwrites the peeked "a"
-	if b.droppedTotal() != 0 || b.takeHighOverwritten() != 0 {
+	if b.droppedTotal() != 0 || b.takeOverwritesToReport() != 0 {
 		t.Fatalf("in-flight overwrite counted: %v", b.droppedLogs())
 	}
 	b.pushLog(contract.LogEntry{Level: contract.LevelError, Message: "d"}) // overwrites "b", never peeked
-	if got := b.droppedLogs(); got[contract.LevelError] != 1 || b.takeHighOverwritten() != 1 {
+	if got := b.droppedLogs(); got[contract.LevelError] != 1 || b.takeOverwritesToReport() != 1 {
 		t.Fatalf("dropped = %v; want the unpeeked ERROR", got)
 	}
 }
@@ -375,7 +375,7 @@ func TestUnencodableItemsAreCountedAsDropped(t *testing.T) {
 	if n, _ := b.pending(); n != 0 || b.droppedTotal() != 2 || b.droppedLogs()[contract.LevelError] != 1 {
 		t.Fatalf("pending %d, dropped %d %v", n, b.droppedTotal(), b.droppedLogs())
 	}
-	if b.takeHighOverwritten() != 0 || b.takeDroppedSinceFrame() != 1 || b.takeDroppedSinceFrame() != 0 {
+	if b.takeOverwritesToReport() != 0 || b.takeDroppedSinceFrame() != 1 || b.takeDroppedSinceFrame() != 0 {
 		t.Fatal("unencodable log miscounted")
 	}
 }
@@ -393,5 +393,22 @@ func TestALostFrameHandsItsLogsDroppedOn(t *testing.T) {
 	}
 	if b.droppedTotal() != 2 {
 		t.Fatalf("frames dropped = %d, want 2", b.droppedTotal())
+	}
+}
+
+// The report slot holds one report; one that cannot be encoded is dropped.
+func TestReportSlotHoldsOneReport(t *testing.T) {
+	b := newBuffers(1, 1, 1, 80)
+	tooFar := contract.NewTimestamp(time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))
+	if b.putReport(contract.LogEntry{Level: contract.LevelCritical, Timestamp: tooFar}) {
+		t.Fatal("unencodable report stored")
+	}
+	if !b.putReport(contract.LogEntry{Level: contract.LevelCritical, Message: "first"}) ||
+		b.putReport(contract.LogEntry{Level: contract.LevelCritical, Message: "second"}) {
+		t.Fatal("the slot should take the first report only")
+	}
+	bl := b.backlog()
+	if c := bl.Levels[contract.LevelCritical]; c.Logged != 2 || c.Dropped != 1 || bl.BufferedHigh != 1 || bl.Buffered != 1 {
+		t.Fatalf("backlog = %+v", bl)
 	}
 }

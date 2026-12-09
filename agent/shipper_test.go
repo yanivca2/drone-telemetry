@@ -331,21 +331,21 @@ func TestLevelCountsAddUp(t *testing.T) {
 	r.server.hold()
 	r.log(contract.LevelError, "kept")
 	r.server.waitHeld(t)
-	if r.agent.BufferedHigh() != 1 {
-		t.Fatalf("buffered high = %d while the ERROR is in flight", r.agent.BufferedHigh())
+	if r.agent.Backlog().BufferedHigh != 1 {
+		t.Fatalf("buffered high = %d while the ERROR is in flight", r.agent.Backlog().BufferedHigh)
 	}
 	r.server.release()
-	testutil.Eventually(t, 2*time.Second, func() bool { return r.agent.LevelCounts()[contract.LevelError].Sent == 1 })
+	testutil.Eventually(t, 2*time.Second, func() bool { return r.agent.Backlog().Levels[contract.LevelError].Sent == 1 })
 	r.server.hold()
 	r.log(contract.LevelInfo, "in flight")
 	r.server.waitHeld(t)
 	r.log(contract.LevelDebug, "refused") // the low ring holds the INFO: refused
 	r.server.release()
-	testutil.Eventually(t, 2*time.Second, func() bool { return r.agent.Buffered() == 0 && r.agent.LogsSent() == 2 })
-	if r.agent.BufferedHigh() != 0 {
-		t.Fatalf("high-priority logs still buffered: %d", r.agent.BufferedHigh())
+	testutil.Eventually(t, 2*time.Second, func() bool { return r.agent.Backlog().Buffered == 0 && r.agent.LogsSent() == 2 })
+	if r.agent.Backlog().BufferedHigh != 0 {
+		t.Fatalf("high-priority logs still buffered: %d", r.agent.Backlog().BufferedHigh)
 	}
-	got := r.agent.LevelCounts()
+	got := r.agent.Backlog().Levels
 	want := map[string]LevelCount{
 		contract.LevelError: {Logged: 1, Sent: 1},
 		contract.LevelInfo:  {Logged: 1, Sent: 1},

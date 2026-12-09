@@ -115,11 +115,12 @@ func (a *Agent) sendLoop(ctx context.Context) {
 //
 // The server's answer decides what happens (edge design, "Retries"):
 //   - 2xx: the items leave their rings.
-//   - 429 or 503: wait Retry-After if given, else back off, and resend.
-//   - a network error, a timeout or another 5xx: back off and resend.
-//   - another 4xx (a malformed batch): drop the batch, count its items as
-//     dropped and log a CRITICAL agent event, so one bad batch cannot block
-//     the drone forever.
+//   - 400 (a malformed batch) or 413 (too large): drop the batch, count its
+//     items as dropped and log a CRITICAL agent event; resending the same
+//     bytes would get the same answer, so the drone would be stuck forever.
+//   - anything else (408, 429, any 5xx, another 4xx, a network error or a
+//     timeout): wait (Retry-After, if given, can lengthen the wait) and
+//     resend.
 //
 // Backoff is exponential with full jitter, from RetryBackoffBase doubling to
 // RetryBackoffMax, so a fleet does not retry in lockstep after an outage.
@@ -141,15 +142,12 @@ func (a *Agent) flush(ctx context.Context, batchSeq int64, maxItems, itemBytes i
 				a.log.Info("ingest recovered", "batch_seq", batchSeq, "attempts", attempt+1)
 			}
 			a.logsSent.Add(int64(len(t.logs)))
-			a.bufs.countSent(t)
 			a.framesSent.Add(int64(len(t.frames)))
-			t.commit()
+			a.bufs.settle(t, true)
 			return true
-		case res.err == nil && res.status/100 == 4 &&
-			res.status != http.StatusTooManyRequests && res.status != http.StatusRequestTimeout:
+		case res.err == nil && (res.status == http.StatusBadRequest || res.status == http.StatusRequestEntityTooLarge):
 			a.log.Error("ingest rejected the batch; dropped", "batch_seq", batchSeq, "status", res.status, "items", items)
-			a.bufs.countRejected(t)
-			t.commit()
+			a.bufs.settle(t, false)
 			a.agentLog(contract.LevelCritical, fmt.Sprintf("batch %d rejected by the server (%d); %d items dropped", batchSeq, res.status, items))
 			return true
 		}

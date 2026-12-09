@@ -11,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -47,17 +49,84 @@ const (
 	StreamTelemetry = "telemetry"
 )
 
-// Store keeps the last 500 log lines and each drone's latest frame in memory.
+// Store keeps the last 500 log lines, each drone's latest frame and its
+// agent's drop counts in memory.
 type Store struct {
 	mu     sync.Mutex
 	logs   [recentLogs]Log
 	next   int // index of the next write in logs
 	count  int
 	frames map[string]Frame
+	drops  map[string]*droneDrops
 }
 
+// BootDrops is how many logs, per level, a drone's agent dropped during one
+// boot: the highest totals its batches reported.
+type BootDrops struct {
+	BootID string
+	Levels map[string]int64
+}
+
+// droneDrops are one drone's drop counts: those of its newest boots, newest
+// first, and the IDs of the boots seen before them, so a late batch of a
+// boot already let go is recognized as old.
+type droneDrops struct {
+	boots []BootDrops
+	seen  []string // newest first; includes the boots above
+}
+
+// keptBoots is how many boots' drop counts the Store keeps per drone: the
+// current one and the one before, whose late batches may still arrive.
+// seenBoots is how many boot IDs it remembers, to tell old from new.
+const (
+	keptBoots = 2
+	seenBoots = 16
+)
+
 // NewStore returns an empty Store.
-func NewStore() *Store { return &Store{frames: make(map[string]Frame)} }
+func NewStore() *Store {
+	return &Store{frames: make(map[string]Frame), drops: make(map[string]*droneDrops)}
+}
+
+// noteDropped records a batch's drop counts. They are the agent's totals
+// since it started, so a repeated or late batch must not add to them: per
+// (drone, boot) the Store keeps each level's highest value. A boot not seen
+// before is the drone's newest and starts again from zero, even before it
+// drops anything; a late batch of a boot already let go changes nothing.
+func (s *Store) noteDropped(droneID, bootID string, dropped map[string]int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.drops[droneID]
+	if d == nil {
+		d = &droneDrops{}
+		s.drops[droneID] = d
+	}
+	i := slices.IndexFunc(d.boots, func(b BootDrops) bool { return b.BootID == bootID })
+	if i < 0 {
+		if slices.Contains(d.seen, bootID) {
+			return // an old boot, whose counts are no longer kept
+		}
+		d.boots = append([]BootDrops{{BootID: bootID, Levels: map[string]int64{}}}, d.boots...)
+		d.boots = d.boots[:min(len(d.boots), keptBoots)]
+		d.seen = append([]string{bootID}, d.seen...)
+		d.seen = d.seen[:min(len(d.seen), seenBoots)]
+		i = 0
+	}
+	for level, n := range dropped {
+		d.boots[i].Levels[level] = max(d.boots[i].Levels[level], n)
+	}
+}
+
+// Dropped returns the drop counts of a drone's newest boot seen.
+func (s *Store) Dropped(droneID string) (BootDrops, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.drops[droneID]
+	if d == nil {
+		return BootDrops{}, false
+	}
+	return BootDrops{BootID: d.boots[0].BootID, Levels: maps.Clone(d.boots[0].Levels)}, true
+}
 
 func (s *Store) addLog(l Log) {
 	s.mu.Lock()
@@ -162,6 +231,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"count", batch.InvalidItems, "errors", errors.Join(batch.ItemErrors...))
 	}
 
+	h.Store.noteDropped(batch.DroneID, batch.BootID, batch.Dropped)
 	for _, entry := range batch.Logs {
 		l := Log{DroneID: batch.DroneID, BootID: batch.BootID, LogEntry: entry}
 		h.Store.addLog(l)

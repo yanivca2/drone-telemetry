@@ -133,8 +133,11 @@ type DroneCounters struct {
 	Revives       int   `json:"revives"`
 	// Buffered is how many logs and frames wait to be sent; BufferedHigh,
 	// how many of them are high-priority logs (ERROR, CRITICAL, UNKNOWN).
+	// InFlight is how many of them are in the batch being posted. All three,
+	// and Levels, are taken at one moment.
 	Buffered     int `json:"buffered"`
 	BufferedHigh int `json:"buffered_high"`
+	InFlight     int `json:"in_flight"`
 	// Levels says, per log level, how many logs were logged, sent (the
 	// server answered 2xx) and dropped.
 	Levels map[string]agent.LevelCount `json:"levels,omitempty"`
@@ -350,7 +353,8 @@ func (d *fleetDrone) info() DroneInfo {
 		i.BootID = a.BootID()
 		i.Counters.LogsSent, i.Counters.FramesSent = a.LogsSent(), a.FramesSent()
 		i.Counters.Dropped, i.Counters.UnknownLevels = a.Dropped(), a.UnknownLevels()
-		i.Counters.Buffered, i.Counters.BufferedHigh, i.Counters.Levels = a.Buffered(), a.BufferedHigh(), a.LevelCounts()
+		bl := a.Backlog()
+		i.Counters.Buffered, i.Counters.BufferedHigh, i.Counters.InFlight, i.Counters.Levels = bl.Buffered, bl.BufferedHigh, bl.InFlight, bl.Levels
 	}
 	return i
 }

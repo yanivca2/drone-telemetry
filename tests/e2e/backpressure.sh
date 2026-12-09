@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
 # Backpressure drill (E4.6): stop the server for 60 s while one drone's C
-# kernel generator storms (log rate x50, renewed every 10 s), then start the
-# server again. Checks that:
+# kernel generator storms (log rate x50), then start the server again.
+# Checks that:
 #   - the stormed drone sheds DEBUG logs, and counts each drop;
-#   - no drone drops an ERROR or CRITICAL log, and every one logged is sent
-#     (the server answered 2xx) once the backlog has drained;
+#   - every ERROR and CRITICAL log of every drone arrives (the server
+#     answered 2xx), with none dropped and none left behind;
 #   - the simulator's memory stays flat during the outage (the rings are bounded).
+#
+# Why the storm is renewed every 10 s: one burst lasts 10 s at 50 x 5 events/s,
+# about 2,500 records. In the generators' usual level mix about 95% are DEBUG,
+# INFO or WARN, so one burst puts about 2,400 entries in the low ring, far
+# from the 8,000 (80% of 10,000) at which it starts refusing DEBUG. Renewing
+# the burst for the whole outage (about 15,000 records) fills it with the
+# default ring sizes, so the drill shows shedding as configured for real.
+#
 # Expects the stack to be up (smoke.sh starts it). Uses the simulator's
-# control API and per-level counters (logged, sent, dropped, buffered).
+# control API and the agents' counters: per level logged, sent and dropped,
+# and what is buffered and in flight, all read at one moment per drone.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -16,6 +25,7 @@ server=${SERVER_ADDR:-localhost:8080}
 drone=${DRONE:-drn-0003}
 outage=${OUTAGE_SECONDS:-60}
 drain=${DRAIN_SECONDS:-90}         # retries back off up to 30 s, then send the backlog
+settle=${SETTLE_SECONDS:-30}       # then each drone must show an empty high ring with nothing in flight
 max_growth=${MEM_GROWTH_MAX_MB:-64} # allowed rise of the simulator's memory during the outage
 # The stack's compose command; make e2e passes its own.
 read -r -a compose <<<"${COMPOSE:-docker compose --file deploy/docker-compose.yml --env-file deploy/.env}"
@@ -72,7 +82,7 @@ while [ "$SECONDS" -lt "$end" ]; do
   curl -fsS -X POST "$control/control/drones/$drone/burst" >/dev/null || fail "burst refused: $(info)"
   m=$(sample)
   if [ "$m" -gt "$peak" ]; then peak=$m; fi
-  sleep 10
+  sleep 10 # a burst lasts 10 s: renew it as it ends (see the top of this file)
 done
 d=$(info)
 say "after the outage: buffered $(jq .counters.buffered <<<"$d"), DEBUG logged $(level "$d" DEBUG logged) dropped $(level "$d" DEBUG dropped)"
@@ -84,23 +94,43 @@ say "starting the server again"
 "${compose[@]}" start server >/dev/null
 server_up
 
-# Drained: every drone's backlog is sent, no ERROR or CRITICAL was dropped,
-# and each one logged has been sent, apart from those logged since the last
-# batch, which are still in the high-priority ring.
-# shellcheck disable=SC2016 # $c is jq's, not the shell's
-drained='[.drones[] | .counters as $c |
-  ($c.buffered < 100) and
-  all(("ERROR", "CRITICAL"); ($c.levels[.].dropped // 0) == 0) and
-  ([("ERROR", "CRITICAL") | ($c.levels[.].logged // 0) - ($c.levels[.].sent // 0)] | add) <= $c.buffered_high] | all'
 say "waiting up to ${drain}s for the backlog"
 deadline=$((SECONDS + drain))
-until [ "$(drones | jq "$drained")" = true ]; do
+until [ "$(drones | jq '[.drones[].counters.buffered < 100] | all')" = true ]; do
   if [ "$SECONDS" -ge "$deadline" ]; then
-    drones | jq -c '.drones[] | {drone_id, counters: {buffered: .counters.buffered, levels: .counters.levels}}' >&2
-    fail "the backlog did not drain, or an ERROR or CRITICAL log was lost"
+    drones | jq -c '.drones[] | {drone_id, buffered: .counters.buffered}' >&2
+    fail "the backlog did not drain within ${drain}s"
   fi
   sleep 2
 done
-d=$(info)
-say "OK: $drone sent ERROR $(level "$d" ERROR sent)/$(level "$d" ERROR logged), CRITICAL $(level "$d" CRITICAL sent)/$(level "$d" CRITICAL logged)" \
-  "(the rest still buffered: $(jq .counters.buffered_high <<<"$d") high-priority), none dropped; DEBUG dropped $(level "$d" DEBUG dropped)"
+
+# Every ERROR and CRITICAL arrived: wait until each drone's high-priority ring
+# is empty and no batch is in flight, and in that same snapshot every one
+# logged must have been sent, none dropped. ERRORs keep coming, so the drones
+# are quiet at different moments; each is checked at its own.
+# shellcheck disable=SC2016 # $c is jq's, not the shell's
+status='.drones[] | .counters as $c |
+  "\(.drone_id) \($c.buffered_high == 0 and $c.in_flight == 0) \(all(("ERROR", "CRITICAL");
+    ($c.levels[.].dropped // 0) == 0 and ($c.levels[.].logged // 0) == ($c.levels[.].sent // 0)))"'
+say "waiting up to ${settle}s for each drone's high-priority ring and in-flight batch to be empty"
+total=$(drones | jq '.drones | length')
+checked=" "
+deadline=$((SECONDS + settle))
+while [ "$(wc -w <<<"$checked")" -lt "$total" ]; do
+  snapshot=$(drones)
+  while read -r id quiet arrived; do
+    [ "$quiet" = true ] || continue
+    [ "$arrived" = true ] ||
+      fail "$id lost ERROR or CRITICAL logs: $(jq -c --arg d "$id" '.drones[] | select(.drone_id == $d) | .counters' <<<"$snapshot")"
+    if [[ $checked != *" $id "* ]]; then
+      checked+="$id "
+      [ "$id" = "$drone" ] && d=$(jq -c --arg d "$id" '.drones[] | select(.drone_id == $d)' <<<"$snapshot")
+    fi
+  done < <(jq -r "$status" <<<"$snapshot")
+  if [ "$SECONDS" -ge "$deadline" ]; then
+    fail "within ${settle}s only these drones were seen with nothing high-priority buffered or in flight:$checked"
+  fi
+  sleep 0.5
+done
+say "OK: every ERROR and CRITICAL of all $total drones arrived; $drone sent ERROR $(level "$d" ERROR sent)/$(level "$d" ERROR logged)," \
+  "CRITICAL $(level "$d" CRITICAL sent)/$(level "$d" CRITICAL logged); DEBUG dropped $(level "$d" DEBUG dropped)"

@@ -213,21 +213,9 @@ func (a *Agent) Dropped() int64 { return a.bufs.droppedTotal() }
 // DroppedLogs is the number of logs the rings have dropped, per level.
 func (a *Agent) DroppedLogs() map[string]int64 { return a.bufs.droppedLogs() }
 
-// LevelCounts says, per level, how many logs were logged, sent and dropped.
-func (a *Agent) LevelCounts() map[string]LevelCount { return a.bufs.levelCounts() }
-
-// Buffered is the number of logs and frames waiting to be sent.
-func (a *Agent) Buffered() int {
-	n, _ := a.bufs.pending()
-	return n
-}
-
-// BufferedHigh is the number of high-priority logs (ERROR, CRITICAL,
-// UNKNOWN) waiting to be sent.
-func (a *Agent) BufferedHigh() int {
-	n, _ := a.bufs.high.len()
-	return n
-}
+// Backlog says what the agent holds and, per level, how many logs were
+// logged, sent and dropped, all at one moment.
+func (a *Agent) Backlog() Backlog { return a.bufs.backlog() }
 
 // LogsSent is the number of logs the server has accepted.
 func (a *Agent) LogsSent() int64 { return a.logsSent.Load() }
@@ -406,15 +394,17 @@ func (a *Agent) logChanges(changes []StatusChange) {
 }
 
 // reportHighOverwrites logs a CRITICAL agent event when high-priority logs
-// were overwritten since the last report, which only happens after a long
-// outage. It runs once per telemetry tick, so a full ring yields one summary
-// a tick, not one per entry.
+// were overwritten, which only happens after a long outage. It runs once per
+// telemetry tick, and only reports in a tick when something was overwritten.
+// The report has a reserved slot outside the high ring, so it cannot be
+// overwritten itself, and goes first in the next batch. While one report
+// waits or is in flight, overwrites keep counting for the next one.
 func (a *Agent) reportHighOverwrites() {
-	if n := a.bufs.takeHighOverwritten(); n > 0 {
+	if n := a.bufs.takeOverwritesToReport(); n > 0 {
 		a.enrich.log(contract.LogEntry{
 			Source: contract.SourceAgent, Level: contract.LevelCritical, Timestamp: contract.NewTimestamp(a.cfg.Clock.Now()),
 			Message: fmt.Sprintf("high-priority buffer full: %d oldest entries overwritten", n),
-		}, a.bufs.pushReport)
+		}, a.bufs.putReport)
 	}
 }
 

@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -303,5 +304,66 @@ func TestLargeInflateBuffersAreNotPooled(t *testing.T) {
 	small, large := make([]byte, 0, maxPooledInflateBuffer), make([]byte, 0, maxPooledInflateBuffer+1)
 	if !putInflateBuffer(&small) || putInflateBuffer(&large) {
 		t.Fatal("pooling should keep buffers up to the threshold only")
+	}
+}
+
+// droppedBatch is a batch of drn-0001 with the given boot, batch_seq and drop totals.
+func droppedBatch(boot string, seq int, dropped string) string {
+	return fmt.Sprintf(`{"v":1,"drone_id":"drn-0001","boot_id":%q,"batch_seq":%d,"dropped":%s,"logs":[%s]}`,
+		boot, seq, dropped, logJSON(seq, "x"))
+}
+
+func expectDropped(t *testing.T, s *Store, boot string, want map[string]int64) {
+	t.Helper()
+	got, ok := s.Dropped("drn-0001")
+	if !ok || got.BootID != boot || !maps.Equal(got.Levels, want) {
+		t.Fatalf("dropped = %+v, %v; want boot %s with %v", got, ok, boot, want)
+	}
+}
+
+// The drop counts are totals: the same batch twice, or an older batch after
+// a newer one, changes nothing; each level keeps its highest value.
+func TestDropCountsAreTotalsNotSums(t *testing.T) {
+	h, _ := newHandler()
+	if _, ok := h.Store.Dropped("drn-0001"); ok {
+		t.Fatal("drop counts before any batch")
+	}
+	for range 2 { // the same batch twice
+		if rec := post(h, droppedBatch("b1", 0, `{"DEBUG":10,"INFO":2}`)); rec.Code != http.StatusAccepted {
+			t.Fatalf("status %d", rec.Code)
+		}
+	}
+	expectDropped(t, h.Store, "b1", map[string]int64{"DEBUG": 10, "INFO": 2})
+	post(h, droppedBatch("b1", 2, `{"DEBUG":25,"INFO":2,"WARN":1}`))
+	post(h, droppedBatch("b1", 1, `{"DEBUG":18,"INFO":2}`)) // late: lower totals
+	expectDropped(t, h.Store, "b1", map[string]int64{"DEBUG": 25, "INFO": 2, "WARN": 1})
+}
+
+// A new boot_id starts the counts again from zero; a late batch of the
+// previous boot does not touch them.
+func TestDropCountsStartAgainAfterAReboot(t *testing.T) {
+	h, _ := newHandler()
+	post(h, droppedBatch("b1", 0, `{"DEBUG":40}`))
+	post(h, `{"v":1,"drone_id":"drn-0001","boot_id":"b2","batch_seq":0}`) // nothing dropped yet
+	expectDropped(t, h.Store, "b2", map[string]int64{})
+	post(h, droppedBatch("b2", 1, `{"DEBUG":3}`))
+	expectDropped(t, h.Store, "b2", map[string]int64{"DEBUG": 3})
+	post(h, droppedBatch("b1", 1, `{"DEBUG":45}`)) // late, from before the reboot
+	expectDropped(t, h.Store, "b2", map[string]int64{"DEBUG": 3})
+	// Only the current and the previous boot are kept; a late batch of a boot
+	// let go since is recognized as old and changes nothing.
+	post(h, droppedBatch("b3", 0, `{"INFO":1}`))
+	expectDropped(t, h.Store, "b3", map[string]int64{"INFO": 1})
+	if n := len(h.Store.drops["drn-0001"].boots); n != keptBoots {
+		t.Fatalf("%d boots kept, want %d", n, keptBoots)
+	}
+	post(h, droppedBatch("b1", 2, `{"DEBUG":50}`))
+	expectDropped(t, h.Store, "b3", map[string]int64{"INFO": 1})
+	// Boot IDs are remembered up to a bound.
+	for i := range seenBoots + 4 {
+		post(h, droppedBatch(fmt.Sprint("n", i), 0, `{}`))
+	}
+	if n := len(h.Store.drops["drn-0001"].seen); n != seenBoots {
+		t.Fatalf("%d boot IDs remembered, want %d", n, seenBoots)
 	}
 }

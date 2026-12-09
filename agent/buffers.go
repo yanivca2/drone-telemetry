@@ -34,7 +34,8 @@ func logItemSize(l logItem) int { return len(l.json) }
 func frameSize(f frameItem) int { return len(f.json) }
 
 // buffers are one drone's three rings: high-priority logs (ERROR, CRITICAL,
-// UNKNOWN), low-priority logs (DEBUG, INFO, WARN) and telemetry frames.
+// UNKNOWN), low-priority logs (DEBUG, INFO, WARN) and telemetry frames, plus
+// a reserved slot for the agent's report of overwritten high-priority logs.
 // Memory stays bounded however long the server is away: under pressure DEBUG
 // goes first, then the oldest INFO and WARN, and ERROR and CRITICAL are kept
 // while the high ring has room.
@@ -45,7 +46,11 @@ func frameSize(f frameItem) int { return len(f.json) }
 // Every drop is counted: logs per level, frames on their own. A drop is a
 // DEBUG log refused because the low ring is more than lowDebugPct full, the
 // oldest entry of a full ring overwritten by a new one before the shipper
-// took it, or an item that cannot be encoded.
+// took it, an item that cannot be encoded, or an item of a batch the server
+// rejected.
+//
+// mu is held across every push and every settled batch, so the counts, the
+// rings' contents and the batch in flight always agree: see backlog.
 type buffers struct {
 	high, low *ring[logItem]
 	frames    *ring[frameItem]
@@ -54,12 +59,17 @@ type buffers struct {
 	// ready wakes the shipper when an item arrives; it holds at most one signal.
 	ready chan struct{}
 
-	mu              sync.Mutex
-	logged          map[string]int64 // logs offered to the rings per level, since the agent started
+	mu sync.Mutex
+	// report is the overwrite report waiting to be sent, or in flight; it is
+	// outside the high ring, so nothing can overwrite it, and goes first in
+	// the next batch.
+	report          *logItem
+	inFlight        int              // items in the batch being posted
+	logged          map[string]int64 // logs offered to the buffers per level, since the agent started
 	sent            map[string]int64 // logs the server took (2xx) per level
-	dropped         map[string]int64 // logs per level, since the agent started
+	dropped         map[string]int64 // logs dropped per level, since the agent started
 	framesDropped   int64
-	highOverwritten int64 // high-priority logs overwritten since takeHighOverwritten
+	highOverwritten int64 // high-priority logs overwritten and not yet reported
 	sinceFrame      int64 // logs dropped since takeDroppedSinceFrame
 }
 
@@ -89,20 +99,13 @@ func highPriority(level string) bool {
 
 // pushLog stores l in its ring and reports whether it was stored; only a
 // DEBUG log in a nearly full low ring is refused.
-func (b *buffers) pushLog(l contract.LogEntry) bool { return b.push(l, true) }
-
-// pushReport stores the agent's report of overwritten high-priority logs.
-// What it overwrites is counted as dropped but not reported again, so a full
-// ring does not keep reporting the reports' own overwrites.
-func (b *buffers) pushReport(l contract.LogEntry) bool { return b.push(l, false) }
-
-func (b *buffers) push(l contract.LogEntry, report bool) bool {
-	b.mu.Lock()
-	b.logged[l.Level]++
-	b.mu.Unlock()
+func (b *buffers) pushLog(l contract.LogEntry) bool {
 	data, err := json.Marshal(l)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.logged[l.Level]++
 	if err != nil { // a value JSON cannot hold, such as a NaN location
-		b.countLog(l.Level, false)
+		b.dropLocked(l.Level)
 		return false
 	}
 	r, refuse := b.low, func(uint64, uint64) bool { return false }
@@ -114,9 +117,12 @@ func (b *buffers) push(l contract.LogEntry, report bool) bool {
 	stored, evicted, overwrote := r.push(logItem{l.Level, data}, refuse)
 	switch {
 	case !stored:
-		b.countLog(l.Level, false)
+		b.dropLocked(l.Level)
 	case overwrote:
-		b.countLog(evicted.level, report && r == b.high)
+		b.dropLocked(evicted.level)
+		if r == b.high {
+			b.highOverwritten++
+		}
 	}
 	if stored {
 		b.wake()
@@ -124,14 +130,44 @@ func (b *buffers) push(l contract.LogEntry, report bool) bool {
 	return stored
 }
 
-func (b *buffers) countLog(level string, high bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
+// dropLocked counts a dropped log, under mu.
+func (b *buffers) dropLocked(level string) {
 	b.dropped[level]++
 	b.sinceFrame++
-	if high {
-		b.highOverwritten++
+}
+
+// takeOverwritesToReport returns how many high-priority logs were overwritten
+// since the last report, and starts counting again, if no report is waiting
+// or in flight; otherwise it returns 0 and keeps counting, so the next report
+// covers them.
+func (b *buffers) takeOverwritesToReport() int64 {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.report != nil {
+		return 0
 	}
+	n := b.highOverwritten
+	b.highOverwritten = 0
+	return n
+}
+
+// putReport stores the agent's overwrite report in the reserved slot and
+// reports whether it did; it does not while another report is there.
+func (b *buffers) putReport(l contract.LogEntry) bool {
+	data, err := json.Marshal(l)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.report != nil {
+		return false
+	}
+	b.logged[l.Level]++
+	if err != nil {
+		b.dropLocked(l.Level)
+		return false
+	}
+	b.report = &logItem{l.Level, data}
+	b.wake()
+	return true
 }
 
 // pushFrame stores f, overwriting the oldest frame if the ring is full, so the
@@ -140,16 +176,16 @@ func (b *buffers) countLog(level string, high bool) {
 func (b *buffers) pushFrame(f contract.TelemetryFrame) {
 	lost := frameItem{logsDropped: f.LogsDropped}
 	data, err := json.Marshal(f)
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	overwrote := err != nil // a value JSON cannot hold, such as a NaN reading
 	if !overwrote {
 		_, lost, overwrote = b.frames.push(frameItem{data, f.LogsDropped}, nil)
 		b.wake()
 	}
 	if overwrote {
-		b.mu.Lock()
 		b.framesDropped++
 		b.sinceFrame += lost.logsDropped
-		b.mu.Unlock()
 	}
 }
 
@@ -162,18 +198,27 @@ func (b *buffers) wake() {
 
 // pending returns the number of buffered items and their encoded size.
 func (b *buffers) pending() (n, bytes int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.pendingLocked()
+}
+
+func (b *buffers) pendingLocked() (n, bytes int) {
 	for _, r := range []interface{ len() (int, int) }{b.high, b.frames, b.low} {
 		rn, rb := r.len()
 		n, bytes = n+rn, bytes+rb
 	}
+	if b.report != nil {
+		n, bytes = n+1, bytes+len(b.report.json)
+	}
 	return n, bytes
 }
 
-// take peeks the next batch's items: the oldest high-priority logs, then
-// frames, then low-priority logs, stopping at maxItems or at the first item
-// that would take the items past maxBytes (counting a comma per item). The
-// first item is always taken, however large, so one big item cannot stall
-// the drone. commit removes the taken items from their rings.
+// take peeks the next batch's items: the overwrite report, if any, then the
+// oldest high-priority logs, then frames, then low-priority logs, stopping at
+// maxItems or at the first item that would take the items past maxBytes
+// (counting a comma per item). The first item is always taken, however
+// large, so one big item cannot stall the drone. settle ends the batch.
 func (b *buffers) take(maxItems, maxBytes int) taken {
 	n, size, full := 0, 0, false
 	fits := func(data []byte) bool {
@@ -187,42 +232,66 @@ func (b *buffers) take(maxItems, maxBytes int) taken {
 	fitsLog := func(l logItem) bool { return fits(l.json) }
 	fitsFrame := func(f frameItem) bool { return fits(f.json) }
 
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var t taken
+	if b.report != nil && fits(b.report.json) { // always fits: it is first
+		t.report = true
+		t.logs, t.levels = append(t.logs, b.report.json), append(t.levels, b.report.level)
+	}
 	high, highAt := b.high.peek(nil, maxItems, fitsLog)
 	frameItems, framesAt := b.frames.peek(nil, maxItems, fitsFrame)
 	low, lowAt := b.low.peek(nil, maxItems, fitsLog)
-	frames := make([]json.RawMessage, len(frameItems))
-	t := taken{frames: frames, logs: make([]json.RawMessage, 0, len(high)+len(low)), levels: make([]string, 0, len(high)+len(low))}
+	t.frames = make([]json.RawMessage, len(frameItems))
 	for i, f := range frameItems {
-		frames[i] = f.json
+		t.frames[i] = f.json
 		t.logsDropped += f.logsDropped
 	}
 	for _, l := range append(high, low...) {
 		t.logs, t.levels = append(t.logs, l.json), append(t.levels, l.level)
 	}
-	nh, nf, nl := uint64(len(high)), uint64(len(frames)), uint64(len(low))
+	nh, nf, nl := uint64(len(high)), uint64(len(frameItems)), uint64(len(low))
 	t.commit = func() {
 		b.high.commit(highAt + nh)
 		b.frames.commit(framesAt + nf)
 		b.low.commit(lowAt + nl)
 	}
+	b.inFlight = len(t.logs) + len(t.frames)
 	return t
 }
 
-// taken is the content of one batch, peeked from the rings.
+// taken is the content of one batch, peeked from the buffers.
 type taken struct {
 	logs, frames []json.RawMessage
 	levels       []string // each log's level
+	report       bool     // the first log is the overwrite report
 	logsDropped  int64    // the frames' logs_dropped, summed
-	commit       func()   // removes the items from their rings
+	commit       func()   // removes the items from their rings; call under mu
 }
 
-// countSent records that the server took a batch's logs.
-func (b *buffers) countSent(t taken) {
+// settle ends a batch the server answered: it counts its logs as sent if
+// the server took them, or as dropped if it rejected them, and removes its
+// items from the buffers, all at once. A rejected frame, like a lost one,
+// hands its logs_dropped on to the next.
+func (b *buffers) settle(t taken, accepted bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for _, level := range t.levels {
-		b.sent[level]++
+		if accepted {
+			b.sent[level]++
+		} else {
+			b.dropLocked(level)
+		}
 	}
+	if !accepted {
+		b.framesDropped += int64(len(t.frames))
+		b.sinceFrame += t.logsDropped
+	}
+	t.commit()
+	if t.report {
+		b.report = nil
+	}
+	b.inFlight = 0
 }
 
 // LevelCount is what became of one level's logs since the agent started:
@@ -234,28 +303,36 @@ type LevelCount struct {
 	Dropped int64 `json:"dropped"`
 }
 
-// levelCounts returns each level's counts.
-func (b *buffers) levelCounts() map[string]LevelCount {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	out := make(map[string]LevelCount, len(b.logged))
-	for level, n := range b.logged {
-		out[level] = LevelCount{Logged: n, Sent: b.sent[level], Dropped: b.dropped[level]}
-	}
-	return out
+// Backlog is what an agent holds and what became of its logs, all taken at
+// one moment. When InFlight is 0, a log counted as logged is in exactly one
+// of sent, dropped or the buffers (BufferedHigh for ERROR and CRITICAL).
+// While a batch is in flight, an entry of it that a full ring overwrote has
+// left the buffers but is not yet sent or dropped: it is counted once the
+// batch settles.
+type Backlog struct {
+	// Buffered is every log and frame in the buffers, those of the batch in
+	// flight included unless a full ring overwrote them meanwhile;
+	// BufferedHigh, the high-priority logs among them (the overwrite report
+	// included).
+	Buffered, BufferedHigh int
+	// InFlight is the number of items in the batch being posted.
+	InFlight int
+	Levels   map[string]LevelCount
 }
 
-// countRejected counts the items of a batch the server refused as dropped;
-// like a lost frame, a refused frame hands its logs_dropped on to the next.
-func (b *buffers) countRejected(t taken) {
+func (b *buffers) backlog() Backlog {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for _, level := range t.levels {
-		b.dropped[level]++
-		b.sinceFrame++
+	bl := Backlog{InFlight: b.inFlight, Levels: make(map[string]LevelCount, len(b.logged))}
+	bl.Buffered, _ = b.pendingLocked()
+	bl.BufferedHigh, _ = b.high.len()
+	if b.report != nil {
+		bl.BufferedHigh++
 	}
-	b.framesDropped += int64(len(t.frames))
-	b.sinceFrame += t.logsDropped
+	for level, n := range b.logged {
+		bl.Levels[level] = LevelCount{Logged: n, Sent: b.sent[level], Dropped: b.dropped[level]}
+	}
+	return bl
 }
 
 // droppedLogs returns the logs dropped so far, per level.
@@ -283,15 +360,5 @@ func (b *buffers) takeDroppedSinceFrame() int64 {
 	defer b.mu.Unlock()
 	n := b.sinceFrame
 	b.sinceFrame = 0
-	return n
-}
-
-// takeHighOverwritten returns how many high-priority logs were overwritten
-// since the last call.
-func (b *buffers) takeHighOverwritten() int64 {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	n := b.highOverwritten
-	b.highOverwritten = 0
 	return n
 }

@@ -1,0 +1,40 @@
+# End-to-end drills
+
+`make e2e` runs these against the Docker Compose stack, in this order, then
+the browser tests in `web/e2e`. Each script expects the stack to be up;
+`smoke.sh` starts it with `make up`.
+
+| Drill | What it shows |
+| --- | --- |
+| `smoke.sh` | The stack comes up and a kernel log line reaches a WebSocket client within 30 s |
+| `control.sh` | Through the simulator's control API, a killed drone stops sending and a revived one sends again under a new `boot_id` |
+| `backpressure.sh` | Under a log storm and a 60 s server outage, a drone sheds DEBUG logs and counts each drop, every ERROR and CRITICAL log of every drone arrives once the server is back, and the simulator's memory stays flat |
+
+`wswait/` is the small WebSocket client the smoke drill uses.
+
+## Backpressure drill
+
+The drill stops the server for 60 s and, during that outage, storms one
+drone's C kernel generator through `POST /control/drones/{id}/burst`, renewing
+the storm every 10 s. Then it starts the server again and waits for the
+backlog.
+
+**Why the storm is renewed.** One burst lasts 10 s at 50 times the normal
+5 events/s: about 2,500 records. In the generators' usual level mix about 95%
+are DEBUG, INFO or WARN, so one burst puts about 2,400 entries in the
+low-priority ring, far from the 8,000 (80% of its 10,000 entries) at which it
+starts refusing DEBUG. Renewing the burst for the whole outage (about 15,000
+records) fills the ring at its default size, so the drill shows shedding as
+the agent is really configured, with no test-only settings.
+
+**What "every ERROR arrives" means here.** The agent counts each level's logs
+as logged, sent (the server answered 2xx) and dropped, and the control API
+reports these with what is buffered and in flight, all read at one moment.
+After the backlog drains, the drill waits (up to 30 s) until each drone's
+high-priority ring and in-flight batch are empty, and requires that in that
+snapshot every ERROR and CRITICAL logged was sent and none was dropped.
+
+Settings: `DRONE` (default `drn-0003`), `OUTAGE_SECONDS` (60), `DRAIN_SECONDS`
+(90), `SETTLE_SECONDS` (30), `MEM_GROWTH_MAX_MB` (64), `CONTROL_URL`,
+`SERVER_ADDR` and `COMPOSE`, the stack's compose command, which `make e2e`
+passes.

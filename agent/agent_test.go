@@ -635,31 +635,67 @@ func TestAgentCountsRefusedDebugWithoutUsingASeq(t *testing.T) {
 	}
 }
 
-// Overwritten high-priority logs are summed into one CRITICAL agent event.
-func TestAgentReportsHighPriorityOverwritesOnce(t *testing.T) {
+// Overwritten high-priority logs are summed into one CRITICAL agent event,
+// made only in a tick when something was overwritten. It waits in a slot of
+// its own, so a full high ring cannot overwrite it, goes first in the next
+// batch, and while it waits further overwrites are counted for the next one.
+func TestAgentReportsHighPriorityOverwrites(t *testing.T) {
 	a, err := New(Config{DroneID: "d", SocketPath: "s", ServerURL: "http://x", TelemetryInterval: time.Second,
 		RequestTimeout: time.Second, Sensors: idleSensors, RingHigh: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
-	a.reportHighOverwrites() // nothing overwritten: no event
+	report := func() string {
+		a.bufs.mu.Lock()
+		defer a.bufs.mu.Unlock()
+		if a.bufs.report == nil {
+			return ""
+		}
+		return decodeItems(t, []logItem{*a.bufs.report})[0].Message
+	}
+	a.reportHighOverwrites() // nothing overwritten: no report
+	if got := report(); got != "" {
+		t.Fatalf("report %q with nothing overwritten", got)
+	}
 	for range 5 {
 		a.enqueueLog(&Event{Level: contract.LevelError})
 	}
-	for range 3 { // later ticks with no new overwrites report nothing, even though
-		// the report itself overwrote an entry of the full ring
-		a.reportHighOverwrites()
+	a.reportHighOverwrites()
+	if got := report(); got != "high-priority buffer full: 3 oldest entries overwritten" {
+		t.Fatalf("report = %q", got)
 	}
-	logs := decodeItems(t, a.bufs.high.items())
-	if len(logs) != 2 || logs[0].Level != contract.LevelError {
-		t.Fatalf("high ring = %+v; want one ERROR and one report", logs)
+	// The ring is full; more ERRORs overwrite ERRORs, never the report.
+	for range 4 {
+		a.enqueueLog(&Event{Level: contract.LevelError})
+		a.reportHighOverwrites() // a report waits: these are counted for the next one
 	}
-	if r := logs[1]; r.Level != contract.LevelCritical || r.Source != contract.SourceAgent ||
-		r.Message != "high-priority buffer full: 3 oldest entries overwritten" {
-		t.Fatalf("report = %+v", r)
+	if got := report(); got != "high-priority buffer full: 3 oldest entries overwritten" {
+		t.Fatalf("waiting report changed to %q", got)
 	}
-	if got := a.DroppedLogs()[contract.LevelError]; got != 4 { // the report overwrote one more
-		t.Fatalf("ERROR dropped = %d, want 4", got)
+	if n := a.bufs.high.count(); n != 2 || a.DroppedLogs()[contract.LevelError] != 7 || a.DroppedLogs()[contract.LevelCritical] != 0 {
+		t.Fatalf("high ring holds %d; dropped %v", n, a.DroppedLogs())
+	}
+
+	// The next batch starts with the report; once it is sent, the overwrites
+	// since then make the next report.
+	tk := a.bufs.take(1, 1<<20)
+	if !tk.report || len(tk.logs) != 1 {
+		t.Fatalf("first item of the batch is not the report: %+v", tk)
+	}
+	a.bufs.settle(tk, true)
+	a.reportHighOverwrites()
+	if got := report(); got != "high-priority buffer full: 4 oldest entries overwritten" {
+		t.Fatalf("next report = %q", got)
+	}
+	bl := a.Backlog()
+	if c := bl.Levels[contract.LevelCritical]; c.Logged != 2 || c.Sent != 1 || bl.BufferedHigh != 3 {
+		t.Fatalf("CRITICAL %+v, buffered high %d; want 2 reports, 1 sent, the other with 2 ERRORs buffered", c, bl.BufferedHigh)
+	}
+	// A rejected batch drops the report like any other item.
+	tk = a.bufs.take(1, 1<<20)
+	a.bufs.settle(tk, false)
+	if report() != "" || a.DroppedLogs()[contract.LevelCritical] != 1 {
+		t.Fatalf("rejected report: slot %q, dropped %v", report(), a.DroppedLogs())
 	}
 }
 

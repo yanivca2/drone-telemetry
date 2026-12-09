@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -143,8 +144,7 @@ func TestARejectedFrameIsCountedAsDropped(t *testing.T) {
 	b.pushFrame(contract.TelemetryFrame{LogsDropped: 37})
 	b.pushLog(contract.LogEntry{Level: contract.LevelWarn})
 	tk := b.take(10, 1<<20)
-	b.countRejected(tk)
-	tk.commit()
+	b.settle(tk, false)
 	if b.droppedTotal() != 2 || b.droppedLogs()[contract.LevelWarn] != 1 || b.takeDroppedSinceFrame() != 37+1 {
 		t.Fatalf("dropped %d, %v", b.droppedTotal(), b.droppedLogs())
 	}
@@ -244,4 +244,65 @@ func TestRequestTimeoutIsRetriedButTooLargeIsDropped(t *testing.T) {
 	testutil.Eventually(t, 2*time.Second, func() bool { return r.agent.LogsSent() == 1 })
 	r.log(contract.LevelError, "too large")
 	testutil.Eventually(t, 2*time.Second, func() bool { return r.agent.Dropped() == 1 })
+}
+
+// With the server held and the high ring full and still overwriting, the
+// overwrite report survives and is the first log of the next batch.
+func TestTheOverwriteReportSurvivesAFullRing(t *testing.T) {
+	r := startShipper(t, func(c *Config) { c.RingHigh, c.TelemetryInterval = 3, time.Second })
+	r.server.hold()
+	r.log(contract.LevelError, "in flight")
+	r.server.waitHeld(t)
+	for range 10 {
+		r.log(contract.LevelError, "overwrites")
+	}
+	r.clock.Advance(time.Second) // a tick: a frame and the report
+	testutil.Eventually(t, 2*time.Second, func() bool {
+		return r.agent.Backlog().Levels[contract.LevelCritical].Logged == 1
+	})
+	for range 10 {
+		r.log(contract.LevelError, "more overwrites")
+	}
+	if c := r.agent.Backlog().Levels[contract.LevelCritical]; c.Dropped != 0 {
+		t.Fatalf("the report was dropped: %+v", c)
+	}
+	r.server.release()
+	testutil.Eventually(t, 2*time.Second, func() bool { return r.requests() >= 2 })
+	first := r.server.received()[1].Logs[0]
+	if first.Level != contract.LevelCritical || first.Source != contract.SourceAgent ||
+		!strings.HasPrefix(first.Message, "high-priority buffer full: ") {
+		t.Fatalf("first log of the next batch = %+v", first)
+	}
+	testutil.Eventually(t, 2*time.Second, func() bool {
+		c := r.agent.Backlog().Levels[contract.LevelCritical]
+		return c.Sent == c.Logged
+	})
+}
+
+// Only 400 and 413 drop a batch; every other 4xx, like 408, 429 and 5xx, is
+// resent with the same bytes.
+func TestOtherClientErrorsAreRetried(t *testing.T) {
+	r := startRetrying(t, nil)
+	r.server.script(
+		reply{status: http.StatusUnauthorized},
+		reply{status: http.StatusNotFound},
+		reply{status: http.StatusUnprocessableEntity},
+		reply{status: http.StatusRequestTimeout},
+		reply{status: http.StatusAccepted},
+	)
+	r.log(contract.LevelError, "kept")
+	testutil.Eventually(t, 2*time.Second, func() bool { return r.requests() == 1 })
+	for _, wait := range []time.Duration{125, 250, 500, 1000} { // half of 250ms doubling
+		r.expectResendAfter(t, wait*time.Millisecond)
+	}
+	testutil.Eventually(t, 2*time.Second, func() bool { return r.agent.LogsSent() == 1 })
+	bodies := r.server.bodies()
+	for i := range bodies {
+		if !bytes.Equal(bodies[i], bodies[0]) {
+			t.Fatalf("attempt %d sent different bytes", i+1)
+		}
+	}
+	if r.agent.Dropped() != 0 {
+		t.Fatalf("dropped %d", r.agent.Dropped())
+	}
 }
