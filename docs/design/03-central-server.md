@@ -223,7 +223,7 @@ State streams send `resync` instead of silently dropping, because a lost state c
 {"type": "resync", "sub": "s2", "stream": "fleet", "seq": 18235}
 ```
 
-Every server message names its subscription and that subscription's stream. `drone_id` narrows any stream; `severity` and `source` apply to `logs` only. `telemetry` is meant for one drone (the Drone Inspector); the broker does not enforce that while the v0 home card still takes every drone's frames. Subscribing again with a `sub` already in use replaces that subscription. A message the server cannot use (not JSON, an unknown type, stream or severity, a filter the stream does not support, or more than `WS_MAX_SUBSCRIPTIONS` (64) on one connection) closes the connection with status 1008 and the reason.
+Every server message names its subscription and that subscription's stream. `drone_id` narrows any stream; `severity` and `source` apply to `logs` only. `telemetry` is one drone per subscription (the Drone Inspector): a subscribe without `filter.drone_id` is refused. Subscribing again with a `sub` already in use replaces that subscription. A message the server cannot use (not JSON, an unknown type, stream or severity, a filter the stream does not support, a `telemetry` subscribe without `drone_id`, or more than `WS_MAX_SUBSCRIPTIONS` (64) on one connection) closes the connection with status 1008 and the reason.
 
 `seq` increases by one per message on each connection. The connection's writer goroutine assigns it at send time, so it is gapless for everything actually sent: events, `skipped` and `resync` messages alike. Dropped messages do not use a `seq` number; every drop is reported instead, by `skipped` (logs, telemetry) or `resync` (fleet, alerts, commands):
 

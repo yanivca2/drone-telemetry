@@ -26,16 +26,6 @@ function logEvent(message: string, level = "INFO") {
   };
 }
 
-const frameEvent = {
-  type: "event",
-  sub: "s2",
-  stream: "telemetry",
-  seq: 99,
-  data: {
-    drone_id: "drn-0001", boot_id: "b1", seq: 3, timestamp: "2026-12-08T12:00:02.000Z",
-    location: { lat: 52.37, lon: 4.89 }, battery_pct: 87.25, signal_dbm: -64.38, motor_temp_c: 41.5, status: "FLYING",
-  },
-};
 
 /** The feed on the app's live socket, with the top bar's badge. */
 function withSocket(feed: ReactNode) {
@@ -51,7 +41,7 @@ async function renderLive() {
   const { server } = installFakeLiveServer(URL);
   render(withSocket(<LiveFeed />));
   await screen.findByText("Live");
-  await waitFor(() => expect(server.received).toHaveLength(2));
+  await waitFor(() => expect(server.received).toHaveLength(1));
   return server;
 }
 
@@ -90,19 +80,6 @@ describe("LiveFeed", () => {
     expect(screen.getByText("line 25")).toBeInTheDocument();
   });
 
-  test("shows the latest telemetry frame", async () => {
-    const server = await renderLive();
-    expect(screen.getByText("No telemetry yet.")).toBeInTheDocument();
-
-    server.send(frameEvent);
-
-    const card = screen.getByRole("region", { name: "Latest telemetry" });
-    await within(card).findByText("87.3%");
-    for (const text of ["drn-0001", "FLYING", "41.5 °C", "-64 dBm", "52.3700, 4.8900", "12:00:02.000"]) {
-      expect(within(card).getByText(text)).toBeInTheDocument();
-    }
-  });
-
   test("ignores messages it does not understand", async () => {
     const server = await renderLive();
     server.send({ type: "resync", stream: "fleet" });
@@ -111,22 +88,12 @@ describe("LiveFeed", () => {
     expect(within(screen.getByRole("list", { name: "Log lines" })).getAllByRole("listitem")).toHaveLength(1);
   });
 
-  test("subscribes to every drone's logs and telemetry, and ends both when unmounted", async () => {
+  test("subscribes to every drone's logs, and ends it when unmounted", async () => {
     const { server } = installFakeLiveServer(URL);
     const { rerender } = render(withSocket(<LiveFeed />));
-    await waitFor(() =>
-      expect(server.received).toEqual([
-        { type: "subscribe", sub: "s1", stream: "logs" },
-        { type: "subscribe", sub: "s2", stream: "telemetry" },
-      ]),
-    );
+    await waitFor(() => expect(server.received).toEqual([{ type: "subscribe", sub: "s1", stream: "logs" }]));
     rerender(withSocket(null));
-    await waitFor(() =>
-      expect(server.received.slice(2)).toEqual([
-        { type: "unsubscribe", sub: "s1" },
-        { type: "unsubscribe", sub: "s2" },
-      ]),
-    );
+    await waitFor(() => expect(server.received.slice(1)).toEqual([{ type: "unsubscribe", sub: "s1" }]));
   });
 
   test("shows a line delivered twice twice, without duplicate React keys", async () => {
@@ -156,13 +123,13 @@ describe("LiveFeed", () => {
     // the server was given.
     const subOf = (i: number) => (server.received[i] as { sub: string }).sub;
     const { rerender } = render(view("visible"));
-    await waitFor(() => expect(server.received).toHaveLength(2));
+    await waitFor(() => expect(server.received).toHaveLength(1));
     const logs = subOf(0);
     server.send({ ...logEvent("before hiding"), sub: logs });
     await screen.findByText("before hiding");
 
     rerender(view("hidden"));
-    await waitFor(() => expect(server.received[2]).toEqual({ type: "unsubscribe", sub: logs }));
+    await waitFor(() => expect(server.received[1]).toEqual({ type: "unsubscribe", sub: logs }));
     expect(server.connections).toBe(1); // the app's socket stays up
 
     rerender(view("visible"));

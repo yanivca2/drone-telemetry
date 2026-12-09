@@ -154,14 +154,15 @@ func TestProtocolViolationsCloseTheConnection(t *testing.T) {
 		msg    string
 		reason string
 	}{
-		"not json":            {`{`, "not valid JSON"},
-		"unknown type":        {`{"type":"hello"}`, `unknown message type "hello"`},
-		"no sub":              {`{"type":"subscribe","stream":"logs"}`, "sub must be"},
-		"long sub":            {`{"type":"subscribe","sub":"` + strings.Repeat("x", 65) + `","stream":"logs"}`, "sub must be"},
-		"unknown stream":      {`{"type":"subscribe","sub":"s","stream":"weather"}`, `unknown stream "weather"`},
-		"unknown severity":    {`{"type":"subscribe","sub":"s","stream":"logs","filter":{"severity":["warn"]}}`, `unknown severity "warn"`},
-		"severity on fleet":   {`{"type":"subscribe","sub":"s","stream":"fleet","filter":{"severity":["WARN"]}}`, "no severity or source"},
-		"source on telemetry": {`{"type":"subscribe","sub":"s","stream":"telemetry","filter":{"source":"kernel"}}`, "no severity or source"},
+		"not json":                  {`{`, "not valid JSON"},
+		"unknown type":              {`{"type":"hello"}`, `unknown message type "hello"`},
+		"no sub":                    {`{"type":"subscribe","stream":"logs"}`, "sub must be"},
+		"long sub":                  {`{"type":"subscribe","sub":"` + strings.Repeat("x", 65) + `","stream":"logs"}`, "sub must be"},
+		"unknown stream":            {`{"type":"subscribe","sub":"s","stream":"weather"}`, `unknown stream "weather"`},
+		"unknown severity":          {`{"type":"subscribe","sub":"s","stream":"logs","filter":{"severity":["warn"]}}`, `unknown severity "warn"`},
+		"severity on fleet":         {`{"type":"subscribe","sub":"s","stream":"fleet","filter":{"severity":["WARN"]}}`, "no severity or source"},
+		"telemetry for every drone": {`{"type":"subscribe","sub":"s","stream":"telemetry"}`, "needs filter.drone_id"},
+		"source on telemetry":       {`{"type":"subscribe","sub":"s","stream":"telemetry","filter":{"source":"kernel"}}`, "no severity or source"},
 		"too many": {`{"type":"subscribe","sub":"a","stream":"logs"}
 {"type":"subscribe","sub":"b","stream":"logs"}
 {"type":"subscribe","sub":"a","stream":"fleet"}
@@ -225,9 +226,13 @@ func startWriter(t *testing.T, buffer int) *writerHarness {
 }
 
 // sub subscribes the harness's client to stream as id, taking every drone.
+// It is made directly, without the subscribe message's checks, so a test can
+// take every drone's telemetry with plain published data.
 func (h *writerHarness) sub(t *testing.T, id, stream string) {
 	t.Helper()
-	if err := h.b.handle(h.c, fmt.Appendf(nil, `{"type":"subscribe","sub":%q,"stream":%q}`, id, stream)); err != nil {
+	s := &subscription{id: id, stream: stream, client: h.c}
+	s.active.Store(true)
+	if err := h.b.subscribe(h.c, s); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -579,10 +584,20 @@ func rawClient(t *testing.T, b *Broker, url string) *websocket.Conn {
 	return conn
 }
 
+// droneFrame is telemetry of drone "d", which rawSubscribe's telemetry
+// subscriptions take; it encodes as its number.
+type droneFrame int
+
+func (droneFrame) FilterFields() (droneID, level, source string) { return "d", "", "" }
+
 func rawSubscribe(t *testing.T, b *Broker, conn *websocket.Conn, sub, stream string) {
 	t.Helper()
 	before := b.Subscriptions(stream)
-	msg := fmt.Appendf(nil, `{"type":"subscribe","sub":%q,"stream":%q}`, sub, stream)
+	filter := ""
+	if stream == StreamTelemetry {
+		filter = `,"filter":{"drone_id":"d"}` // telemetry is one drone per subscription
+	}
+	msg := fmt.Appendf(nil, `{"type":"subscribe","sub":%q,"stream":%q%s}`, sub, stream, filter)
 	if err := conn.Write(t.Context(), websocket.MessageText, msg); err != nil {
 		t.Fatal(err)
 	}
@@ -701,7 +716,7 @@ func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
 	conn := rawClient(t, b, url)
 	streams := []string{StreamLogs, StreamTelemetry, StreamFleet}
 	for _, s := range streams {
-		rawSubscribe(t, b, conn, s, s) // each subscription named after its stream
+		rawSubscribe(t, b, conn, s, s) // each subscription named after its stream; telemetry for drone "d"
 	}
 	// Read from the start, so only the broker's buffer is ever full.
 	reader := collect(conn)
@@ -709,6 +724,10 @@ func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
 	const perStream = 3_000
 	for i := range perStream {
 		for _, s := range streams {
+			if s == StreamTelemetry {
+				b.Publish(s, droneFrame(i))
+				continue
+			}
 			b.Publish(s, i)
 		}
 	}

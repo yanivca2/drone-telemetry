@@ -68,12 +68,30 @@ export function useFleet(): {
     },
   });
 
+  // Deltas reach the cache once per animation frame, not once per message
+  // (web dashboard design, "1,000 rows without lag").
+  const frame = useRef<{ pending: Map<string, DroneState>; scheduled: boolean }>({ pending: new Map(), scheduled: false });
+  const flush = () => {
+    const f = frame.current;
+    f.scheduled = false;
+    if (f.pending.size === 0) return;
+    const incoming = [...f.pending.values()];
+    f.pending.clear();
+    qc.setQueryData<Drones>(fleetKeys.drones, (old) => mergeNewer(old, incoming, byId));
+  };
+  useEffect(() => () => frame.current.pending.clear(), []);
+
   const apply = (incoming: DroneState[]) => {
     if (qc.getQueryData<Drones>(fleetKeys.drones) === undefined) {
       buffer.current = mergeNewer(buffer.current, incoming, byId); // no snapshot yet
       return;
     }
-    qc.setQueryData<Drones>(fleetKeys.drones, (old) => mergeNewer(old, incoming, byId));
+    const f = frame.current;
+    f.pending = mergeNewer(f.pending, incoming, byId);
+    if (!f.scheduled) {
+      f.scheduled = true;
+      nextFrame(flush);
+    }
   };
 
   // Shown again after being hidden (Activity), the view was not subscribed
@@ -94,6 +112,12 @@ export function useFleet(): {
   });
 
   return { drones: drones.data, summary: summary.data, error: drones.error ?? summary.error };
+}
+
+/** Runs fn before the next repaint (or soon, where there is no rendering). */
+export function nextFrame(fn: () => void): void {
+  if (typeof requestAnimationFrame === "function") requestAnimationFrame(fn);
+  else setTimeout(fn, 16);
 }
 
 /** The newer of two summaries, by their time. */

@@ -34,7 +34,8 @@
 // treats as a reason to reload over REST.
 //
 // A client that sends a message the broker cannot use (not JSON, an unknown
-// type, stream or severity, a filter the stream does not support, or more than
+// type, stream or severity, a filter the stream does not support, a telemetry
+// subscription without a drone, or more than
 // MaxSubscriptions subscriptions) is disconnected with status 1008 (policy
 // violation) and the reason. The server pings every PingInterval and
 // disconnects a client that misses two pongs in a row.
@@ -475,6 +476,9 @@ func (b *Broker) newSubscription(c *client, m clientMessage) (*subscription, err
 		return nil, policyError(fmt.Sprintf("unknown stream %q", m.Stream))
 	case m.Stream != StreamLogs && (len(m.Filter.Severity) > 0 || m.Filter.Source != ""):
 		return nil, policyError(fmt.Sprintf("stream %q has no severity or source", m.Stream))
+	case m.Stream == StreamTelemetry && m.Filter.DroneID == "":
+		// Every frame of the fleet would swamp one client: one drone only.
+		return nil, policyError("stream \"telemetry\" needs filter.drone_id: one drone per subscription")
 	}
 	s := &subscription{id: m.Sub, stream: m.Stream, filter: m.Filter, client: c}
 	if len(m.Filter.Severity) > 0 {

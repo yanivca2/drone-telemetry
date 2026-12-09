@@ -38,7 +38,7 @@ test("the light theme survives a reload", async ({ page }) => {
 
 test("drone ID search opens the drone's page", async ({ page }) => {
   await page.goto("/");
-  const search = page.getByRole("searchbox", { name: "Drone ID" });
+  const search = page.getByRole("searchbox", { name: "Drone ID", exact: true });
   await search.fill("drn-0042");
   await search.press("Enter");
 
@@ -60,7 +60,7 @@ for (const width of [375, 768, 1440]) {
 
     for (const control of [
       page.getByRole("link", { name: "Drone Fleet" }),
-      page.getByRole("searchbox", { name: "Drone ID" }),
+      page.getByRole("searchbox", { name: "Drone ID", exact: true }),
       page.getByRole("status", { name: "Connection" }),
       page.getByRole("button", { name: "Light theme" }),
     ]) {

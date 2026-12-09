@@ -357,7 +357,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   TanStack Query for REST; `openapi-typescript` generates `types.ts` at build time. Add `LiveSocket` with `useLiveStream`: reconnect with backoff (0.5 s to 10 s), re-subscribe, refetch on a `seq` gap or `resync`, reference-counted subscriptions, and a `ConnectionBadge`. Views use snapshot-then-stream with version checks.
 
   *Done when:* tests cover reconnect, gap refetch, a late snapshot not overwriting a newer event, and older state events still queued behind a `resync` (the broker sends it ahead of the queue) not overwriting the reloaded snapshot. *Commit:* `feat(web): typed REST client and LiveSocket`
-- [ ] **E6.6 Fleet Dashboard: tiles and drone list**
+- [x] **E6.6 Fleet Dashboard: tiles and drone list**
 
   `SummaryTiles` (Total, Online, Offline, Active alerts). A virtualised `DroneTable` with status pill, battery bar, temperature and last seen; status chips, ID search and a "has alert" filter, all kept in the URL; deltas applied once per animation frame. A row click opens `/drones/[id]` (a placeholder until E10).
 

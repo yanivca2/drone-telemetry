@@ -12,91 +12,47 @@ test("dashboard shows kernel log lines arriving from the simulated drone", async
     .getByRole("listitem")
     .filter({ hasText: "drn-0001" });
   await expect(ours.first()).toBeVisible({ timeout: 30_000 });
-
-  const card = page.getByRole("region", { name: "Latest telemetry" });
-  await expect(card.getByText(/^drn-\d{4}$/)).toBeVisible({ timeout: 15_000 });
 });
 
-// E3.2: the telemetry card follows the drone models, so its values change
-// every second. It shows whichever drone of the fleet reported last.
-test("telemetry card shows the drone model's values changing every second", async ({ page }) => {
-  // With the full fleet, the card rarely shows the same drone twice a second
-  // apart, so also record drn-0001's frames as they reach the page, on the
-  // page's own socket, to check its 1 s cadence.
-  await page.addInitScript(() => {
-    const times: string[] = [];
-    (window as unknown as { droneFrames: string[] }).droneFrames = times;
-    const Native = window.WebSocket;
-    window.WebSocket = class extends Native {
-      constructor(url: string | URL, protocols?: string | string[]) {
-        super(url, protocols);
-        this.addEventListener("message", (e: MessageEvent) => {
-          try {
-            const m = JSON.parse(String(e.data));
-            if (m.stream === "telemetry" && m.data?.drone_id === "drn-0001") times.push(m.data.timestamp);
-          } catch {
-            // not JSON: not ours
-          }
-        });
-      }
-    };
-  });
+// E3.2: the drone model's values change every second. The dashboard shows a
+// drone's telemetry only in its Inspector (one drone per subscription), so
+// the test opens its own socket from the page, subscribes to drn-0001's
+// telemetry, and checks the frames' rhythm and values.
+test("drn-0001's telemetry follows the drone model, one frame a second", async ({ page }) => {
   await page.goto("/");
-  const card = page.getByRole("region", { name: "Latest telemetry" });
-  const value = (term: string) => card.locator(`dt:text-is("${term}") + dd`);
-  await expect(value("Updated")).toBeVisible({ timeout: 30_000 });
-
-  // A new frame from each drone every second. The card shows whichever drone
-  // of the fleet (E3.3) reported last, and agents send in batches (E4.3), so
-  // frames of different drones arrive in no set order; sample the card for a
-  // while and check each drone's own frames instead: they are whole telemetry
-  // intervals (1 s) apart, and some come one interval apart. A frame
-  // delivered twice (a retried batch) counts once.
-  const day = 86_400_000;
-  const millis = (s: string) => {
-    const [h, m, sec] = s.split(":").map(Number);
-    return ((h * 60 + m) * 60 + sec) * 1000;
-  };
-  // The card's drone and frame time, read together so they belong to one frame.
-  const shown = () =>
-    card.evaluate((el) => {
-      const updated = [...el.querySelectorAll("dt")].find((dt) => dt.textContent === "Updated");
-      const id = [...el.querySelectorAll("*")].find((n) => n.children.length === 0 && /^drn-\d{4}$/.test(n.textContent ?? ""));
-      return [id?.textContent ?? "", updated?.nextElementSibling?.textContent ?? ""] as const;
+  await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
+  const apiUrl = process.env.API_URL ?? "http://localhost:8080";
+  const frames = await page.evaluate(async (wsUrl) => {
+    const got: { timestamp: string; battery_pct: number; status: string; location: { lat: number; lon: number } }[] = [];
+    const ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      ws.onopen = resolve;
+      ws.onerror = reject;
     });
-  const frames = new Map<string, Set<number>>(); // each drone's distinct frame times
-  for (const end = Date.now() + 5_000; Date.now() < end; await page.waitForTimeout(50)) {
-    const [id, updated] = await shown();
-    if (!frames.has(id)) frames.set(id, new Set());
-    frames.get(id)!.add(millis(updated));
-  }
-  const gaps = [...frames.values()].flatMap((times) => {
-    const sorted = [...times].sort((a, b) => a - b);
-    // Modulo a day, so a run across midnight still steps forward.
-    return sorted.slice(1).map((t, i) => (t - sorted[i] + day) % day);
-  });
-  expect(gaps.length).toBeGreaterThan(0);
-  for (const gap of gaps) {
-    const off = gap % 1000;
-    expect(Math.min(off, 1000 - off), `gap of ${gap} ms`).toBeLessThanOrEqual(200);
-  }
-  // drn-0001's own frames come one telemetry interval apart.
-  const own = await page.evaluate(() => (window as unknown as { droneFrames: string[] }).droneFrames.map((t) => Date.parse(t)));
-  const ownGaps = [...new Set(own)].sort((a, b) => a - b).flatMap((t, i, all) => (i ? [t - all[i - 1]] : []));
-  expect(ownGaps.length, "drn-0001 frames seen").toBeGreaterThan(0);
-  expect(Math.min(...ownGaps)).toBeGreaterThanOrEqual(800);
-  expect(Math.min(...ownGaps)).toBeLessThanOrEqual(1_200);
+    ws.send(JSON.stringify({ type: "subscribe", sub: "t", stream: "telemetry", filter: { drone_id: "drn-0001" } }));
+    ws.onmessage = (e) => {
+      const m = JSON.parse(String(e.data));
+      if (m.type === "event" && m.sub === "t") got.push(m.data);
+    };
+    await new Promise((r) => setTimeout(r, 6_000));
+    ws.close();
+    return got;
+  }, apiUrl.replace(/^http/, "ws") + "/ws");
 
-  // Measured values move too, and are plausible: a battery percentage and a
-  // position in the Netherlands.
-  const measured = async () =>
-    Promise.all(["Status", "Battery", "Motor temperature", "Signal", "Location"].map((t) => value(t).textContent()));
-  const first = (await measured()).join("|");
-  await expect.poll(async () => (await measured()).join("|"), { timeout: 15_000 }).not.toBe(first);
-  await expect(value("Battery")).toHaveText(/^\d{1,3}\.\d%$/);
-  const [lat, lon] = ((await value("Location").textContent()) ?? "").split(", ").map(Number);
-  expect(lat).toBeGreaterThan(50.7);
-  expect(lat).toBeLessThan(53.4);
-  expect(lon).toBeGreaterThan(3.3);
-  expect(lon).toBeLessThan(7.2);
+  expect(frames.length, "drn-0001 frames in 6 s").toBeGreaterThanOrEqual(4);
+  // Each frame is new (no duplicates), one telemetry interval (1 s) apart.
+  const times = [...new Set(frames.map((f) => Date.parse(f.timestamp)))].sort((a, b) => a - b);
+  const gaps = times.slice(1).map((t, i) => t - times[i]);
+  for (const gap of gaps) expect(gap, "gap between frames (ms)").toBeGreaterThanOrEqual(800);
+  expect(Math.min(...gaps)).toBeLessThanOrEqual(1_200);
+  // Plausible values: a battery percentage, a position in the Netherlands, and values that move.
+  for (const f of frames) {
+    expect(f.battery_pct).toBeGreaterThanOrEqual(0);
+    expect(f.battery_pct).toBeLessThanOrEqual(100);
+    expect(f.location.lat).toBeGreaterThan(50.7);
+    expect(f.location.lat).toBeLessThan(53.4);
+    expect(f.location.lon).toBeGreaterThan(3.3);
+    expect(f.location.lon).toBeLessThan(7.2);
+  }
+  expect(new Set(frames.map((f) => `${f.battery_pct}|${f.location.lat}|${f.location.lon}`)).size).toBeGreaterThan(1);
 });

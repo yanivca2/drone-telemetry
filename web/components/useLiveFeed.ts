@@ -2,7 +2,7 @@
 
 import { useRef, useState } from "react";
 
-import type { LogLine, TelemetryFrame } from "@/lib/live";
+import type { LogLine } from "@/lib/live";
 import { useLiveStream } from "@/lib/liveSocket";
 
 /** A received log line with an ID unique within this page, for React keys. */
@@ -14,14 +14,11 @@ export const MAX_LINES = 200;
 export type LiveFeed = {
   /** Newest first, at most MAX_LINES. A line delivered twice appears twice. */
   lines: ReceivedLine[];
-  /** The newest telemetry frame received, if any. */
-  latest: TelemetryFrame | null;
 };
 
-/** Keeps the newest log lines and telemetry frame of the whole fleet, from the app's LiveSocket. */
+/** Keeps the newest log lines of the whole fleet, from the app's LiveSocket. */
 export function useLiveFeed(): LiveFeed {
   const [lines, setLines] = useState<ReceivedLine[]>([]);
-  const [latest, setLatest] = useState<TelemetryFrame | null>(null);
   const nextId = useRef(0);
 
   useLiveStream("logs", undefined, {
@@ -31,7 +28,6 @@ export function useLiveFeed(): LiveFeed {
       setLines((prev) => [line, ...prev].slice(0, MAX_LINES));
     },
   });
-  useLiveStream("telemetry", undefined, { onEvent: (data) => setLatest(data as TelemetryFrame) });
 
-  return { lines, latest };
+  return { lines };
 }

@@ -2,7 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { Activity, type ReactNode } from "react";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { Providers } from "@/components/shell/Providers";
 import { installFakeLiveServer } from "@/test/fakeLiveServer";
@@ -10,7 +10,7 @@ import { server as msw } from "@/test/msw/server";
 
 import type { DroneState, FleetSummary } from "./api";
 import { API_URL, liveSocketUrl } from "./config";
-import { useFleet } from "./useFleet";
+import { nextFrame, useFleet } from "./useFleet";
 
 const v = (s: number) => `2026-12-09T10:00:${String(s).padStart(2, "0")}Z`;
 
@@ -192,5 +192,36 @@ describe("useFleet", () => {
     rerender(view("visible"));
     await waitFor(() => expect(battery(seen?.drones, "drn-0001")).toBe(70));
     expect(counts.drones).toBe(2);
+  });
+
+  test("applies a burst of deltas in one update per animation frame", async () => {
+    serveSnapshots([() => [drone("drn-0001", 1, 50), drone("drn-0002", 1, 50)]]);
+    const { result, send } = await renderFleet();
+    await waitFor(() => expect(result.current.drones?.size).toBe(2));
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+
+    send({ kind: "drones", drones: [drone("drn-0001", 2, 40)] });
+    send({ kind: "drones", drones: [drone("drn-0001", 3, 30), drone("drn-0002", 2, 20)] });
+    send(drone("drn-0002", 3, 10));
+    await waitFor(() => expect(frames).toHaveLength(1)); // one frame asked for, however many messages
+    await new Promise((r) => setTimeout(r, 30)); // let the other messages arrive
+    expect(frames).toHaveLength(1);
+    expect(battery(result.current.drones, "drn-0001")).toBe(50); // nothing applied before the frame
+
+    frames[0](0);
+    await waitFor(() => expect(battery(result.current.drones, "drn-0001")).toBe(30));
+    expect(battery(result.current.drones, "drn-0002")).toBe(10);
+    vi.unstubAllGlobals();
+  });
+});
+
+describe("nextFrame", () => {
+  test("falls back to a timer where there is no requestAnimationFrame", async () => {
+    vi.stubGlobal("requestAnimationFrame", undefined);
+    const fn = vi.fn();
+    nextFrame(fn);
+    await vi.waitFor(() => expect(fn).toHaveBeenCalledOnce());
+    vi.unstubAllGlobals();
   });
 });
