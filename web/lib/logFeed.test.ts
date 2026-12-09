@@ -75,6 +75,31 @@ describe("LogFeed", () => {
     expect(shown(f)).toEqual(["skew 1", "skew 2"]);
   });
 
+  test("markers with no line between them make one divider, live, paused and loading", () => {
+    const f = live();
+    f.line(line("a"));
+    f.skipped(3);
+    f.skipped(4);
+    f.line(line("b"));
+    f.skipped(1);
+    expect(shown(f)).toEqual(["a", "[7 skipped]", "b", "[1 skipped]"]);
+    f.skipped(2); // onto the newest divider in the view
+    expect(shown(f)).toEqual(["a", "[7 skipped]", "b", "[3 skipped]"]);
+
+    f.pause();
+    f.skipped(5);
+    f.skipped(5);
+    f.line(line("c"));
+    f.resume();
+    expect(shown(f)).toEqual(["a", "[7 skipped]", "b", "[13 skipped]", "c"]); // merged on resume too
+
+    const gen = f.reset();
+    f.skipped(1);
+    f.skipped(1);
+    f.backfilled(gen, [line("stored")]);
+    expect(shown(f)).toEqual(["stored", "[2 skipped]"]);
+  });
+
   describe("pause", () => {
     test("freezes the view, counts new lines exactly, and resume appends them", () => {
       const f = live();

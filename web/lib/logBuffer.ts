@@ -55,6 +55,18 @@ export class LogBuffer<T> {
     return this.items[(this.head + index) % this.capacity];
   }
 
+  /** The newest item; undefined when empty. */
+  newest(): T | undefined {
+    return this.at(this.count - 1);
+  }
+
+  /** Replaces the newest item (a no-op when empty). */
+  replaceNewest(item: T): void {
+    if (this.count === 0) return;
+    this.items[(this.head + this.count - 1) % this.capacity] = item;
+    this.changes++;
+  }
+
   /** Every item, oldest first. */
   toArray(): T[] {
     return Array.from({ length: this.count }, (_, i) => this.items[(this.head + i) % this.capacity] as T);

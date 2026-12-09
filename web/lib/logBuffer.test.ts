@@ -35,6 +35,19 @@ describe("LogBuffer", () => {
     expect([b.at(0), b.at(1), b.at(2)]).toEqual([8, 9, 10]);
   });
 
+  test("reads and replaces its newest item", () => {
+    const b = new LogBuffer<number>(2);
+    expect(b.newest()).toBeUndefined();
+    b.replaceNewest(9); // empty: nothing to replace
+    expect(b.size).toBe(0);
+    for (const n of [1, 2, 3]) b.push(n);
+    expect(b.newest()).toBe(3);
+    const v = b.version;
+    b.replaceNewest(30);
+    expect(b.toArray()).toEqual([2, 30]);
+    expect(b.version).not.toBe(v);
+  });
+
   test("returns undefined outside 0..size-1", () => {
     const b = new LogBuffer<string>(4);
     b.push("a");

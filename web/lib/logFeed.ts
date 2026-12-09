@@ -75,7 +75,11 @@ export class LogFeed {
     this.route({ ...line, id: -1 });
   }
 
-  /** The server dropped count lines of this subscription. */
+  /**
+   * The server dropped count lines of this subscription. Markers with no
+   * line between them make one divider: the server may report one gap in
+   * several markers (their counts add up).
+   */
   skipped(count: number): void {
     this.route({ id: -1, skipped: count });
   }
@@ -156,7 +160,7 @@ export class LogFeed {
   }
 
   private route(item: LogItem): void {
-    if (this.state.loading) this.pending.push(item);
+    if (this.state.loading) add(this.pending, item);
     else this.deliver(item);
     this.changes++;
   }
@@ -164,12 +168,22 @@ export class LogFeed {
   /** Into the view, or aside while paused. */
   private deliver(item: LogItem): void {
     if (!this.state.paused) return this.show(item);
-    this.held.push(item);
+    add(this.held, item);
     if (!isSkipped(item)) this.heldLines++;
   }
 
   /** Into the view, with the next ID. */
   private show(item: LogItem): void {
-    this.lines.push({ ...item, id: this.nextId++ });
+    add(this.lines, { ...item, id: this.nextId++ });
   }
+}
+
+/**
+ * Pushes item onto ring, or, if item is a divider and the newest item there
+ * is one too, adds its count to that one (which keeps its ID).
+ */
+function add(ring: LogBuffer<LogItem>, item: LogItem): void {
+  const last = ring.newest();
+  if (isSkipped(item) && last && isSkipped(last)) ring.replaceNewest({ ...last, skipped: last.skipped + item.skipped });
+  else ring.push(item);
 }

@@ -396,7 +396,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Pause/Resume with a second ring and a "N new lines" counter; auto-scroll at the bottom with a "Jump to latest" button; severity as a minimum level (All, Info, Warn, Critical); a source filter; and device search (a drone ID becomes a server filter, other text filters the buffer after 250 ms). A filter change resubscribes, clears the buffer and backfills 200 lines. Show `skipped` dividers and `late` tags. Pause the subscription while the tab is hidden.
 
   *Done when:* component tests cover each control. *Commit:* `feat(web): log view controls and filters`
-- [ ] **E7.5 Log storm and memory check in the browser \[E2E\]**
+- [x] **E7.5 Log storm and memory check in the browser \[E2E\]**
 
   A Playwright test opens the dashboard, triggers a burst through the control API and keeps the stream running for 5 minutes (2 in `make e2e`). It checks that the page stays responsive, `skipped` dividers appear, the DOM holds a bounded number of rows, and the JavaScript heap, measured after a forced garbage collection, returns to within 20% of its starting size. Record the measured numbers in `tests/e2e/README.md`.
 

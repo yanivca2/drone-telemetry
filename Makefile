@@ -139,26 +139,27 @@ images: ## Build the stack's Docker images without starting them
 # ---- Placeholders --------------------------------------------------------
 
 # Every [E2E] task adds its drill here, so one command runs them all.
-e2e: web-deps ## End-to-end drills: start the stack, then the smoke, ingest, control, presence and backpressure drills and browser tests
+e2e: web-deps ## End-to-end drills: start the stack, then the smoke, ingest, control, presence and backpressure drills and browser tests (a 2-minute log storm)
 	tests/e2e/smoke.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/ingest.sh
 	tests/e2e/control.sh
 	tests/e2e/presence.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/backpressure.sh
 	pnpm --dir $(WEB) exec playwright install chromium
-	pnpm --dir $(WEB) e2e
+	STORM_SECONDS=120 pnpm --dir $(WEB) e2e
 
 # The same drills, with a 20 s outage in the backpressure drill: quicker, but
 # too short to fill the low ring at its default size, so DEBUG shedding is
-# reported, not required. Use it while iterating; make e2e is the real check.
-e2e-quick: web-deps ## The e2e drills with a short (20 s) server outage, for local iteration
+# reported, not required. The browser's log storm runs 30 s. Use it while
+# iterating; make e2e is the real check.
+e2e-quick: web-deps ## The e2e drills with a short (20 s) server outage and a 30 s log storm, for local iteration
 	tests/e2e/smoke.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/ingest.sh
 	tests/e2e/control.sh
 	tests/e2e/presence.sh
 	COMPOSE="$(COMPOSE)" QUICK=1 tests/e2e/backpressure.sh
 	pnpm --dir $(WEB) exec playwright install chromium
-	pnpm --dir $(WEB) e2e
+	STORM_SECONDS=30 pnpm --dir $(WEB) e2e
 
 load: ## Load test with 1,000 drones (E13.4)
 	@echo "load: no load test yet; E13.4 adds it."
