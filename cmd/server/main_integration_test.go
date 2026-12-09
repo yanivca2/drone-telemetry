@@ -147,6 +147,7 @@ func TestRunFailsWhenTheAddressIsTaken(t *testing.T) {
 
 func TestMainExitsCleanlyOnSIGTERM(t *testing.T) {
 	t.Setenv("HTTP_ADDR", "127.0.0.1:0")
+	t.Setenv("ALERT_RULES_FILE", shippedRules)
 	t.Setenv("DATABASE_URL", pgtest.NewDatabase(t))
 	out := testutil.RunUntilSIGTERM(t, "TestMainExitsCleanlyOnSIGTERM", `"msg":"ready"`, startTimeout)
 	for _, want := range []string{`"service":"server"`, `"msg":"database schema up to date"`, `"msg":"shutting down"`} {

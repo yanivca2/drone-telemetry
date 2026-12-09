@@ -20,6 +20,9 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
 FROM alpine:3.23
 RUN adduser -D -u 10001 app
 COPY --from=build /out/server /usr/local/bin/server
+# The shipped alert rules (ALERT_RULES_FILE); Compose mounts deploy/alerts.yaml
+# over them, so an edit needs only a restart.
+COPY deploy/alerts.yaml /config/alerts.yaml
 USER app
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/server"]

@@ -1,0 +1,26 @@
+# Alert rules (central server design, "Alert engine"). The server reads this
+# file at start-up (ALERT_RULES_FILE) and refuses to start if it is invalid.
+#
+# Each rule watches one telemetry metric (battery_pct, motor_temp_c or
+# signal_dbm). An alert opens when a reading meets `breach` (and, with `for`,
+# has kept meeting it that long) and resolves once a reading meets `clear`.
+# `clear` must point the other way from `breach` and be strictly safer, so a
+# value hovering at the line cannot open and close an alert every second.
+# Severity is WARN or CRITICAL.
+rules:
+  - id: low_battery
+    metric: battery_pct
+    breach: "< 20"
+    clear: ">= 25"
+    severity: WARN
+  - id: motor_overheat
+    metric: motor_temp_c
+    breach: "> 85"
+    clear: "<= 80"
+    severity: CRITICAL
+  - id: weak_signal
+    metric: signal_dbm
+    breach: "< -100"
+    clear: ">= -95"
+    for: 5s      # must persist 5 s before opening
+    severity: WARN

@@ -408,7 +408,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As an operator, when a drone overheats, has a low battery or a weak signal, I see one alert for that problem. It keeps updating while the problem lasts; I can acknowledge it in one click; and it resolves by itself once the drone recovers.
 
-- [ ] **E8.1 Alert rules**
+- [x] **E8.1 Alert rules**
 
   Load and validate `deploy/alerts.yaml` (metric, breach, clear, optional `for`, severity) with the three rules from the server design. Expose them at `GET /api/alert-rules`.
 

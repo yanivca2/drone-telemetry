@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"drone-telemetry/internal/alerts"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/fleet"
 	"drone-telemetry/internal/shard"
@@ -67,6 +68,8 @@ type Config struct {
 	Fleet Fleet
 	Area  AreaSearch
 	Logs  LogSearch
+	// Rules are the loaded alert rules, served at /api/alert-rules.
+	Rules []alerts.Rule
 	// LogLimitMax is the largest limit GET /api/logs takes. Default 1000.
 	LogLimitMax int
 	// PageSize is how many drones a list page holds. Default 100.
@@ -106,6 +109,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /api/drones", a.drones)
 	mux.HandleFunc("GET /api/drones/{id}", a.drone)
 	mux.HandleFunc("GET /api/logs", a.logs)
+	mux.HandleFunc("GET /api/alert-rules", a.alertRules)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		// Every route is a GET: a path one of them serves wants another method.
 		get := r.Clone(r.Context())
@@ -148,6 +152,18 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 func (a *api) summary(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, a.cfg.Fleet.Summary())
+}
+
+// alertRules lists the rules the alert engine uses, so the Drone Inspector's
+// threshold lines always match it.
+func (a *api) alertRules(w http.ResponseWriter, _ *http.Request) {
+	rules := a.cfg.Rules
+	if rules == nil {
+		rules = []alerts.Rule{}
+	}
+	writeJSON(w, struct {
+		Rules []alerts.Rule `json:"rules"`
+	}{rules})
 }
 
 // dronePage is a page of the drone list.

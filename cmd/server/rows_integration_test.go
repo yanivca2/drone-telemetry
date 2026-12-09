@@ -166,6 +166,7 @@ func TestDroneRowsFollowBatches(t *testing.T) {
 func TestSIGTERMUnderLoadLosesNoAcceptedBatch(t *testing.T) {
 	dbURL := pgtest.NewDatabase(t)
 	t.Setenv("HTTP_ADDR", "127.0.0.1:0")
+	t.Setenv("ALERT_RULES_FILE", shippedRules)
 	t.Setenv("DATABASE_URL", dbURL)
 	const drones, items = 16, 5
 

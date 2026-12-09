@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/getkin/kin-openapi/routers"
 	"github.com/getkin/kin-openapi/routers/legacy"
 
+	"drone-telemetry/internal/alerts"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/fleet"
 	"drone-telemetry/internal/shard"
@@ -115,6 +117,25 @@ func call(t *testing.T, h http.Handler, target string) (int, []byte) {
 
 func newAPI(f Fleet, area AreaSearch) http.Handler {
 	return New(Config{Fleet: f, Area: area, PageSize: 100, AllowedOrigins: []string{"localhost:3000"}})
+}
+
+func TestAlertRules(t *testing.T) {
+	rules := []alerts.Rule{
+		{ID: "low_battery", Metric: "battery_pct", Breach: alerts.Cond{Op: alerts.Less, Value: 20}, Clear: alerts.Cond{Op: alerts.GreaterEqual, Value: 25}, Severity: alerts.SeverityWarn},
+		{ID: "weak_signal", Metric: "signal_dbm", Breach: alerts.Cond{Op: alerts.Less, Value: -100}, Clear: alerts.Cond{Op: alerts.GreaterEqual, Value: -95},
+			For: 5 * time.Second, Severity: alerts.SeverityWarn},
+	}
+	status, body := call(t, New(Config{Fleet: testFleet(), Rules: rules}), "/api/alert-rules")
+	want := `{"rules":[{"id":"low_battery","metric":"battery_pct","breach":{"op":"<","value":20},"clear":{"op":">=","value":25},"for_ms":0,"severity":"WARN"},` +
+		`{"id":"weak_signal","metric":"signal_dbm","breach":{"op":"<","value":-100},"clear":{"op":">=","value":-95},"for_ms":5000,"severity":"WARN"}]}`
+	var got, exp any
+	if status != http.StatusOK || json.Unmarshal(body, &got) != nil || json.Unmarshal([]byte(want), &exp) != nil || !reflect.DeepEqual(got, exp) {
+		t.Fatalf("%d %s", status, body)
+	}
+	// Without rules the list is empty, not null.
+	if status, body := call(t, newAPI(testFleet(), nil), "/api/alert-rules"); status != http.StatusOK || strings.TrimSpace(string(body)) != `{"rules":[]}` {
+		t.Fatalf("no rules: %d %s", status, body)
+	}
 }
 
 func TestSummary(t *testing.T) {

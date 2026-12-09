@@ -64,6 +64,18 @@
         }
       }
     },
+    "/api/alert-rules": {
+      "get": {
+        "operationId": "listAlertRules",
+        "summary": "The alert rules the server loaded, with their breach and clear thresholds",
+        "responses": {
+          "200": {
+            "description": "The rules, in file order",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AlertRules" } } }
+          }
+        }
+      }
+    },
     "/api/logs": {
       "get": {
         "operationId": "listLogs",
@@ -111,6 +123,37 @@
     },
     "schemas": {
       "Presence": { "type": "string", "enum": ["ONLINE", "OFFLINE", "UNKNOWN"] },
+      "AlertRules": {
+        "type": "object",
+        "required": ["rules"],
+        "properties": {
+          "rules": { "type": "array", "items": { "$ref": "#/components/schemas/AlertRule" } }
+        },
+        "additionalProperties": false
+      },
+      "AlertRule": {
+        "description": "An alert opens when a reading of metric meets breach (for at least for_ms, if not 0) and resolves once a reading meets clear",
+        "type": "object",
+        "required": ["id", "metric", "breach", "clear", "for_ms", "severity"],
+        "properties": {
+          "id": { "type": "string" },
+          "metric": { "type": "string", "enum": ["battery_pct", "motor_temp_c", "signal_dbm"] },
+          "breach": { "$ref": "#/components/schemas/Threshold" },
+          "clear": { "$ref": "#/components/schemas/Threshold" },
+          "for_ms": { "type": "integer", "minimum": 0 },
+          "severity": { "type": "string", "enum": ["WARN", "CRITICAL"] }
+        },
+        "additionalProperties": false
+      },
+      "Threshold": {
+        "type": "object",
+        "required": ["op", "value"],
+        "properties": {
+          "op": { "type": "string", "enum": ["<", "<=", ">", ">="] },
+          "value": { "type": "number" }
+        },
+        "additionalProperties": false
+      },
       "FleetSummary": {
         "type": "object",
         "required": ["kind", "total", "online", "offline", "unknown", "active_alerts", "at"],

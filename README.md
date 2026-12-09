@@ -68,6 +68,8 @@ curl -X POST localhost:9090/control/drones/drn-0005/burst   # a 10 s log storm: 
 
 Shared settings live in `deploy/.env`. To override one on your machine, put it in `deploy/.env.local`, which git ignores; `make up` reads it after `deploy/.env`. A setting reaches a container only once `deploy/docker-compose.yml` passes it to that service under `environment:`; each task wires in the settings its service starts reading. For example, `POSTGRES_PORT=55432` moves PostgreSQL off port 5432 if that port is taken. Connect with `psql postgres://fleet:fleet@localhost:5432/fleet`.
 
+Alert rules live in `deploy/alerts.yaml`: each rule names a metric (`battery_pct`, `motor_temp_c` or `signal_dbm`), a `breach` and a safer `clear` threshold, an optional `for` and a severity (`WARN` or `CRITICAL`). Compose mounts the file into the server, so after an edit `docker compose -f deploy/docker-compose.yml restart server` is enough. An invalid file stops the server at start-up with a message naming the rule and the problem (`docker compose -f deploy/docker-compose.yml logs server`). `curl localhost:8080/api/alert-rules` shows the rules the server loaded.
+
 ## Work on the Go code
 
 The Go code is one module, `drone-telemetry`, at the repository root. To work on it directly:
@@ -75,7 +77,7 @@ The Go code is one module, `drone-telemetry`, at the repository root. To work on
 ```sh
 go build ./...            # build everything
 go test -race ./...       # run the Go unit tests with the race detector
-go run ./cmd/server       # start the central server (needs PostgreSQL, see below; stop with Ctrl-C)
+ALERT_RULES_FILE=deploy/alerts.yaml go run ./cmd/server   # start the central server (needs PostgreSQL, see below; stop with Ctrl-C)
 go run ./cmd/simulator    # start the drone simulator
 ```
 
@@ -85,6 +87,7 @@ The server needs PostgreSQL. To run the server and one simulated drone locally, 
 docker compose --file deploy/docker-compose.yml --env-file deploy/.env up --detach postgres
 make -C kernel
 DATABASE_URL="postgres://fleet:fleet@localhost:${POSTGRES_PORT:-5432}/fleet?sslmode=disable" \
+  ALERT_RULES_FILE=deploy/alerts.yaml \
   LOG_LEVEL=debug go run ./cmd/server                    # debug logs each batch received
 SERVER_URL=http://localhost:8080 \
   MOCKGEN_PATH=$PWD/kernel/build/$(uname -s)/mockgen \
@@ -144,7 +147,7 @@ agent/       edge agent: decoder, rings, shipper, command poller
 simulator/   drone model, fleet, scenarios, chaos layer, control API
 internal/    shared and server packages: contract (agent-server JSON types), ingest, shard, store, ..., testutil
 web/         Next.js dashboard
-deploy/      Docker Compose file and shared settings (.env)
+deploy/      Docker Compose file, shared settings (.env) and alert rules (alerts.yaml)
 docs/        implementation plan and design docs
 scripts/     developer scripts (doctor, coverage)
 kernel/      C kernel header, mock log generator and their tests

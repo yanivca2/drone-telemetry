@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -25,8 +26,11 @@ func TestMain(m *testing.M) {
 	os.Exit(runTests(m))
 }
 
+// shippedRules is the rule file the stack ships with.
+var shippedRules = filepath.Join("..", "..", "deploy", "alerts.yaml")
+
 func testConfig() Config {
-	cfg, err := loadConfig(config.FromMap(map[string]string{"HTTP_ADDR": "127.0.0.1:0"}))
+	cfg, err := loadConfig(config.FromMap(map[string]string{"HTTP_ADDR": "127.0.0.1:0", "ALERT_RULES_FILE": shippedRules}))
 	if err != nil {
 		panic(err)
 	}
@@ -58,14 +62,14 @@ func testHandler(t *testing.T) (http.Handler, *stream.Broker) {
 	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins})
 	shards := shard.New(shard.Config{Count: 2, Inbox: 8, StaleAfter: cfg.StaleAfter, Sink: discardSink{}, Publisher: broker})
 	t.Cleanup(func() { _ = shards.Close(context.Background()) })
-	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, apiDB{}, nil)
+	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil, apiDB{}, nil)
 	return handler, broker
 }
 
 // The dashboard API is served under /api/, with CORS for the dashboard.
 func TestAPIRoutesAreServed(t *testing.T) {
 	handler, _ := testHandler(t)
-	for _, path := range []string{"/api/fleet/summary", "/api/drones", "/api/openapi.json"} {
+	for _, path := range []string{"/api/fleet/summary", "/api/drones", "/api/alert-rules", "/api/openapi.json"} {
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
 		req.Header.Set("Origin", "http://localhost:3000")
 		rec := httptest.NewRecorder()
@@ -137,7 +141,8 @@ func TestLoadConfig(t *testing.T) {
 		cfg.DroneRowInterval != 5*time.Second || cfg.ClockSkewMax != 5*time.Minute ||
 		cfg.ClockSkewLog != time.Hour || cfg.OfflineAfter != 10*time.Second || cfg.PresenceSweep != time.Second ||
 		cfg.WSPingInterval != 15*time.Second || cfg.WSWriteTimeout != 10*time.Second || cfg.WSMaxSubs != 64 ||
-		cfg.FleetDeltas != 250*time.Millisecond || cfg.FleetSummary != time.Second || cfg.APIPageSize != 100 || cfg.APIDBTimeout != 5*time.Second || cfg.WSLogRate != 200 || cfg.APILogLimitMax != 1000 {
+		cfg.FleetDeltas != 250*time.Millisecond || cfg.FleetSummary != time.Second || cfg.APIPageSize != 100 || cfg.APIDBTimeout != 5*time.Second || cfg.WSLogRate != 200 || cfg.APILogLimitMax != 1000 ||
+		cfg.AlertRulesFile != "/config/alerts.yaml" {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {
@@ -158,6 +163,24 @@ func TestLoadConfig(t *testing.T) {
 	cfg, err = loadConfig(config.FromMap(map[string]string{"INGEST_MAX_BODY_BYTES": "2MB", "INGEST_MAX_DECOMPRESSED_BYTES": "32MB"}))
 	if err != nil || cfg.IngestMaxBody != 2<<20 || cfg.IngestMaxInflated != 32<<20 {
 		t.Fatalf("ingest limits: %+v, %v", cfg, err)
+	}
+}
+
+// An invalid rule file stops the server at startup, with a message naming
+// the file, the rule and the problem.
+func TestRunFailsOnInvalidAlertRules(t *testing.T) {
+	cfg := testConfig()
+	cfg.AlertRulesFile = filepath.Join(t.TempDir(), "alerts.yaml")
+	if err := os.WriteFile(cfg.AlertRulesFile, []byte("rules:\n  - {id: hot, metric: motor_temp_c, breach: \"> 85\", clear: \">= 90\", severity: CRITICAL}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := run(t.Context(), slog.New(slog.DiscardHandler), cfg)
+	if err == nil || !strings.Contains(err.Error(), "alert rules "+cfg.AlertRulesFile+": rule 1 (hot): clear \">= 90\": must point the other way") {
+		t.Fatalf("run = %v, want the rule file refused", err)
+	}
+	cfg.AlertRulesFile = filepath.Join(t.TempDir(), "missing.yaml")
+	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil || !strings.Contains(err.Error(), "alert rules: open") {
+		t.Fatalf("run = %v, want a missing rule file refused", err)
 	}
 }
 

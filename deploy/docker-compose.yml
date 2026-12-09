@@ -64,7 +64,11 @@ services:
       API_PAGE_SIZE: ${API_PAGE_SIZE:-100}
       API_DB_TIMEOUT: ${API_DB_TIMEOUT:-5s}
       API_LOG_LIMIT_MAX: ${API_LOG_LIMIT_MAX:-1000}
+      ALERT_RULES_FILE: ${ALERT_RULES_FILE:-/config/alerts.yaml}
       WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-localhost:3000,127.0.0.1:3000}
+    # The alert rules, read at start-up: editing them needs only a restart.
+    volumes:
+      - ./alerts.yaml:/config/alerts.yaml:ro
     ports:
       - "8080:8080"
     depends_on:

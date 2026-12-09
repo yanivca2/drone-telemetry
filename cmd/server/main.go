@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"drone-telemetry/internal/alerts"
 	"drone-telemetry/internal/api"
 	"drone-telemetry/internal/clock"
 	"drone-telemetry/internal/config"
@@ -65,6 +66,7 @@ type Config struct {
 	APIDBTimeout      time.Duration   // API_DB_TIMEOUT: time allowed for a dashboard request's database query
 	APILogLimitMax    int             // API_LOG_LIMIT_MAX: the largest page GET /api/logs returns
 	WSAllowedOrigins  []string        // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
+	AlertRulesFile    string          // ALERT_RULES_FILE: the alert rules (alerts.yaml)
 	ShutdownTimeout   time.Duration   // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
 	LogLevel          string          // LOG_LEVEL: debug, info, warn or error; debug logs every batch
 }
@@ -110,6 +112,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		APIDBTimeout:      env.Duration("API_DB_TIMEOUT", api.DefaultDBTimeout),
 		APILogLimitMax:    env.Int("API_LOG_LIMIT_MAX", api.DefaultLogLimitMax, 1),
 		WSAllowedOrigins:  env.List("WS_ALLOWED_ORIGINS", []string{"localhost:3000", "127.0.0.1:3000"}),
+		AlertRulesFile:    env.String("ALERT_RULES_FILE", "/config/alerts.yaml"),
 		ShutdownTimeout:   env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 	}
@@ -153,9 +156,9 @@ func runUntilSignal(logger *slog.Logger, cfg Config) error {
 
 // newHandler wires the server's routes: ingest hands batches to shards,
 // and writesBackedUp tells it when the database writer is full; the
-// dashboard API reads the shards' views and asks the database (db) for area
-// searches and log backfill.
-func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *shard.Shards, db apiDB, writesBackedUp func() bool) (http.Handler, *ingest.Handler) {
+// dashboard API reads the shards' views and the alert rules, and asks the
+// database (db) for area searches and log backfill.
+func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *shard.Shards, rules []alerts.Rule, db apiDB, writesBackedUp func() bool) (http.Handler, *ingest.Handler) {
 	ingester := &ingest.Handler{
 		MaxBody: cfg.IngestMaxBody, MaxDecompressed: cfg.IngestMaxInflated, ReadTimeout: cfg.IngestReadTimeout,
 		Router: shards, WritesBackedUp: writesBackedUp, Logger: logger,
@@ -165,7 +168,7 @@ func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *
 	mux.Handle("POST /v1/ingest", ingester)
 	mux.Handle("GET /ws", broker)
 	mux.Handle("/api/", api.New(api.Config{
-		Fleet: shards, Area: db.area, Logs: db.logs, PageSize: cfg.APIPageSize, DBTimeout: cfg.APIDBTimeout, LogLimitMax: cfg.APILogLimitMax,
+		Fleet: shards, Rules: rules, Area: db.area, Logs: db.logs, PageSize: cfg.APIPageSize, DBTimeout: cfg.APIDBTimeout, LogLimitMax: cfg.APILogLimitMax,
 		AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger,
 	}))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -175,9 +178,15 @@ func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *
 	return mux, ingester
 }
 
-// run brings the database schema up to date, then serves until ctx is
-// canceled and shuts down within cfg.ShutdownTimeout.
+// run loads the alert rules and brings the database schema up to date, then
+// serves until ctx is canceled and shuts down within cfg.ShutdownTimeout.
 func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
+	// A bad rule file stops the server before it touches anything else.
+	rules, err := alerts.LoadFile(cfg.AlertRulesFile)
+	if err != nil {
+		return err
+	}
+	logger.Info("alert rules loaded", "file", cfg.AlertRulesFile, "rules", len(rules))
 	pool, err := store.OpenPool(ctx, cfg.DatabaseURL, cfg.DBMaxConns)
 	if err != nil {
 		return err
@@ -280,7 +289,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			return store.ReadLogs(ctx, pool, q)
 		},
 	}
-	handler, ingester := newHandler(cfg, logger, broker, shards, db, writer.Full)
+	handler, ingester := newHandler(cfg, logger, broker, shards, rules, db, writer.Full)
 	// No ReadTimeout or WriteTimeout: they would cut off WebSockets. The ingest
 	// handler bounds its own body read instead.
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: cfg.IdleTimeout}
