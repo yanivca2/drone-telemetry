@@ -11,6 +11,7 @@ import { type FleetFilters, type Presence, parseFilters, visibleDrones, writeFil
 import { useDebouncedText } from "@/lib/useDebouncedText";
 import { useFleet } from "@/lib/useFleet";
 
+import { AlertFeed } from "./AlertFeed";
 import { DroneTable } from "./DroneTable";
 import { SummaryTiles } from "./SummaryTiles";
 
@@ -21,9 +22,9 @@ const chips: { status: Presence; label: string }[] = [
 ];
 
 /**
- * The Fleet Dashboard: counts first, then the filterable drone list, then
- * the fleet's live logs. Filters live in the URL, so a view can be shared or
- * reloaded as it is.
+ * The Fleet Dashboard: counts first, then the filterable drone list with the
+ * alert feed beside it (below it on narrower screens), then the fleet's live
+ * logs. Filters live in the URL, so a view can be shared or reloaded as it is.
  */
 export function FleetDashboard() {
   const { drones, summary, error } = useFleet();
@@ -56,36 +57,39 @@ export function FleetDashboard() {
     <div className="flex flex-col gap-6">
       <SummaryTiles summary={summary} />
 
-      <section aria-labelledby="drones-heading" className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 id="drones-heading" className="mr-auto text-lg font-semibold">
-            Drones{drones && <span className="ml-2 text-sm font-normal text-muted-foreground">{shown.length.toLocaleString("en-US")} shown</span>}
-          </h2>
-          <div role="group" aria-label="Status" className="flex gap-1">
-            {chips.map(({ status, label }) => (
-              <Button key={status} size="sm" variant={filters.status.has(status) ? "secondary" : "outline"} aria-pressed={filters.status.has(status)} onClick={() => toggle(status)}>
-                {label}
-              </Button>
-            ))}
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
+        <section aria-labelledby="drones-heading" className="flex min-w-0 flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 id="drones-heading" className="mr-auto text-lg font-semibold">
+              Drones{drones && <span className="ml-2 text-sm font-normal text-muted-foreground">{shown.length.toLocaleString("en-US")} shown</span>}
+            </h2>
+            <div role="group" aria-label="Status" className="flex gap-1">
+              {chips.map(({ status, label }) => (
+                <Button key={status} size="sm" variant={filters.status.has(status) ? "secondary" : "outline"} aria-pressed={filters.status.has(status)} onClick={() => toggle(status)}>
+                  {label}
+                </Button>
+              ))}
+            </div>
+            <Button size="sm" variant={filters.hasAlert ? "secondary" : "outline"} aria-pressed={filters.hasAlert} onClick={() => update({ hasAlert: !filters.hasAlert })}>
+              Has alert
+            </Button>
+            <div className="relative w-full sm:w-48">
+              <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+              <Input type="search" aria-label="Filter by drone ID" placeholder="Filter by ID" value={text} onChange={(e) => type(e.target.value)} className="h-8 pl-8" />
+            </div>
           </div>
-          <Button size="sm" variant={filters.hasAlert ? "secondary" : "outline"} aria-pressed={filters.hasAlert} onClick={() => update({ hasAlert: !filters.hasAlert })}>
-            Has alert
-          </Button>
-          <div className="relative w-full sm:w-48">
-            <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-            <Input type="search" aria-label="Filter by drone ID" placeholder="Filter by ID" value={text} onChange={(e) => type(e.target.value)} className="h-8 pl-8" />
-          </div>
-        </div>
-        {error && !drones ? (
-          <p role="alert" className="rounded-lg border p-4 text-sm text-status-critical">
-            Could not load the drones: {error.message}
-          </p>
-        ) : !drones ? (
-          <p className="rounded-lg border p-6 text-center text-sm text-muted-foreground">Loading drones…</p>
-        ) : (
-          <DroneTable drones={shown} />
-        )}
-      </section>
+          {error && !drones ? (
+            <p role="alert" className="rounded-lg border p-4 text-sm text-status-critical">
+              Could not load the drones: {error.message}
+            </p>
+          ) : !drones ? (
+            <p className="rounded-lg border p-6 text-center text-sm text-muted-foreground">Loading drones…</p>
+          ) : (
+            <DroneTable drones={shown} />
+          )}
+        </section>
+        <AlertFeed />
+      </div>
 
       <LiveLogView droneIds={droneIds} />
     </div>

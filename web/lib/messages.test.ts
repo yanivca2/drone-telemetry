@@ -1,6 +1,8 @@
 import { describe, expect, test } from "vitest";
 
-import { isFleetData } from "./messages";
+import { alert } from "@/test/fixtures";
+
+import { isAlertEvent, isEventData, isFleetData } from "./messages";
 
 const drone = { kind: "drone", drone_id: "drn-0001", status: "ONLINE", open_alerts: 1, version: "2026-12-09T10:00:00Z" };
 const summary = { kind: "summary", total: 3, online: 1, offline: 1, unknown: 1, open_alerts: 2, unacknowledged_alerts: 1, at: "2026-12-09T10:00:00Z" };
@@ -18,5 +20,33 @@ describe("fleet stream messages", () => {
     expect(isFleetData({ ...summary, unacknowledged_alerts: undefined })).toBe(false);
     expect(isFleetData({ ...summary, open_alerts: 1.5 })).toBe(false);
     expect(isFleetData({ ...summary, open_alerts: undefined, active_alerts: 2 })).toBe(false); // the old shape
+  });
+});
+
+describe("alerts stream messages", () => {
+  const e = { ...alert("a1", { version: "2026-12-09T10:00:05Z" }), kind: "alert", event: "opened" };
+  test("an alert event carries the whole alert", () => {
+    expect(isAlertEvent(e)).toBe(true);
+    expect(isEventData("alerts", e)).toBe(true);
+    expect(isAlertEvent({ ...e, version: undefined })).toBe(true); // unchanged since the server started
+    expect(isAlertEvent({ ...e, acknowledged_at: "2026-12-09T10:01:00Z", resolved_at: "2026-12-09T10:02:00Z", status: "RESOLVED", event: "resolved" })).toBe(true);
+  });
+
+  test("anything less is refused", () => {
+    for (const bad of [
+      { ...e, kind: "drone" },
+      { ...e, event: "deleted" },
+      { ...e, status: "OPEN" },
+      { ...e, severity: "INFO" },
+      { ...e, peak_value: "91" },
+      { ...e, breach_count: 1.5 },
+      { ...e, acknowledged_at: 5 },
+      { ...e, resolved_at: undefined },
+      { ...e, alert_id: undefined },
+      { ...e, version: 3 },
+      "alert",
+    ]) {
+      expect(isAlertEvent(bad)).toBe(false);
+    }
   });
 });

@@ -12,7 +12,8 @@ test("home page renders the Fleet Dashboard heading on the app's live socket", a
   expect(screen.getByRole("heading", { level: 1, name: "Fleet Dashboard" })).toBeInTheDocument();
   await screen.findByText("Live");
   expect(live.connections).toBe(1);
-  await waitFor(() => expect(live.received).toHaveLength(2)); // the v0 feed's logs and telemetry
+  // One connection carries the page's streams: the fleet, its alerts and its logs.
+  await waitFor(() => expect((live.received as { stream: string }[]).map((m) => m.stream).sort()).toEqual(["alerts", "fleet", "logs"]));
 });
 
 test("home page has no accessibility violations", async () => {

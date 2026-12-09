@@ -435,7 +435,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Every 2–4 min a breach episode: overheating to about 95 °C (climbing for 30 s, holding for 60 s, then cooling), a battery sag or a weak signal. Each episode also sends `e` to the drone's kernel source. Add scenario selection: the `--scenario` flag, `FLEET_MIX`, and `POST /control/drones/{id}/scenario`.
 
   *Done when:* a simulator test shows each episode crossing and then clearing its rule's thresholds. *Commit:* `feat(simulator): anomalous scenario and scenario control`
-- [ ] **E8.6 Alert feed in the dashboard**
+- [x] **E8.6 Alert feed in the dashboard**
 
   The `alerts` stream feeds an alert feed sorted by severity, then newest. Each card shows drone, rule, current and peak value and time open. Acknowledge is one click and optimistic, rolled back with a toast on failure. Resolved cards fade out after 5 s. Tiles and drone rows show alert counts.
 

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { axe } from "vitest-axe";
 
 import { API_URL } from "@/lib/config";
+import { alert } from "@/test/fixtures";
 import { server as msw } from "@/test/msw/server";
 import { location, router } from "@/test/navigation";
 import { renderWithShell } from "@/test/renderWithShell";
@@ -28,6 +29,26 @@ describe("FleetDashboard", () => {
     expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Total3Online1Offline1Open alerts00 unacknowledged");
     expect(rowIds()).toEqual(["drn-0001", "drn-0002", "drn-0003"]);
     expect(screen.getByRole("heading", { name: /Drones/ })).toHaveTextContent("3 shown");
+  });
+
+  test("shows the alert feed beside the drone list", async () => {
+    renderWithShell(<FleetDashboard />);
+    expect(await screen.findByRole("heading", { name: /Alerts/ })).toBeInTheDocument();
+    expect(await screen.findByText("No open alerts")).toBeInTheDocument();
+  });
+
+  test("acknowledges an alert from the feed", async () => {
+    let acked = "";
+    msw.use(
+      http.get(`${API_URL}/api/alerts`, () => HttpResponse.json({ alerts: [alert("6f1c1f5e-0000-4000-8000-0000000000a1")], next_cursor: null })),
+      http.post(`${API_URL}/api/alerts/:id/ack`, ({ params }) => {
+        acked = String(params.id);
+        return HttpResponse.json(alert(acked, { status: "ACKNOWLEDGED", acknowledged_at: "2026-12-09T10:05:00Z", version: "2026-12-09T10:05:00Z" }));
+      }),
+    );
+    renderWithShell(<FleetDashboard />);
+    await userEvent.click(await screen.findByRole("button", { name: "Acknowledge drn-0001 motor overheat" }));
+    await waitFor(() => expect(acked).toBe("6f1c1f5e-0000-4000-8000-0000000000a1"));
   });
 
   test("applies the filters in the URL", async () => {

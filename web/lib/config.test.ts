@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { FLEET_RECONCILE_MS, LOG_BACKFILL_LINES, LOG_BUFFER_LINES, WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS, apiUrlFrom, intFrom, liveSocketUrl } from "./config";
+import { ALERT_FADE_MS, FLEET_RECONCILE_MS, LOG_BACKFILL_LINES, LOG_BUFFER_LINES, WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS, apiUrlFrom, intFrom, liveSocketUrl } from "./config";
 
 describe("intFrom", () => {
   test("takes a positive whole number of milliseconds, else the default", () => {
@@ -20,6 +20,10 @@ describe("intFrom", () => {
 
   test("the drone list reconciles with the summary after 5 s by default", () => {
     expect(FLEET_RECONCILE_MS).toBe(5000);
+  });
+
+  test("a resolved alert fades out of the feed over 5 s by default", () => {
+    expect(ALERT_FADE_MS).toBe(5000);
   });
 });
 

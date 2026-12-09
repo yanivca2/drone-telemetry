@@ -152,7 +152,11 @@ describe("LiveSocket", () => {
       s1: { ...log("full"), location: { lat: 52.1, lon: 4.9 }, firmware_ver: "1.0", late: true },
       s2: { kind: "drones", drones: [delta(1), { ...delta(2), flight_status: "FLYING", battery_pct: 50, motor_temp_c: 40, last_seen_at: "2026-12-09T10:00:00Z" }] },
       s3: { drone_id: "drn-0001", boot_id: "b1", seq: 3, timestamp: "2026-12-09T10:00:00Z", location: { lat: 52, lon: 5 }, battery_pct: 80, signal_dbm: -60, motor_temp_c: 40, status: "FLYING" },
-      s4: { id: "a1" },
+      s4: {
+        kind: "alert", event: "acknowledged", alert_id: "a1", drone_id: "drn-0001", rule: "motor_overheat", severity: "CRITICAL", status: "ACKNOWLEDGED",
+        opened_at: "2026-12-09T10:00:00Z", acknowledged_at: "2026-12-09T10:01:00Z", resolved_at: null, first_value: 86, last_value: 90, peak_value: 91,
+        breach_count: 3, last_breach_at: "2026-12-09T10:00:30Z", version: "2026-12-09T10:01:00Z",
+      },
       s5: { id: "c1" },
     };
     let seq = 0;

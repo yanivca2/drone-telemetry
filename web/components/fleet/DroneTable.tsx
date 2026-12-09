@@ -3,25 +3,16 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 
 import { StatusPill } from "@/components/common/StatusPill";
 import type { DroneState } from "@/lib/api";
 import { ago } from "@/lib/time";
+import { useNow } from "@/lib/useNow";
 import { cn } from "@/lib/utils";
 
 /** A row's height in pixels; rows are fixed-height so the list is cheap to virtualise. */
 export const ROW_HEIGHT = 44;
-
-/** The current time, updated every second, for "last seen" labels. */
-function useNow(): number {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
-  }, []);
-  return now;
-}
 
 // Phone: drone, status, battery. Wider: every column.
 const grid = "grid grid-cols-[minmax(6rem,1fr)_7rem_minmax(6rem,1fr)] sm:grid-cols-[minmax(7rem,1fr)_7rem_minmax(8rem,1.5fr)_6rem_5rem_7rem] items-center gap-3 px-3";

@@ -5,7 +5,7 @@
  * crashing a view.
  */
 
-import type { DroneState, FleetSummary } from "./api";
+import type { Alert, DroneState, FleetSummary } from "./api";
 import type { LogLine, TelemetryFrame } from "./live";
 import type { StreamName } from "./socket";
 
@@ -102,12 +102,42 @@ export function isTelemetryFrame(v: unknown): v is TelemetryFrame {
   );
 }
 
+/** An alert change on the alerts stream: what happened, and the alert after it. */
+export type AlertEvent = Alert & { kind: "alert"; event: "opened" | "updated" | "acknowledged" | "resolved" | "replaced" };
+
+const alertEvents = ["opened", "updated", "acknowledged", "resolved", "replaced"];
+const alertStatuses = ["ACTIVE", "ACKNOWLEDGED", "RESOLVED"];
+
+/** An alert, as the API and the alerts stream send it. */
+export function isAlert(v: unknown): v is Alert {
+  return (
+    isObj(v) &&
+    isStr(v.alert_id) &&
+    isStr(v.drone_id) &&
+    isStr(v.rule) &&
+    isSeverity(v.severity) &&
+    alertStatuses.includes(v.status as string) &&
+    isStr(v.opened_at) &&
+    (v.acknowledged_at === null || isStr(v.acknowledged_at)) &&
+    (v.resolved_at === null || isStr(v.resolved_at)) &&
+    [v.first_value, v.last_value, v.peak_value].every(isNum) &&
+    isInt(v.breach_count) &&
+    isStr(v.last_breach_at) &&
+    optional(v.version, isStr)
+  );
+}
+
+/** An alerts stream event. */
+export function isAlertEvent(v: unknown): v is AlertEvent {
+  return isObj(v) && v.kind === "alert" && alertEvents.includes(v.event as string) && isAlert(v);
+}
+
 /** Each stream's event data check. Streams the dashboard does not read yet take any object. */
 const eventData: Record<StreamName, (v: unknown) => boolean> = {
   logs: isLogLine,
   fleet: isFleetData,
   telemetry: isTelemetryFrame,
-  alerts: isObj,
+  alerts: isAlertEvent,
   commands: isObj,
 };
 

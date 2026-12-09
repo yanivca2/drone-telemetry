@@ -252,6 +252,7 @@ Four containers start with one command, `docker compose up --build`. Health chec
 | `NEXT_PUBLIC_LOG_BUFFER_LINES` | web | `5000` | Lines the live log view keeps in memory: its ring, and the second ring while paused |
 | `NEXT_PUBLIC_LOG_BACKFILL_LINES` | web | `200` | Stored lines the live log view loads after a filter change, a reconnect or a return to the tab |
 | `NEXT_PUBLIC_FLEET_RECONCILE_MS` | web | `5000` | How long the drone list may hold a different number of drones than the fleet summary's total before it reloads |
+| `NEXT_PUBLIC_ALERT_FADE_MS` | web | `5000` | How long a resolved alert stays in the alert feed, fading out |
 
 **Seed data.** On first start, the server loads a seed set: drones that are Nominal, Warning (an open alert) and Offline (seed-only, with no live simulator), 24 h of historical telemetry, and alerts in every state. The data layer doc lists the exact set.
 

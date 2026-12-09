@@ -1,6 +1,6 @@
 import { http, HttpResponse, type RequestHandler } from "msw";
 
-import type { DroneState, FleetSummary } from "@/lib/api";
+import type { Alert, AlertRule, DroneState, FleetSummary } from "@/lib/api";
 import { API_URL } from "@/lib/config";
 
 /** The small fleet the default handlers serve. */
@@ -12,6 +12,16 @@ export const testDrones: DroneState[] = [
 
 export const testSummary: FleetSummary = { kind: "summary", total: 3, online: 1, offline: 1, unknown: 1, open_alerts: 0, unacknowledged_alerts: 0, at: "2026-12-09T10:00:00Z" };
 
+/** The design's three alert rules. */
+export const testRules: AlertRule[] = [
+  { id: "low_battery", metric: "battery_pct", breach: { op: "<", value: 20 }, clear: { op: ">=", value: 25 }, for_ms: 0, severity: "WARN" },
+  { id: "motor_overheat", metric: "motor_temp_c", breach: { op: ">", value: 85 }, clear: { op: "<=", value: 80 }, for_ms: 0, severity: "CRITICAL" },
+  { id: "weak_signal", metric: "signal_dbm", breach: { op: "<", value: -100 }, clear: { op: ">=", value: -95 }, for_ms: 5000, severity: "WARN" },
+];
+
+/** The open alerts the default handlers serve: none. */
+export const testAlerts: Alert[] = [];
+
 /**
  * Default REST handlers shared by all component tests: one per server
  * endpoint the dashboard calls. A test can override any of them with
@@ -21,4 +31,6 @@ export const handlers: RequestHandler[] = [
   http.get(`${API_URL}/api/drones`, () => HttpResponse.json({ drones: testDrones, next_cursor: null })),
   http.get(`${API_URL}/api/fleet/summary`, () => HttpResponse.json(testSummary)),
   http.get(`${API_URL}/api/logs`, () => HttpResponse.json({ lines: [], next_before: null })),
+  http.get(`${API_URL}/api/alerts`, () => HttpResponse.json({ alerts: testAlerts, next_cursor: null })),
+  http.get(`${API_URL}/api/alert-rules`, () => HttpResponse.json({ rules: testRules })),
 ];

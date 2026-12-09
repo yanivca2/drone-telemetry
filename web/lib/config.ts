@@ -41,6 +41,12 @@ export const LOG_BACKFILL_LINES = intFrom(process.env.NEXT_PUBLIC_LOG_BACKFILL_L
  */
 export const FLEET_RECONCILE_MS = intFrom(process.env.NEXT_PUBLIC_FLEET_RECONCILE_MS, 5000);
 
+/**
+ * How long a resolved alert stays in the alert feed, fading out, before it
+ * leaves (NEXT_PUBLIC_ALERT_FADE_MS; inlined at build time).
+ */
+export const ALERT_FADE_MS = intFrom(process.env.NEXT_PUBLIC_ALERT_FADE_MS, 5000);
+
 /** A positive whole number from value (milliseconds, lines), or def if it is not one. */
 export function intFrom(value: string | undefined, def: number): number {
   const n = Number(value?.trim() || NaN);

@@ -10,6 +10,10 @@ export type Problem = components["schemas"]["Problem"];
 export type DroneListQuery = NonNullable<operations["listDrones"]["parameters"]["query"]>;
 export type LogPage = components["schemas"]["LogPage"];
 export type LogQuery = NonNullable<operations["listLogs"]["parameters"]["query"]>;
+export type Alert = components["schemas"]["Alert"];
+export type AlertPage = components["schemas"]["AlertPage"];
+export type AlertRule = components["schemas"]["AlertRule"];
+export type AlertQuery = NonNullable<operations["listAlerts"]["parameters"]["query"]>;
 
 /** A request the server answered with an error: its RFC 9457 problem. */
 export class ApiError extends Error {
@@ -58,17 +62,36 @@ export class ApiClient {
     return this.get(`/api/drones/${encodeURIComponent(id)}`, {}, signal);
   }
 
+  /** The alert feed: open alerts (default), or resolved ones a page at a time. */
+  alerts(query: AlertQuery = {}, signal?: AbortSignal): Promise<AlertPage> {
+    return this.get("/api/alerts", query, signal);
+  }
+
+  /** Acknowledges an open alert; also answers 200 if it was already. */
+  acknowledge(id: string, signal?: AbortSignal): Promise<Alert> {
+    return this.request("POST", `/api/alerts/${encodeURIComponent(id)}/ack`, {}, signal);
+  }
+
+  /** The alert rules the server loaded. */
+  async alertRules(signal?: AbortSignal): Promise<AlertRule[]> {
+    return (await this.get<{ rules: AlertRule[] }>("/api/alert-rules", {}, signal)).rules;
+  }
+
   /** Stored log lines (INFO and up), newest first. */
   logs(query: LogQuery = {}, signal?: AbortSignal): Promise<LogPage> {
     return this.get("/api/logs", query, signal);
   }
 
-  private async get<T>(path: string, query: Record<string, string | number | boolean | undefined>, signal?: AbortSignal): Promise<T> {
+  private get<T>(path: string, query: Record<string, string | number | boolean | undefined>, signal?: AbortSignal): Promise<T> {
+    return this.request("GET", path, query, signal);
+  }
+
+  private async request<T>(method: "GET" | "POST", path: string, query: Record<string, string | number | boolean | undefined>, signal?: AbortSignal): Promise<T> {
     const url = new URL(path, this.baseUrl);
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined && value !== "") url.searchParams.set(key, String(value));
     }
-    const res = await fetch(url, { signal, headers: { Accept: "application/json" } });
+    const res = await fetch(url, { method, signal, headers: { Accept: "application/json" } });
     if (!res.ok) throw new ApiError(res.status, await problemOf(res));
     return (await res.json()) as T;
   }

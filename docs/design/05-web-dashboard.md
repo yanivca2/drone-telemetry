@@ -99,7 +99,7 @@ The home page answers "is anything wrong?" in one glance. Counts come first, the
 | Live log view | Fleet-wide tail with filters (next section) | `logs` stream + REST backfill |
 
 - **1,000 rows without lag.** The drone list is virtualised like the log view, and fleet deltas are applied to the cache once per animation frame, not once per message.
-- **Acknowledge is one click and optimistic.** The card switches to Acknowledged at once and rolls back with a toast if the server refuses. A resolved alert fades out of the feed after 5 s.
+- **Acknowledge is one click and optimistic.** The card switches to Acknowledged at once and rolls back with a toast if the server refuses. A resolved alert fades out of the feed over `NEXT_PUBLIC_ALERT_FADE_MS` (5 s), then leaves; one the server merged into another (`replaced`) leaves at once. The feed merges its REST snapshot with the `alerts` stream as the drone list does, by version, and a live region announces each new alert.
 
 ## Live log view
 
