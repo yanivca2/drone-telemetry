@@ -56,7 +56,13 @@ Pick by what the change touches:
 | The Fleet Dashboard, the drone list or filters | `SPECS="fleet"` |
 | The app shell, top bar, themes or drone search | `SPECS="home"` |
 | The live log view | `SPECS="live logstorm kernel-restart"` |
-| Compose files, Dockerfiles or settings in `deploy/` | the full `make e2e`: every service may have changed |
+| A new or changed setting in `deploy/` (`.env`, a Compose `environment:` or build-arg line) | `DRILLS="smoke"` plus the row of the feature that reads the setting |
+| How a service builds or starts: Dockerfile steps, Compose services, volumes, health checks, dependencies | the full `make e2e`: every service may have changed |
+
+The full `make e2e` is otherwise for tasks tagged [E2E] and for an epic's
+"Epic done when" check. If one drill or spec fails on a timing or memory
+margin, rerun just that one with `make e2e-only`; a clean rerun stands for
+it.
 
 Browser specs: `fleet` (counts, list, filters, layouts), `home` (shell,
 themes, drone search, accessibility), `live` (log lines and telemetry
