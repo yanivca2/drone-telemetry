@@ -132,6 +132,63 @@
         }
       }
     },
+    "/api/drones/{id}/commands": {
+      "post": {
+        "operationId": "sendCommand",
+        "summary": "Send a command to a drone. It is stored as Pending and the answer comes at once; the drone's agent collects it, and its progress follows on the commands stream. Commands to an Offline drone are accepted, and will probably time out.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "Idempotency-Key", "in": "header", "description": "A repeat with the same key for the same drone creates nothing and answers with the first command, as it stands now", "schema": { "type": "string", "minLength": 1, "maxLength": 128 } }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandRequest" } } }
+        },
+        "responses": {
+          "202": {
+            "description": "The command: Pending, or, for a repeated Idempotency-Key, the first command as it stands",
+            "headers": { "Location": { "description": "The command's URL", "schema": { "type": "string" } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Command" } } }
+          },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "404": { "$ref": "#/components/responses/Problem" },
+          "503": { "$ref": "#/components/responses/Problem" }
+        }
+      },
+      "get": {
+        "operationId": "listDroneCommands",
+        "summary": "A drone's newest commands, newest first",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "limit", "in": "query", "description": "Commands to return, 1 to API_PAGE_SIZE (100); default 20", "schema": { "type": "integer", "minimum": 1 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "The commands",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CommandList" } } }
+          },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "404": { "$ref": "#/components/responses/Problem" },
+          "503": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
+    "/api/commands/{id}": {
+      "get": {
+        "operationId": "getCommand",
+        "summary": "One command as it stands",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": {
+            "description": "The command",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Command" } } }
+          },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "404": { "$ref": "#/components/responses/Problem" },
+          "503": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
     "/api/drones/{id}": {
       "get": {
         "operationId": "getDrone",
@@ -323,6 +380,50 @@
           "firmware_ver": { "type": "string", "description": "From the boot holding the latest frame" },
           "latest": { "allOf": [{ "$ref": "#/components/schemas/Frame" }], "nullable": true },
           "alerts": { "type": "array", "items": { "$ref": "#/components/schemas/Alert" } }
+        },
+        "additionalProperties": false
+      },
+      "CommandRequest": {
+        "description": "RETURN_TO_BASE takes no params; SET_REPORTING_INTERVAL takes interval_ms, 200 to 60000",
+        "type": "object",
+        "required": ["type"],
+        "properties": {
+          "type": { "type": "string", "enum": ["RETURN_TO_BASE", "SET_REPORTING_INTERVAL"] },
+          "params": { "$ref": "#/components/schemas/CommandParams" }
+        },
+        "additionalProperties": false
+      },
+      "CommandParams": {
+        "type": "object",
+        "properties": {
+          "interval_ms": { "type": "integer", "minimum": 200, "maximum": 60000, "description": "SET_REPORTING_INTERVAL's new reporting interval" }
+        },
+        "additionalProperties": false
+      },
+      "Command": {
+        "description": "A command to one drone. PENDING until the agent confirms receipt, then DELIVERED until it reports a result; COMPLETED, FAILED and TIMED_OUT are final and never change again. Times are the server's, in UTC. On the commands stream it carries kind \"command\".",
+        "type": "object",
+        "required": ["command_id", "drone_id", "type", "params", "status", "created_at", "expires_at", "delivered_at", "finished_at", "detail"],
+        "properties": {
+          "kind": { "type": "string", "enum": ["command"], "description": "On the commands stream only" },
+          "command_id": { "type": "string", "format": "uuid" },
+          "drone_id": { "type": "string" },
+          "type": { "type": "string", "enum": ["RETURN_TO_BASE", "SET_REPORTING_INTERVAL"] },
+          "params": { "$ref": "#/components/schemas/CommandParams" },
+          "status": { "type": "string", "enum": ["PENDING", "DELIVERED", "COMPLETED", "FAILED", "TIMED_OUT"] },
+          "created_at": { "type": "string", "format": "date-time" },
+          "expires_at": { "type": "string", "format": "date-time", "description": "created_at + COMMAND_TIMEOUT: the command times out unless final by then" },
+          "delivered_at": { "type": "string", "format": "date-time", "nullable": true, "description": "When the agent confirmed receipt" },
+          "finished_at": { "type": "string", "format": "date-time", "nullable": true, "description": "When it reached its final state" },
+          "detail": { "type": "string", "nullable": true, "description": "The agent's reason, for a failure" }
+        },
+        "additionalProperties": false
+      },
+      "CommandList": {
+        "type": "object",
+        "required": ["commands"],
+        "properties": {
+          "commands": { "type": "array", "items": { "$ref": "#/components/schemas/Command" } }
         },
         "additionalProperties": false
       },

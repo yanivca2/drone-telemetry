@@ -20,6 +20,7 @@ import (
 	"drone-telemetry/internal/alerts"
 	"drone-telemetry/internal/api"
 	"drone-telemetry/internal/clock"
+	"drone-telemetry/internal/commands"
 	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/ingest"
 	"drone-telemetry/internal/obs"
@@ -34,6 +35,7 @@ type apiDB struct {
 	logs     api.LogSearch
 	resolved api.ResolvedAlerts
 	status   api.AlertStatus
+	commands api.CommandService
 }
 
 // Config holds the server's settings (central server design, "Configuration").
@@ -71,6 +73,7 @@ type Config struct {
 	WSAllowedOrigins  []string        // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
 	AlertRulesFile    string          // ALERT_RULES_FILE: the alert rules (alerts.yaml)
 	AlertPublish      time.Duration   // ALERT_PUBLISH_INTERVAL: least time between two published updates of one open alert
+	CommandTimeout    time.Duration   // COMMAND_TIMEOUT: deadline for a command to reach a final state
 	ShutdownTimeout   time.Duration   // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
 	LogLevel          string          // LOG_LEVEL: debug, info, warn or error; debug logs every batch
 }
@@ -118,6 +121,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		WSAllowedOrigins:  env.List("WS_ALLOWED_ORIGINS", []string{"localhost:3000", "127.0.0.1:3000"}),
 		AlertRulesFile:    env.String("ALERT_RULES_FILE", "/config/alerts.yaml"),
 		AlertPublish:      env.Duration("ALERT_PUBLISH_INTERVAL", shard.DefaultAlertPublishInterval),
+		CommandTimeout:    env.Duration("COMMAND_TIMEOUT", commands.DefaultTimeout),
 		ShutdownTimeout:   env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 	}
@@ -186,7 +190,7 @@ func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *
 	mux.Handle("POST /v1/ingest", ingester)
 	mux.Handle("GET /ws", broker)
 	mux.Handle("/api/", api.New(api.Config{
-		Fleet: shards, Rules: rules, Area: db.area, Resolved: db.resolved, Status: db.status, Logs: db.logs, PageSize: cfg.APIPageSize, DBTimeout: cfg.APIDBTimeout, LogLimitMax: cfg.APILogLimitMax,
+		Fleet: shards, Rules: rules, Area: db.area, Resolved: db.resolved, Status: db.status, Logs: db.logs, Commands: db.commands, PageSize: cfg.APIPageSize, DBTimeout: cfg.APIDBTimeout, LogLimitMax: cfg.APILogLimitMax,
 		AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger,
 	}))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -338,6 +342,9 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		status: func(ctx context.Context, id string) (alerts.Status, bool, error) {
 			return store.AlertStatus(ctx, pool, id)
 		},
+		commands: commands.New(commands.Config{
+			Store: store.Commands{Pool: pool}, Publisher: broker, Timeout: cfg.CommandTimeout, Clock: clock.Real(),
+		}),
 	}
 	// The shards loaded every drone and open alert before they were made:
 	// ready from the start of serving until shutdown begins.

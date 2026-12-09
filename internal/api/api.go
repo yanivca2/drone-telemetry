@@ -90,9 +90,12 @@ type Config struct {
 	Status   AlertStatus
 	// Rules are the loaded alert rules, served at /api/alert-rules.
 	Rules []alerts.Rule
+	// Commands creates commands and reads them back.
+	Commands CommandService
 	// LogLimitMax is the largest limit GET /api/logs takes. Default 1000.
 	LogLimitMax int
-	// PageSize is how many drones a list page holds. Default 100.
+	// PageSize is how many drones a list page holds, and the most commands
+	// one drone's command list returns. Default 100.
 	PageSize int
 	// DBTimeout bounds a database query a request makes, and an
 	// acknowledgement's wait for its drone's shard worker (API_DB_TIMEOUT):
@@ -133,6 +136,9 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("GET /api/alert-rules", a.alertRules)
 	mux.HandleFunc("GET /api/alerts", a.alerts)
 	mux.HandleFunc("POST /api/alerts/{id}/ack", a.acknowledge)
+	mux.HandleFunc("POST /api/drones/{id}/commands", a.sendCommand)
+	mux.HandleFunc("GET /api/drones/{id}/commands", a.droneCommands)
+	mux.HandleFunc("GET /api/commands/{id}", a.command)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		// A path a route serves with another method wants that method.
 		var allow []string

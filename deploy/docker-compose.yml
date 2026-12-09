@@ -66,6 +66,7 @@ services:
       API_LOG_LIMIT_MAX: ${API_LOG_LIMIT_MAX:-1000}
       ALERT_RULES_FILE: ${ALERT_RULES_FILE:-/config/alerts.yaml}
       ALERT_PUBLISH_INTERVAL: ${ALERT_PUBLISH_INTERVAL:-5s}
+      COMMAND_TIMEOUT: ${COMMAND_TIMEOUT:-30s}
       WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-localhost:3000,127.0.0.1:3000}
     # The alert rules, read at start-up: editing them needs only a restart.
     volumes:

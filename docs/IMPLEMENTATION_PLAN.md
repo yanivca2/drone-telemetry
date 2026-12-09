@@ -452,7 +452,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As an operator, I send Return to Base or Set Reporting Interval to a drone and watch it go from Pending to Delivered to Completed, or Failed or Timed Out, without the page ever waiting on the drone.
 
-- [ ] **E9.1 Command model and create API**
+- [x] **E9.1 Command model and create API**
 
   A pure state-machine package for the five states. `POST /api/drones/{id}/commands` validates the type and parameters (interval 200–60,000 ms), honours `Idempotency-Key`, sets `expires_at = now + COMMAND_TIMEOUT` and answers `202`. Add `GET /api/commands/{id}` and `GET /api/drones/{id}/commands?limit=20`.
 
