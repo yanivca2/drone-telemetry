@@ -364,7 +364,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   The Fleet Dashboard replaces the v0 home page and its every-drone telemetry card, so the broker now enforces one drone per `telemetry` subscription: a subscribe without `filter.drone_id` gets an error on the socket (closed with 1008 and the reason, like other unusable messages). The browser test of `drn-0001`'s 1 s rhythm opens its own socket and subscribes with `drone_id`.
 
   *Done when:* component tests pass, 1,000 rows scroll smoothly, and a test shows a `telemetry` subscribe without `drone_id` refused. *Commit:* `feat(web): Fleet Dashboard tiles and drone list`
-- [ ] **E6.7 Offline drill \[E2E\]**
+- [x] **E6.7 Offline drill \[E2E\]**
 
   `tests/e2e/presence.sh` kills a drone through the control API and checks the API reports it Offline within 11 s, then revives it and checks it is Online.
 
