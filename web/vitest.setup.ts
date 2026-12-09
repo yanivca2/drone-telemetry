@@ -4,15 +4,15 @@ import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
 import * as axeMatchers from "vitest-axe/matchers";
 
 import { listen, server, takeUnhandled } from "./test/msw/server";
-import { router } from "./test/navigation";
+import { location, resetLocation, router } from "./test/navigation";
 
 expect.extend(axeMatchers);
 
 // jsdom has no App Router mounted; components get the shared fake router.
 vi.mock("next/navigation", () => ({
   useRouter: () => router,
-  usePathname: () => "/",
-  useSearchParams: () => new URLSearchParams(),
+  usePathname: () => location.pathname,
+  useSearchParams: () => location.searchParams,
 }));
 
 // jsdom has no matchMedia; next-themes and sonner query the colour scheme.
@@ -40,6 +40,7 @@ afterEach(() => {
   cleanup();
   server.resetHandlers();
   vi.clearAllMocks();
+  resetLocation();
   // The theme choice persists in localStorage; start each test from the default.
   localStorage.clear();
   document.documentElement.className = "";

@@ -44,7 +44,7 @@ export function DroneSearch() {
         className="pl-8"
       />
       {invalid && (
-        <p id={errorId} role="alert" className="absolute top-full mt-1 text-xs text-destructive">
+        <p id={errorId} role="alert" className="absolute top-full z-10 mt-1 rounded-md border bg-popover px-2 py-1 text-xs text-destructive shadow-sm">
           Not a drone ID
         </p>
       )}

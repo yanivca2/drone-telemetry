@@ -130,6 +130,8 @@ pnpm --dir web build      # production build
 pnpm --dir web dev        # development server on http://localhost:3000
 ```
 
+The UI is built from shadcn/ui components (Tailwind CSS with Radix), lucide icons and the Geist font. Add a kit component with `pnpm --dir web dlx shadcn@latest add <name>`: its source lands in `web/components/ui/`, which is left out of the coverage goal. Design tokens, including the four status colours (Nominal, Warning, Critical, Offline), are CSS variables in `web/app/globals.css`, for the dark theme (the default) and the light one.
+
 ## Repository layout
 
 ```text

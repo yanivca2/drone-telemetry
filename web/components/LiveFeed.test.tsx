@@ -158,7 +158,7 @@ describe("LiveFeed", () => {
 
     rerender(view("hidden"));
     await waitFor(() => expect(server.connections).toBe(0));
-    expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connecting…");
+    expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Not live");
 
     rerender(view("visible"));
     await screen.findByText("Live");

@@ -1,12 +1,13 @@
 "use client";
 
-import { LoaderCircle, RefreshCw, Wifi } from "lucide-react";
+import { LoaderCircle, RefreshCw, Wifi, WifiOff } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { type ConnectionState, useConnectionState } from "@/lib/connection";
 import { cn } from "@/lib/utils";
 
 const view = {
+  idle: { label: "Not live", Icon: WifiOff, className: "text-muted-foreground" },
   connecting: { label: "Connecting…", Icon: LoaderCircle, className: "text-muted-foreground" },
   live: { label: "Live", Icon: Wifi, className: "text-status-nominal" },
   reconnecting: { label: "Reconnecting…", Icon: RefreshCw, className: "text-status-warning" },

@@ -1,11 +1,11 @@
 import { act, render, screen } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 
-import { type ConnectionState, ConnectionProvider, useReportConnection } from "@/lib/connection";
+import { ConnectionProvider, type SocketState, useReportConnection } from "@/lib/connection";
 
 import { ConnectionBadge } from "./ConnectionBadge";
 
-function Reporter({ state }: { state: ConnectionState }) {
+function Reporter({ state }: { state: SocketState }) {
   useReportConnection(state);
   return null;
 }
@@ -29,8 +29,20 @@ describe("ConnectionBadge", () => {
     expect(badge.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
   });
 
-  test("follows the reported state, and falls back to connecting when the reporter goes away", () => {
-    const view = (state: ConnectionState | null) => (
+  test("says it is not live while no view reports a socket", () => {
+    render(
+      <ConnectionProvider>
+        <ConnectionBadge />
+      </ConnectionProvider>,
+    );
+    const badge = screen.getByRole("status", { name: "Connection" });
+    expect(badge).toHaveTextContent("Not live");
+    expect(badge).toHaveClass("text-muted-foreground");
+    expect(badge.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  test("follows the reported state, and goes back to not live when the reporter goes away", () => {
+    const view = (state: SocketState | null) => (
       <ConnectionProvider>
         {state && <Reporter state={state} />}
         <ConnectionBadge />
@@ -44,10 +56,10 @@ describe("ConnectionBadge", () => {
     expect(badge).toHaveTextContent("Reconnecting…");
 
     rerender(view(null));
-    expect(badge).toHaveTextContent("Connecting…");
+    expect(badge).toHaveTextContent("Not live");
   });
 
-  test("shows connecting outside a ConnectionProvider, and reporting there is harmless", () => {
+  test("is not live outside a ConnectionProvider, and reporting there is harmless", () => {
     render(
       <>
         <Reporter state="live" />
@@ -55,6 +67,6 @@ describe("ConnectionBadge", () => {
       </>,
     );
     act(() => {});
-    expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Connecting…");
+    expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent("Not live");
   });
 });

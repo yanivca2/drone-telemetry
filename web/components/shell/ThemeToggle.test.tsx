@@ -1,6 +1,6 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { renderWithShell } from "@/test/renderWithShell";
 
@@ -48,4 +48,33 @@ test("renders the dark default on the server, which cannot know the stored theme
     </ThemeProvider>,
   );
   expect(markup).toContain('aria-pressed="false"');
+});
+
+test("hydrates a stored light theme without a mismatch, then shows it", async () => {
+  const { act } = await import("@testing-library/react");
+  const { renderToString } = await import("react-dom/server");
+  const { hydrateRoot } = await import("react-dom/client");
+  const { ThemeProvider } = await import("next-themes");
+  const { ThemeToggle } = await import("./ThemeToggle");
+  const tree = (
+    <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false}>
+      <ThemeToggle />
+    </ThemeProvider>
+  );
+  // The server knows no stored theme; the browser has one.
+  const container = document.createElement("div");
+  container.innerHTML = renderToString(tree);
+  document.body.append(container);
+  localStorage.setItem("theme", "light");
+
+  const onRecoverableError = vi.fn();
+  const mismatch = vi.spyOn(console, "error").mockImplementation(() => {});
+  const root = await act(async () => hydrateRoot(container, tree, { onRecoverableError }));
+
+  expect(onRecoverableError).not.toHaveBeenCalled();
+  expect(mismatch.mock.calls.flat().join(" ")).not.toMatch(/hydrat/i);
+  expect(container.querySelector("button")).toHaveAttribute("aria-pressed", "true");
+  act(() => root.unmount());
+  container.remove();
+  mismatch.mockRestore();
 });

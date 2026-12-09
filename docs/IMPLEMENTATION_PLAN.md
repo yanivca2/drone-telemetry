@@ -327,7 +327,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As an operator, I open the Fleet Dashboard and see live counts and a filterable list of 1,000 drones. A drone that goes silent turns Offline by itself, and comes back Online when it reports again.
 
-- [ ] **E6.0 UI foundation and app shell**
+- [x] **E6.0 UI foundation and app shell**
 
   Add shadcn/ui (Tailwind with Radix components), `lucide-react` icons and the Geist font. Define design tokens as CSS variables, including the four status colours (Nominal, Warning, Critical, Offline), with a dark theme by default and a light toggle. Build the app shell: a top bar with the product name, drone ID search, the `ConnectionBadge` and the theme toggle. Layouts are responsive from the start, from phone to desktop widths. Use `sonner` for toasts. Stick to standard kit components: no custom chart library or elaborate CSS.
 

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 
+import type { SocketState } from "@/lib/connection";
 import { type LogLine, type TelemetryFrame, parseLiveEvent } from "@/lib/live";
 
 /** A received log line with an ID unique within this page, for React keys. */
@@ -13,21 +14,20 @@ export const MAX_LINES = 200;
 /** Pause before reconnecting after the socket closes (version 0; E6 adds backoff). */
 export const RECONNECT_DELAY_MS = 1000;
 
-export type ConnectionState = "connecting" | "live" | "reconnecting";
 
 export type LiveFeed = {
   /** Newest first, at most MAX_LINES. A line delivered twice appears twice. */
   lines: ReceivedLine[];
   /** The newest telemetry frame received, if any. */
   latest: TelemetryFrame | null;
-  connection: ConnectionState;
+  connection: SocketState;
 };
 
 /** Connects to the server's /ws and keeps the newest log lines and telemetry frame. */
 export function useLiveFeed(url: string): LiveFeed {
   const [lines, setLines] = useState<ReceivedLine[]>([]);
   const [latest, setLatest] = useState<TelemetryFrame | null>(null);
-  const [connection, setConnection] = useState<ConnectionState>("connecting");
+  const [connection, setConnection] = useState<SocketState>("connecting");
 
   useEffect(() => {
     let socket: WebSocket | null = null;
