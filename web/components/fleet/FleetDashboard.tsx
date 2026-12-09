@@ -4,7 +4,7 @@ import { Search } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { LiveFeed } from "@/components/LiveFeed";
+import { LiveLogView } from "@/components/logs/LiveLogView";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { type FleetFilters, type Presence, parseFilters, visibleDrones, writeFilters } from "@/lib/fleetFilters";
@@ -102,7 +102,7 @@ export function FleetDashboard() {
         )}
       </section>
 
-      <LiveFeed />
+      <LiveLogView />
     </div>
   );
 }

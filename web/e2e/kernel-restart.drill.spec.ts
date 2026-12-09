@@ -4,13 +4,17 @@ import path from "node:path";
 
 import { expect, test } from "@playwright/test";
 
+import { recordDroneStream } from "./logLines";
+
 // A drill: it breaks part of the running stack (make up), so it runs in the
 // "drills" project, after the other browser tests and one at a time.
 //
 // It kills drone drn-0001's C generator inside the simulator container, like
 // a crash. The agent reports the lost kernel source as a WARN line, the
 // simulator restarts the generator, the agent reconnects with backoff, and
-// kernel lines are back on the page within 5 s of the kill.
+// kernel lines are back within 5 s of the kill. The drill reads drn-0001's
+// own logs stream from the page (see recordDroneStream): the fleet-wide
+// stream the log view shows is capped, so it rarely carries drn-0001.
 
 const deploy = path.resolve(__dirname, "../../deploy");
 const compose = ["compose", "--file", path.join(deploy, "docker-compose.yml")];
@@ -54,30 +58,9 @@ test("a killed kernel generator shows a WARN line and logs resume within 5 s", a
   test.skip(!!process.env.BASE_URL && !process.env.E2E_DOCKER, "needs the local Compose stack (set E2E_DOCKER=1 to force)");
   test.setTimeout(90_000);
 
-  // With the full fleet, thousands of lines a second pass through the
-  // 200-line list, so a line may stay on the page for well under a second.
-  // Record every drn-0001 line as it is rendered, in arrival order, and check
-  // the record rather than what happens to be on screen.
-  await page.addInitScript(() => {
-    const seen: string[] = [];
-    (window as unknown as { droneLines: string[] }).droneLines = seen;
-    new MutationObserver((records) => {
-      const added: string[] = [];
-      for (const r of records) {
-        for (const node of r.addedNodes) {
-          if (node instanceof HTMLLIElement && node.closest('ol[aria-label="Log lines"]')) {
-            const text = node.textContent ?? "";
-            if (text.includes("drn-0001")) added.push(text);
-          }
-        }
-      }
-      seen.push(...added.reverse()); // the list is newest first
-    }).observe(document, { childList: true, subtree: true });
-  });
-  const recorded = () => page.evaluate(() => (window as unknown as { droneLines: string[] }).droneLines.slice());
-
   await page.goto("/");
   await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
+  const recorded = await recordDroneStream(page, "drn-0001");
   await expect.poll(async () => (await recorded()).length, { message: "a drn-0001 line", timeout: 30_000 }).toBeGreaterThan(0);
 
   await expect.poll(generatorRunning, { message: "drn-0001's generator is running", timeout: 10_000 }).toBe(true);
@@ -105,22 +88,21 @@ test("a killed kernel generator shows a WARN line and logs resume within 5 s", a
     expect(Number.isFinite(gone), `outage parsed from "${text}"`).toBe(true);
     expect(gone, "the agent's own measure of the outage").toBeLessThan(5_000);
 
-    // Then a newer line from drn-0001 that is not the agent's. This relies on
-    // v0 shipping one batch at a time in order, and on the page not showing
-    // the source; revisit with E4 and E7.
+    // Then a newer line from drn-0001's kernel. A row reads time, drone,
+    // source, level and message run together, so "drn-0001kernel" marks one.
     await expect
       .poll(
         async () => {
           const texts = await since();
           const at = texts.findIndex((t) => /kernel source reconnected after/.test(t));
-          return at >= 0 && texts.slice(at + 1).some((t) => !/kernel source/.test(t));
+          return at >= 0 && texts.slice(at + 1).some((t) => t.includes("drn-0001kernel"));
         },
         { message: "a kernel line after the reconnect", timeout: 5_000 },
       )
       .toBe(true);
     // Done when: logs resume within 5 s of the kill (plus a second for the
     // trip through server and browser).
-    expect(Date.now() - killedAt, "ms from the kill to resumed kernel lines on the page").toBeLessThan(6_000);
+    expect(Date.now() - killedAt, "ms from the kill to resumed kernel lines in the browser").toBeLessThan(6_000);
   } catch (err) {
     await testInfo.attach("simulator logs", {
       body: docker("logs", "--no-color", "--since", new Date(killedAt - 1_000).toISOString(), "simulator"),

@@ -386,7 +386,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `GET /api/logs?drone_id=&severity=&source=&before=&limit=` returns stored lines (INFO and up), newest first, using the indexes from the data layer doc.
 
   *Done when:* an integration test pages through results with `before`. *Commit:* `feat(api): log backfill endpoint`
-- [ ] **E7.3 Log view core**
+- [x] **E7.3 Log view core**
 
   `logBuffer`: a 5,000-line ring held outside React. A `requestAnimationFrame` loop bumps one version number when the buffer changed. TanStack Virtual renders memoised 24 px rows, and a side panel shows all fields of a clicked line. Replace the v0 list from E1.6.
 

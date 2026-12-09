@@ -1,0 +1,244 @@
+import { act, render, screen, within } from "@testing-library/react";
+import { Profiler } from "react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, test } from "vitest";
+import { axe } from "vitest-axe";
+
+import type { LogEntry } from "@/lib/live";
+import { LogBuffer } from "@/lib/logBuffer";
+import { installScrollBox } from "@/test/scrollBox";
+
+import { LOG_ROW_HEIGHT } from "./LogRow";
+import { LogTail } from "./LogTail";
+
+let nextId = 0;
+function line(message: string, extra: Partial<LogEntry> = {}): LogEntry {
+  const id = nextId++;
+  return {
+    id, drone_id: "drn-0001", boot_id: "b1", seq: id, source: "kernel", level: "INFO",
+    timestamp: "2026-12-08T12:00:01.250Z", error_code: 0, flow_id: id, message, ...extra,
+  };
+}
+
+/** Waits for the next animation frame, when the tail picks up buffer changes. */
+const frame = () => act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+const rows = () => within(screen.getByRole("list", { name: "Log lines" })).getAllByRole("listitem");
+const scroller = () => screen.getByRole("region", { name: "Log lines, scrollable" });
+
+beforeEach(() => installScrollBox(600));
+
+describe("LogTail", () => {
+  test("waits for lines, then shows them oldest first at one row per line", async () => {
+    const buffer = new LogBuffer<LogEntry>();
+    render(<LogTail buffer={buffer} />);
+    expect(screen.getByText("Waiting for log lines…")).toBeInTheDocument();
+
+    buffer.push(line("boot ok"));
+    buffer.push(line("dma timeout", { level: "ERROR", source: "agent" }));
+    await frame();
+
+    const [first, second] = rows();
+    expect(first).toHaveTextContent("12:00:01.250drn-0001kernelINFOboot ok");
+    expect(second).toHaveTextContent("12:00:01.250drn-0001agentERRORdma timeout");
+    expect(second).toHaveAttribute("aria-posinset", "2");
+    expect(second).toHaveAttribute("aria-setsize", "2");
+    expect(second).toHaveStyle({ height: `${LOG_ROW_HEIGHT}px` });
+  });
+
+  test("colours each level, UNKNOWN muted", async () => {
+    const buffer = new LogBuffer<LogEntry>();
+    buffer.push(line("overheat", { level: "CRITICAL" }));
+    buffer.push(line("odd", { level: "UNKNOWN" }));
+    render(<LogTail buffer={buffer} />);
+    expect(screen.getByText("CRITICAL")).toHaveClass("text-status-critical", "font-semibold");
+    expect(screen.getByText("UNKNOWN")).toHaveClass("text-muted-foreground");
+  });
+
+  test("50,000 lines: the DOM never holds more than about 60 rows, the buffer never more than 5,000", async () => {
+    const buffer = new LogBuffer<LogEntry>();
+    render(<LogTail buffer={buffer} />);
+    let maxRows = 0;
+    for (let chunk = 0; chunk < 100; chunk++) {
+      for (let i = 0; i < 500; i++) buffer.push(line(`line ${chunk * 500 + i}`));
+      expect(buffer.size).toBeLessThanOrEqual(5000);
+      await frame();
+      maxRows = Math.max(maxRows, rows().length);
+    }
+    expect(buffer.size).toBe(5000);
+    expect(maxRows).toBeGreaterThan(20); // 600 px of 24 px rows
+    expect(maxRows).toBeLessThanOrEqual(60);
+    // Following the tail: the newest line is on screen, the oldest kept is not.
+    expect(screen.getByText("line 49999")).toBeInTheDocument();
+    expect(screen.queryByText("line 45000")).not.toBeInTheDocument();
+    expect(rows().at(-1)).toHaveAttribute("aria-posinset", "5000");
+  });
+
+  test("renders per frame, not per line, and not at all while nothing changed", async () => {
+    const buffer = new LogBuffer<LogEntry>();
+    let renders = 0;
+    render(
+      <Profiler id="tail" onRender={() => renders++}>
+        <LogTail buffer={buffer} />
+      </Profiler>,
+    );
+    // Let the virtualiser's own updates after a scroll (its "is scrolling"
+    // flag resets after 150 ms) finish before counting.
+    const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 200)));
+    for (let i = 0; i < 100; i++) buffer.push(line(`start ${i}`)); // more than fit, so each frame scrolls
+    await frame();
+    await settle();
+    /** Renders for lines arriving in one frame: the frame's own, plus the virtualiser's for the follow scroll. */
+    const rendersFor = async (lines: number) => {
+      const before = renders;
+      for (let i = 0; i < lines; i++) buffer.push(line(`l${i}`));
+      await frame();
+      await settle();
+      return renders - before;
+    };
+    // The tail renders once for the frame; the rest are the virtualiser's
+    // own updates for the scroll, which a long jump makes a few more of.
+    expect(await rendersFor(1)).toBeGreaterThanOrEqual(1);
+    expect(await rendersFor(1000)).toBeLessThanOrEqual(6); // a handful, not a thousand
+    await settle();
+    const idle = renders;
+    await frame();
+    await frame();
+    await frame();
+    expect(renders).toBe(idle);
+  });
+
+  test("scrolled up with the ring full, the lines on screen stay put as old lines drop out", async () => {
+    const buffer = new LogBuffer<LogEntry>(100);
+    render(<LogTail buffer={buffer} />);
+    for (let i = 0; i < 100; i++) buffer.push(line(`line ${i}`));
+    await frame();
+    act(() => {
+      scroller().scrollTop = 30 * LOG_ROW_HEIGHT; // line 30 at the top
+    });
+    await act(async () => {}); // the scroll event
+    for (let i = 100; i < 110; i++) buffer.push(line(`line ${i}`));
+    await frame();
+    expect(scroller().scrollTop).toBe(20 * LOG_ROW_HEIGHT); // line 30 is now index 20
+    expect(buffer.at(20)?.message).toBe("line 30");
+    expect(screen.getByText("line 30")).toBeInTheDocument();
+  });
+
+  test("does not follow while a row has focus, so the focused row stays", async () => {
+    const buffer = new LogBuffer<LogEntry>();
+    render(<LogTail buffer={buffer} />);
+    for (let i = 0; i < 100; i++) buffer.push(line(`line ${i}`));
+    await frame();
+    const bottom = scroller().scrollTop;
+    const button = screen.getByRole("button", { name: /line 99/ });
+    act(() => button.focus());
+    for (let i = 100; i < 150; i++) buffer.push(line(`line ${i}`));
+    await frame();
+    expect(scroller().scrollTop).toBe(bottom);
+    expect(button).toHaveFocus();
+
+    act(() => scroller().focus()); // the list itself, not a row: follow again
+    buffer.push(line("line 150"));
+    await frame();
+    expect(screen.getByText("line 150")).toBeInTheDocument();
+  });
+
+  test("stops following while scrolled up, and follows again back at the bottom", async () => {
+    const buffer = new LogBuffer<LogEntry>();
+    render(<LogTail buffer={buffer} />);
+    for (let i = 0; i < 200; i++) buffer.push(line(`line ${i}`));
+    await frame();
+    expect(screen.getByText("line 199")).toBeInTheDocument();
+
+    act(() => {
+      scroller().scrollTop = 0;
+    });
+    buffer.push(line("line 200"));
+    await frame();
+    expect(screen.getByText("line 0")).toBeInTheDocument();
+    expect(screen.queryByText("line 200")).not.toBeInTheDocument();
+
+    act(() => {
+      scroller().scrollTop = 1e9;
+    });
+    buffer.push(line("line 201"));
+    await frame();
+    expect(screen.getByText("line 201")).toBeInTheDocument();
+  });
+
+  test("a click on a row shows every field beside the list; a second click or Close hides it", async () => {
+    const user = userEvent.setup();
+    const buffer = new LogBuffer<LogEntry>();
+    buffer.push(line("dma timeout", { level: "ERROR", error_code: 17, flow_id: 4242, firmware_ver: "1.4.2", location: { lat: 52.370216, lon: 4.895168 } }));
+    buffer.push(line("plain"));
+    render(<LogTail buffer={buffer} />);
+
+    const [first, second] = rows().map((r) => within(r).getByRole("button"));
+    const grid = screen.getByRole("region").parentElement as HTMLElement;
+    expect(grid).not.toHaveClass("lg:grid-cols-[minmax(0,1fr)_20rem]"); // no empty column
+    await user.click(first);
+    expect(first).toHaveAttribute("aria-pressed", "true");
+    expect(grid).toHaveClass("lg:grid-cols-[minmax(0,1fr)_20rem]");
+    const panel = screen.getByRole("complementary", { name: "Log line" });
+    expect(within(panel).getByRole("heading", { name: "Log line" })).toHaveFocus();
+    expect(within(panel).getByText("No")).toBeInTheDocument(); // not late
+    for (const text of ["2026-12-08T12:00:01.250Z", "drn-0001", "b1", "kernel", "ERROR", "17", "4242", "1.4.2", "52.37022, 4.89517", "dma timeout"]) {
+      expect(within(panel).getAllByText(text).length).toBeGreaterThan(0);
+    }
+    await user.click(first);
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+
+    await user.click(second);
+    const other = screen.getByRole("complementary", { name: "Log line" });
+    expect(within(other).getAllByText("—")).toHaveLength(2); // no firmware, no location
+    await user.click(within(other).getByRole("button", { name: "Close details" }));
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+    expect(second).toHaveAttribute("aria-pressed", "false");
+    expect(scroller()).toHaveFocus(); // back to the list, not lost
+  });
+
+  test("Escape closes the details; other keys do not", async () => {
+    const user = userEvent.setup();
+    const buffer = new LogBuffer<LogEntry>();
+    buffer.push(line("late one", { late: true }));
+    render(<LogTail buffer={buffer} />);
+    await user.click(within(rows()[0]).getByRole("button"));
+    const panel = screen.getByRole("complementary");
+    expect(within(panel).getByText(/^Yes/)).toBeInTheDocument();
+    await user.keyboard("a");
+    expect(screen.getByRole("complementary")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+    expect(scroller()).toHaveFocus();
+  });
+
+  test("keeps the details of a line that has left the buffer", async () => {
+    const user = userEvent.setup();
+    const buffer = new LogBuffer<LogEntry>(2);
+    buffer.push(line("first"));
+    render(<LogTail buffer={buffer} />);
+    await user.click(within(rows()[0]).getByRole("button"));
+    buffer.push(line("second"));
+    buffer.push(line("third"));
+    await frame();
+    expect(screen.queryByRole("button", { name: /first/ })).not.toBeInTheDocument();
+    expect(within(screen.getByRole("complementary")).getByText("first")).toBeInTheDocument();
+  });
+
+  test("stops its frame loop when unmounted", async () => {
+    const buffer = new LogBuffer<LogEntry>();
+    const { unmount } = render(<LogTail buffer={buffer} />);
+    unmount();
+    buffer.push(line("after"));
+    await frame(); // would warn about an update on an unmounted component
+    expect(screen.queryByText("after")).not.toBeInTheDocument();
+  });
+
+  test("has no accessibility violations, with the details open", async () => {
+    const user = userEvent.setup();
+    const buffer = new LogBuffer<LogEntry>();
+    buffer.push(line("boot ok"));
+    const { container } = render(<LogTail buffer={buffer} />);
+    await user.click(within(rows()[0]).getByRole("button"));
+    expect(await axe(container)).toHaveNoViolations();
+  });
+});

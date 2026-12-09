@@ -1,16 +1,20 @@
 import { describe, expect, test } from "vitest";
 
-import { WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS, apiUrlFrom, liveSocketUrl, msFrom } from "./config";
+import { LOG_BUFFER_LINES, WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS, apiUrlFrom, intFrom, liveSocketUrl } from "./config";
 
-describe("msFrom", () => {
+describe("intFrom", () => {
   test("takes a positive whole number of milliseconds, else the default", () => {
-    expect(msFrom("250", 500)).toBe(250);
-    expect(msFrom(" 1000 ", 500)).toBe(1000);
-    for (const bad of [undefined, "", "0", "-5", "1.5", "soon"]) expect(msFrom(bad, 500)).toBe(500);
+    expect(intFrom("250", 500)).toBe(250);
+    expect(intFrom(" 1000 ", 500)).toBe(1000);
+    for (const bad of [undefined, "", "0", "-5", "1.5", "soon"]) expect(intFrom(bad, 500)).toBe(500);
   });
 
   test("the reconnect backoff defaults to 0.5 s and 10 s", () => {
     expect([WS_BACKOFF_MIN_MS, WS_BACKOFF_MAX_MS]).toEqual([500, 10_000]);
+  });
+
+  test("the log view keeps 5,000 lines by default", () => {
+    expect(LOG_BUFFER_LINES).toBe(5000);
   });
 });
 

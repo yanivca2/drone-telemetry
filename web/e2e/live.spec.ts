@@ -1,17 +1,16 @@
 import { expect, test } from "@playwright/test";
 
-// Needs the whole stack (make up): the simulated drone's kernel logs travel
-// through the agent and the server to this page. Other drones may be sending
-// too, so look for drn-0001's lines rather than assuming the newest is ours.
-test("dashboard shows kernel log lines arriving from the simulated drone", async ({ page }) => {
+import { recordLogLines } from "./logLines";
+
+// Needs the whole stack (make up): the simulated drones' kernel logs travel
+// through the agents and the server to this page. A row reads time, drone,
+// source, level and message run together, so "drn-0042kernel" marks one.
+test("dashboard shows kernel log lines arriving from the simulated drones", async ({ page }) => {
+  const recorded = await recordLogLines(page, /drn-\d+kernel/);
   await page.goto("/");
 
   await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
-  const ours = page
-    .getByRole("list", { name: "Log lines" })
-    .getByRole("listitem")
-    .filter({ hasText: "drn-0001" });
-  await expect(ours.first()).toBeVisible({ timeout: 30_000 });
+  await expect.poll(async () => (await recorded()).length, { message: "a kernel line", timeout: 30_000 }).toBeGreaterThan(0);
 });
 
 // E3.2: the drone model's values change every second. The dashboard shows a

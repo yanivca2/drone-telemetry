@@ -1,13 +1,13 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { Activity, type ReactNode, StrictMode } from "react";
-import { describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { LiveSocketProvider } from "@/lib/liveSocket";
 import { installFakeLiveServer } from "@/test/fakeLiveServer";
+import { installScrollBox } from "@/test/scrollBox";
 
-import { ConnectionBadge } from "./common/ConnectionBadge";
-import { LiveFeed } from "./LiveFeed";
-import { MAX_LINES } from "./useLiveFeed";
+import { ConnectionBadge } from "../common/ConnectionBadge";
+import { LiveLogView } from "./LiveLogView";
 
 const URL = "ws://localhost:8080/ws";
 
@@ -16,7 +16,7 @@ function logEvent(message: string, level = "INFO") {
   seq += 1;
   return {
     type: "event",
-    sub: "s1", // the feed subscribes to logs first
+    sub: "s1", // the view subscribes to logs first
     stream: "logs",
     seq,
     data: {
@@ -27,57 +27,41 @@ function logEvent(message: string, level = "INFO") {
 }
 
 
-/** The feed on the app's live socket, with the top bar's badge. */
-function withSocket(feed: ReactNode) {
+/** The view on the app's live socket, with the top bar's badge. */
+function withSocket(view: ReactNode) {
   return (
     <LiveSocketProvider url={URL}>
       <ConnectionBadge />
-      {feed}
+      {view}
     </LiveSocketProvider>
   );
 }
 
 async function renderLive() {
   const { server } = installFakeLiveServer(URL);
-  render(withSocket(<LiveFeed />));
+  render(withSocket(<LiveLogView />));
   await screen.findByText("Live");
   await waitFor(() => expect(server.received).toHaveLength(1));
   return server;
 }
 
-describe("LiveFeed", () => {
-  test("renders log lines from the socket, newest first", async () => {
+beforeEach(() => installScrollBox(600));
+
+const lines = () => within(screen.getByRole("list", { name: "Log lines" })).getAllByRole("listitem");
+
+describe("LiveLogView", () => {
+  test("renders log lines from the socket, oldest first", async () => {
     const server = await renderLive();
+    expect(screen.getByRole("heading", { name: "Live logs" })).toBeInTheDocument();
     expect(screen.getByText("Waiting for log lines…")).toBeInTheDocument();
 
     server.send(logEvent("boot ok"));
     server.send(logEvent("dma timeout", "ERROR"));
 
-    const list = await screen.findByRole("list", { name: "Log lines" });
-    await waitFor(() => expect(within(list).getAllByRole("listitem")).toHaveLength(2));
-    const [first, second] = within(list).getAllByRole("listitem");
-    expect(first).toHaveTextContent("12:00:01.250drn-0001ERRORdma timeout");
-    expect(second).toHaveTextContent("boot ok");
-  });
-
-  test("colours known levels with the status tokens and leaves unknown ones plain", async () => {
-    const server = await renderLive();
-    server.send(logEvent("overheat", "CRITICAL"));
-    server.send(logEvent("odd", "TRACE"));
-
-    expect(await screen.findByText("CRITICAL")).toHaveClass("text-status-critical", "font-semibold");
-    expect(await screen.findByText("TRACE")).toHaveClass("w-16", { exact: true });
-  });
-
-  test(`keeps only the newest ${MAX_LINES} lines`, async () => {
-    const server = await renderLive();
-    for (let i = 0; i < MAX_LINES + 25; i++) server.send(logEvent(`line ${i}`));
-
-    await screen.findByText(`line ${MAX_LINES + 24}`);
-    const list = screen.getByRole("list", { name: "Log lines" });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(MAX_LINES);
-    expect(screen.queryByText("line 24")).not.toBeInTheDocument();
-    expect(screen.getByText("line 25")).toBeInTheDocument();
+    await waitFor(() => expect(lines()).toHaveLength(2));
+    const [first, second] = lines();
+    expect(first).toHaveTextContent("boot ok");
+    expect(second).toHaveTextContent("12:00:01.250drn-0001kernelERRORdma timeout");
   });
 
   test("ignores messages it does not understand", async () => {
@@ -85,12 +69,12 @@ describe("LiveFeed", () => {
     server.send({ type: "resync", stream: "fleet" });
     server.send(logEvent("still works"));
     await screen.findByText("still works");
-    expect(within(screen.getByRole("list", { name: "Log lines" })).getAllByRole("listitem")).toHaveLength(1);
+    expect(lines()).toHaveLength(1);
   });
 
   test("subscribes to every drone's logs, and ends it when unmounted", async () => {
     const { server } = installFakeLiveServer(URL);
-    const { rerender } = render(withSocket(<LiveFeed />));
+    const { rerender } = render(withSocket(<LiveLogView />));
     await waitFor(() => expect(server.received).toEqual([{ type: "subscribe", sub: "s1", stream: "logs" }]));
     rerender(withSocket(null));
     await waitFor(() => expect(server.received.slice(1)).toEqual([{ type: "unsubscribe", sub: "s1" }]));
@@ -114,7 +98,7 @@ describe("LiveFeed", () => {
       <StrictMode>
         {withSocket(
           <Activity mode={mode}>
-            <LiveFeed />
+            <LiveLogView />
           </Activity>,
         )}
       </StrictMode>

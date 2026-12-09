@@ -248,6 +248,7 @@ Four containers start with one command, `docker compose up --build`. Health chec
 | `NEXT_PUBLIC_API_URL` | web | `http://localhost:8080` | Server address for the browser |
 | `NEXT_PUBLIC_WS_BACKOFF_MIN_MS` / `NEXT_PUBLIC_WS_BACKOFF_MAX_MS` | web | `500` / `10000` | The dashboard socket's reconnect backoff: first and longest wait |
 | `NEXT_PUBLIC_WS_IDLE_TIMEOUT_MS` | web | `30000` | Silence (no message, heartbeats included) after which the dashboard socket reconnects |
+| `NEXT_PUBLIC_LOG_BUFFER_LINES` | web | `5000` | Lines the live log view keeps in memory: its ring, and the second ring while paused |
 
 **Seed data.** On first start, the server loads a seed set: drones that are Nominal, Warning (an open alert) and Offline (seed-only, with no live simulator), 24 h of historical telemetry, and alerts in every state. The data layer doc lists the exact set.
 

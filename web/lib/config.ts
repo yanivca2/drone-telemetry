@@ -10,18 +10,24 @@ export const API_URL = apiUrlFrom(process.env.NEXT_PUBLIC_API_URL);
  * milliseconds (NEXT_PUBLIC_WS_BACKOFF_MIN_MS, NEXT_PUBLIC_WS_BACKOFF_MAX_MS;
  * inlined at build time like NEXT_PUBLIC_API_URL).
  */
-export const WS_BACKOFF_MIN_MS = msFrom(process.env.NEXT_PUBLIC_WS_BACKOFF_MIN_MS, 500);
-export const WS_BACKOFF_MAX_MS = msFrom(process.env.NEXT_PUBLIC_WS_BACKOFF_MAX_MS, 10_000);
+export const WS_BACKOFF_MIN_MS = intFrom(process.env.NEXT_PUBLIC_WS_BACKOFF_MIN_MS, 500);
+export const WS_BACKOFF_MAX_MS = intFrom(process.env.NEXT_PUBLIC_WS_BACKOFF_MAX_MS, 10_000);
 
 /**
  * How long the live socket waits without any message, heartbeats included
  * (the server sends one every WS_PING_INTERVAL, 15 s), before it takes the
  * connection for dead and reconnects (NEXT_PUBLIC_WS_IDLE_TIMEOUT_MS).
  */
-export const WS_IDLE_TIMEOUT_MS = msFrom(process.env.NEXT_PUBLIC_WS_IDLE_TIMEOUT_MS, 30_000);
+export const WS_IDLE_TIMEOUT_MS = intFrom(process.env.NEXT_PUBLIC_WS_IDLE_TIMEOUT_MS, 30_000);
 
-/** A positive whole number of milliseconds from value, or def if it is not one. */
-export function msFrom(value: string | undefined, def: number): number {
+/**
+ * How many lines the live log view keeps, in its ring and while paused
+ * (NEXT_PUBLIC_LOG_BUFFER_LINES; inlined at build time).
+ */
+export const LOG_BUFFER_LINES = intFrom(process.env.NEXT_PUBLIC_LOG_BUFFER_LINES, 5000);
+
+/** A positive whole number from value (milliseconds, lines), or def if it is not one. */
+export function intFrom(value: string | undefined, def: number): number {
   const n = Number(value?.trim() || NaN);
   return Number.isInteger(n) && n > 0 ? n : def;
 }

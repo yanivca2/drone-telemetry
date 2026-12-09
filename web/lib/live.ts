@@ -1,17 +1,10 @@
-/** A log line as the server streams it (stream "logs"). */
-export type LogLine = {
-  drone_id: string;
-  boot_id: string;
-  seq: number;
-  source: string;
-  level: string;
-  timestamp: string;
-  error_code: number;
-  flow_id: number;
-  message: string;
-  location?: { lat: number; lon: number };
-  firmware_ver?: string;
-};
+import type { components } from "./types";
+
+/** A log line as the server streams it (stream "logs") and stores it (GET /api/logs). */
+export type LogLine = components["schemas"]["LogLine"];
+
+/** A log line as the log view holds it, with an ID unique within the page for React keys. */
+export type LogEntry = LogLine & { id: number };
 
 /** A telemetry frame as the server streams it (stream "telemetry"). */
 export type TelemetryFrame = {
