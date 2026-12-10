@@ -509,7 +509,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   A `telemetry` stream that sends every accepted frame of one subscribed drone, late ones included, as the server design says. Each event carries `class: "current" | "stale" | "history"`, from the shard's classification; duplicates are never streamed. Today the shards publish only current and stale frames; publish history frames too, and make the v0 home page's telemetry card ignore `history` frames until the Inspector replaces it.
 
   *Done when:* a test subscribes to one drone and receives only that drone's frames, each with its class: a late frame arrives as `history`, a backlog frame as `stale`, and a duplicate not at all. *Commit:* `feat(stream): per-drone telemetry stream`
-- [ ] **E10.4 Inspector header, cards and alerts**
+- [x] **E10.4 Inspector header, cards and alerts**
 
   A header with drone ID, status pill, last seen, firmware, current location and boot ID. Metric cards for battery, motor temperature, signal, flight status and location, each turning amber or red while its rule is breached. Cards and header update only from `current` and `stale` frames of the `telemetry` stream (E10.3); a `stale` value is shown dimmed, with its age. Below them, the drone's open alerts with Acknowledge.
 

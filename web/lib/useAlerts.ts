@@ -127,7 +127,7 @@ export function useAlerts(fadeMs: number = ALERT_FADE_MS) {
   }, [qc]);
 
   // New alerts, for the live region: each one is a log entry of its own.
-  const [announcements, setAnnouncements] = useState<{ id: number; text: string }[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const announced = useRef(0);
 
   // Events reach the cache once per animation frame.
@@ -146,6 +146,7 @@ export function useAlerts(fadeMs: number = ALERT_FADE_MS) {
           ...list,
           ...opened.map((e) => ({
             id: ++announced.current,
+            droneId: e.drone_id,
             text: `New ${e.severity === "CRITICAL" ? "critical" : "warning"} alert: ${e.drone_id}, ${ruleLabel(e.rule)}`,
           })),
         ].slice(-maxAnnouncements),
@@ -243,8 +244,13 @@ export function useAlerts(fadeMs: number = ALERT_FADE_MS) {
 
   const alerts = useMemo(() => (feed.data ? [...feed.data.values()].sort(compareAlerts) : undefined), [feed.data]);
   const refetch = useCallback(() => void qc.invalidateQueries({ queryKey: alertKeys.open }), [qc]);
-  return { alerts, rules: rules.data, error: feed.error, refetch, pending, acknowledge, announcements };
+  const { refetch: refetchRulesQuery } = rules;
+  const refetchRules = useCallback(() => void refetchRulesQuery(), [refetchRulesQuery]);
+  return { alerts, rules: rules.data, rulesError: rules.error, refetchRules, error: feed.error, refetch, pending, acknowledge, announcements };
 }
+
+/** A new alert, for a live region: its drone, and words to announce. */
+export type Announcement = { id: number; droneId: string; text: string };
 
 /** How many announcements the live region keeps. */
 const maxAnnouncements = 5;

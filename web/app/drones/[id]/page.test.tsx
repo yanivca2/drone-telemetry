@@ -16,18 +16,21 @@ async function renderPage(id: string) {
   return act(async () => renderWithShell(<DronePage params={Promise.resolve({ id })} searchParams={Promise.resolve({})} />));
 }
 
-test("the drone page names the drone, shows its presence and command panel, and links back to the fleet", async () => {
+test("the drone page names the drone, shows its header, cards, alerts and command panel, and links back to the fleet", async () => {
   const { live } = await renderPage("drn-0001");
 
   expect(await screen.findByRole("heading", { level: 1, name: "drn-0001" })).toBeInTheDocument();
   expect(await screen.findByText("Online")).toBeInTheDocument();
   expect(await screen.findByText("No commands sent yet")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Back to the fleet" })).toHaveAttribute("href", "/");
-  // The drone's state and its commands, both on the one socket, filtered to it.
+  // The drone's state, frames and commands, on the one socket, filtered to
+  // it; alerts unfiltered, as the alert feed shares them.
   await waitFor(() =>
     expect((live.received as { stream: string; filter?: unknown }[]).map((m) => [m.stream, m.filter]).sort()).toEqual([
+      ["alerts", undefined],
       ["commands", { drone_id: "drn-0001" }],
       ["fleet", { drone_id: "drn-0001" }],
+      ["telemetry", { drone_id: "drn-0001" }],
     ]),
   );
   expect(await axe(document.body)).toHaveNoViolations();

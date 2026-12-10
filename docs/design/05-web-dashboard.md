@@ -132,7 +132,7 @@ Changing a server-side filter resubscribes, clears the buffer and backfills the 
 | Area | Content | Data |
 | --- | --- | --- |
 | Header | Drone ID, status pill, last seen ("3 s ago"), firmware, current location, boot ID | REST snapshot + `fleet` stream; location from `current` and `stale` telemetry frames |
-| Metric cards | Battery, motor temperature, signal, flight status, location. A card turns amber or red while its rule is breached. A value from a `stale` frame is shown dimmed, with its age | `telemetry` stream for this drone: `current` and `stale` frames only; a `history` frame never changes a card |
+| Metric cards | Battery, motor temperature, signal, flight status, location. A card turns amber (WARN) or red (CRITICAL) while its rule is breached, that is, while the drone has an open (Active or Acknowledged) alert of that rule, so the card follows the alert engine's thresholds, hysteresis and `for`; the severity is in words too ("Critical: motor overheat"). Before the first frame, and whenever the stream skipped frames (the snapshot is then reloaded), the cards show the newer of the live frame and the REST snapshot's latest. A value from a `stale` frame is shown dimmed, with its age | `telemetry` stream for this drone: `current` and `stale` frames only; a `history` frame never changes a card |
 | Drone alerts | This drone's open alerts, with Acknowledge | `alerts` stream, filtered |
 | Telemetry chart | Tabs for Temperature, Battery and Signal; ranges 15 min, 1 h, 6 h, 24 h; a dashed line at each alert threshold | REST history (bucketed); for the 15 min and 1 h ranges, live frames of every class inserted at their timestamp |
 | Command panel | Send commands and watch them progress (next section) | REST + `commands` stream |
