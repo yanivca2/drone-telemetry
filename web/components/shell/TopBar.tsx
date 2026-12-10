@@ -1,7 +1,9 @@
-import { Plane } from "lucide-react";
+import { LoaderCircle, Plane } from "lucide-react";
 import Link from "next/link";
+import { Suspense } from "react";
 
 import { LiveBadge } from "@/components/common/LiveBadge";
+import { Badge } from "@/components/ui/badge";
 
 import { CommandMenu } from "./CommandMenu";
 import { HealthBanner } from "./HealthBanner";
@@ -22,7 +24,17 @@ export function TopBar() {
           Drone Fleet
         </Link>
         <CommandMenu />
-        <LiveBadge />
+        {/* The badge reads the clock, which the server's render cannot: it renders in the browser, behind its connecting state. */}
+        <Suspense
+          fallback={
+            <Badge role="status" aria-label="Connection" variant="outline" className="h-7 gap-1.5 rounded-md text-muted-foreground">
+              <LoaderCircle aria-hidden="true" className="animate-spin" />
+              Connecting…
+            </Badge>
+          }
+        >
+          <LiveBadge />
+        </Suspense>
         <ThemeToggle />
       </div>
       <HealthBanner />
