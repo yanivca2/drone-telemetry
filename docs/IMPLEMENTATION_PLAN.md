@@ -610,7 +610,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `/healthz` and `/readyz` (database, shards, writer lag) drive the Compose health checks. Logs are structured JSON from `log/slog`. `pprof` listens on `:6060`, which is not published outside Docker.
 
   *Done when:* `/readyz` turns degraded when PostgreSQL is stopped. *Commit:* `feat(obs): health checks, structured logs and pprof`
-- [ ] **E13.3 Browser end-to-end test**
+- [x] **E13.3 Browser end-to-end test**
 
   A Playwright test (set up in E0.8) against the Compose stack: the counts appear, an alert is acknowledged, and Return to Base reaches Completed. CI runs it on every push to `main`.
 
