@@ -266,9 +266,6 @@ func (a *Agent) BootID() string { return a.bootID }
 // Dropped is the number of logs and frames the rings have dropped.
 func (a *Agent) Dropped() int64 { return a.bufs.droppedTotal() }
 
-// DroppedLogs is the number of logs the rings have dropped, per level.
-func (a *Agent) DroppedLogs() map[string]int64 { return a.bufs.droppedLogs() }
-
 // Backlog says what the agent holds and, per level, how many logs were
 // logged, sent and dropped, all at one moment.
 func (a *Agent) Backlog() Backlog { return a.bufs.backlog() }
@@ -303,7 +300,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		wg.Go(func() { a.commandLoop(ctx) })
 		wg.Go(func() { a.reportLoop(ctx) })
 	}
-	a.log.Info("agent started", "boot_id", a.bootID, "socket", a.cfg.SocketPath)
+	attrs := []any{"boot_id", a.bootID}
+	if a.cfg.SocketPath != "" { // a KernelSource has no socket
+		attrs = append(attrs, "socket", a.cfg.SocketPath)
+	}
+	a.log.Info("agent started", attrs...)
 	a.kernelLoop(ctx)
 	cancel()
 	wg.Wait()

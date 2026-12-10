@@ -158,7 +158,10 @@ type DroneCounters struct {
 	FramesSent    int64 `json:"frames_sent"`
 	Dropped       int64 `json:"dropped"`
 	UnknownLevels int64 `json:"unknown_levels"`
-	Revives       int   `json:"revives"`
+	// ReportsDropped counts command reports the agent let go unconfirmed
+	// because its outbox (COMMAND_OUTBOX_SIZE) was full.
+	ReportsDropped int64 `json:"reports_dropped"`
+	Revives        int   `json:"revives"`
 	// Chaos counts the faults the flaky scenario's network has caused, over
 	// the fleet's life.
 	Chaos ChaosCounters `json:"chaos"`
@@ -475,7 +478,7 @@ func (d *fleetDrone) info() DroneInfo {
 	if a := d.agent; a != nil {
 		i.BootID = a.BootID()
 		i.Counters.LogsSent, i.Counters.FramesSent = a.LogsSent(), a.FramesSent()
-		i.Counters.Dropped, i.Counters.UnknownLevels = a.Dropped(), a.UnknownLevels()
+		i.Counters.Dropped, i.Counters.UnknownLevels, i.Counters.ReportsDropped = a.Dropped(), a.UnknownLevels(), a.ReportsDropped()
 		bl := a.Backlog()
 		i.Counters.Buffered, i.Counters.BufferedHigh, i.Counters.InFlight, i.Counters.Levels = bl.Buffered, bl.BufferedHigh, bl.InFlight, bl.Levels
 	}

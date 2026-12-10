@@ -113,6 +113,9 @@ func TestControlListsKillsAndRevivesDrones(t *testing.T) {
 		return true
 	})
 	before := h.list(t)["drn-0002"]
+	if before.Counters.ReportsDropped != 0 {
+		t.Fatalf("a drone with no commands dropped %d reports", before.Counters.ReportsDropped)
+	}
 	// The flight status is the model's, one of its four.
 	if len(h.list(t)) != 3 || before.State != StateRunning || before.Kernel != "go" || before.Scenario != "nominal" ||
 		!slices.Contains([]string{contract.StatusIdle, contract.StatusFlying, contract.StatusReturning, contract.StatusCharging}, before.FlightStatus) ||

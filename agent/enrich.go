@@ -53,10 +53,3 @@ func (e *enricher) frame(f contract.TelemetryFrame, put func(contract.TelemetryF
 	e.frameSeq++
 	put(f)
 }
-
-// nextSeqs returns the seq the next log and the next frame will get.
-func (e *enricher) nextSeqs() (logSeq, frameSeq int64) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.logSeq, e.frameSeq
-}

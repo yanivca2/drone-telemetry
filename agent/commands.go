@@ -261,7 +261,8 @@ func (o *outbox) push(r contract.CommandReport) {
 	if !slices.ContainsFunc(o.pending, func(p contract.CommandReport) bool { return sameReport(p, r) }) {
 		o.pending = append(o.pending, r)
 		if len(o.pending) > o.size {
-			o.pending = slices.Delete(o.pending, o.evictee(), o.evictee()+1)
+			i := o.evictee()
+			o.pending = slices.Delete(o.pending, i, i+1)
 			o.dropped++
 		}
 	}

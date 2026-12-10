@@ -46,7 +46,7 @@ type DroneConfig struct {
 	GoKernel bool
 	// KernelRate is KERNEL_LOG_RATE, the drone's average kernel events per
 	// second: the Go emitter's rate, and {rate} in GeneratorCmd. Zero means
-	// the generators' default, 5.
+	// the generators' default, 1.
 	KernelRate float64
 	// SocketDir holds the drones' kernel sockets, named <drone_id>.sock.
 	SocketDir string

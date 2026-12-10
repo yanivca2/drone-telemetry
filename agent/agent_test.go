@@ -640,7 +640,7 @@ func TestAgentCountsRefusedDebugWithoutUsingASeq(t *testing.T) {
 	}
 	a.enqueueLog(&Event{Level: contract.LevelDebug}) // the ring is 75% full: refused
 	a.enqueueLog(&Event{Level: contract.LevelWarn})
-	if got := a.DroppedLogs(); a.Dropped() != 1 || got[contract.LevelDebug] != 1 {
+	if got := a.Backlog().Levels; a.Dropped() != 1 || got[contract.LevelDebug].Dropped != 1 {
 		t.Fatalf("dropped %d, per level %v; want one DEBUG", a.Dropped(), got)
 	}
 	logs := decodeItems(t, a.bufs.low.items())
@@ -686,8 +686,8 @@ func TestAgentReportsHighPriorityOverwrites(t *testing.T) {
 	if got := report(); got != "high-priority buffer full: 3 oldest entries overwritten" {
 		t.Fatalf("waiting report changed to %q", got)
 	}
-	if n := a.bufs.high.count(); n != 2 || a.DroppedLogs()[contract.LevelError] != 7 || a.DroppedLogs()[contract.LevelCritical] != 0 {
-		t.Fatalf("high ring holds %d; dropped %v", n, a.DroppedLogs())
+	if n, levels := a.bufs.high.count(), a.Backlog().Levels; n != 2 || levels[contract.LevelError].Dropped != 7 || levels[contract.LevelCritical].Dropped != 0 {
+		t.Fatalf("high ring holds %d; dropped %v", n, levels)
 	}
 
 	// The next batch starts with the report; once it is sent, the overwrites
@@ -708,8 +708,8 @@ func TestAgentReportsHighPriorityOverwrites(t *testing.T) {
 	// A rejected batch drops the report like any other item.
 	tk = a.bufs.take(1, 1<<20)
 	a.bufs.settle(tk, false)
-	if report() != "" || a.DroppedLogs()[contract.LevelCritical] != 1 {
-		t.Fatalf("rejected report: slot %q, dropped %v", report(), a.DroppedLogs())
+	if report() != "" || a.Backlog().Levels[contract.LevelCritical].Dropped != 1 {
+		t.Fatalf("rejected report: slot %q, dropped %v", report(), a.Backlog().Levels)
 	}
 }
 

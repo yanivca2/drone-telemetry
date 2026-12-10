@@ -9,6 +9,13 @@ import (
 	"drone-telemetry/internal/contract"
 )
 
+// nextSeqs returns the seq the next log and the next frame will get.
+func (e *enricher) nextSeqs() (logSeq, frameSeq int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.logSeq, e.frameSeq
+}
+
 // Any mix of logs, frames and moves numbers each stream from 0 without gaps,
 // in the order items are handed on, and every log carries the latest location.
 // A log the buffers refuse leaves no gap.

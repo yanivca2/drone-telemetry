@@ -152,9 +152,9 @@ func (g *Generator) newFlow(n uint32) {
 	g.flowLeft = n
 }
 
-// ModeAt returns the mode at now; an episode or storm that has run its
+// modeAt returns the mode at now; an episode or storm that has run its
 // course ends here.
-func (g *Generator) ModeAt(now time.Duration) Mode {
+func (g *Generator) modeAt(now time.Duration) Mode {
 	if g.mode != ModeNormal && now >= g.modeUntil {
 		g.mode = ModeNormal
 		g.flowLeft = 0 // the episode's flow ends with it
@@ -169,7 +169,7 @@ func (g *Generator) SetMode(m Mode, now time.Duration) {
 	switch m {
 	case ModeNormal:
 		g.modeUntil = now
-		g.ModeAt(now)
+		g.modeAt(now)
 	case ModeError:
 		g.mode, g.modeUntil = ModeError, now+errorEpisode
 		g.newFlow(maxEpisodeFlowLen) // one failing operation: the whole episode shares a flow
@@ -199,7 +199,7 @@ func (g *Generator) pickLevel(m Mode) int {
 // wall is its timestamp, now decides the mode. Padding and unused message
 // bytes are zeroed.
 func (g *Generator) Next(now time.Duration, wall time.Time, rec []byte) {
-	mode := g.ModeAt(now)
+	mode := g.modeAt(now)
 	if g.flowLeft == 0 {
 		g.newFlow(1 + g.rng.below(maxFlowLen))
 	}
@@ -233,7 +233,7 @@ func (g *Generator) Next(now time.Duration, wall time.Time, rec []byte) {
 // [0.5, 1.5) of the mode's mean interval.
 func (g *Generator) Interval(now time.Duration) time.Duration {
 	rate := g.rate
-	switch g.ModeAt(now) {
+	switch g.modeAt(now) {
 	case ModeError:
 		rate *= errorRateFactor
 	case ModeStorm:

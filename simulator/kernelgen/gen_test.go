@@ -91,7 +91,7 @@ func TestRecordsDecodeLikeTheCGoldenRecords(t *testing.T) {
 
 func TestModes(t *testing.T) {
 	g := New(1, 10)
-	if m := g.ModeAt(0); m != ModeNormal {
+	if m := g.modeAt(0); m != ModeNormal {
 		t.Fatalf("starts in mode %d", m)
 	}
 	rec := make([]byte, kernelabi.RecordSize)
@@ -108,14 +108,14 @@ func TestModes(t *testing.T) {
 	if d := meanInterval(g, time.Second); d < 40*time.Millisecond || d > 60*time.Millisecond {
 		t.Fatalf("mean interval in an error episode = %v, want about 50ms", d)
 	}
-	if m := g.ModeAt(6 * time.Second); m != ModeNormal || g.flowLeft != 0 {
+	if m := g.modeAt(6 * time.Second); m != ModeNormal || g.flowLeft != 0 {
 		t.Fatalf("after 5 s: mode %d, flow left %d", m, g.flowLeft)
 	}
 
 	// A storm replaces an episode and multiplies the rate by 250 for 10 s.
 	g.SetMode(ModeError, 7*time.Second)
 	g.SetMode(ModeStorm, 7*time.Second)
-	if g.flowLeft != 0 || g.ModeAt(16*time.Second) != ModeStorm {
+	if g.flowLeft != 0 || g.modeAt(16*time.Second) != ModeStorm {
 		t.Fatalf("storm: flow left %d, mode %d", g.flowLeft, g.mode)
 	}
 	if d := meanInterval(g, 8*time.Second); d < 320*time.Microsecond || d > 480*time.Microsecond {
@@ -123,7 +123,7 @@ func TestModes(t *testing.T) {
 	}
 	// Normal ends it early.
 	g.SetMode(ModeNormal, 9*time.Second)
-	if g.ModeAt(9*time.Second) != ModeNormal {
+	if g.modeAt(9*time.Second) != ModeNormal {
 		t.Fatal("normal did not end the storm")
 	}
 	if d := meanInterval(g, 9*time.Second); d < 80*time.Millisecond || d > 120*time.Millisecond {
