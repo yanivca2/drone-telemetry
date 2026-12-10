@@ -129,5 +129,5 @@ const AlertBlock = memo(function AlertBlock({ alert: a, rules, acking, onAcknowl
 
 /** How long the alert has been open, ticking on its own. */
 function Age({ at, critical }: { at: string; critical: boolean }) {
-  return <span className={cn("text-xs tabular-nums", critical ? "text-status-critical/80" : "text-status-warning/80")}>{agoShort(at, useNow())}</span>;
+  return <span className={cn("text-xs tabular-nums", critical ? "text-status-critical" : "text-status-warning")}>{agoShort(at, useNow())}</span>;
 }

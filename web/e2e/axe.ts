@@ -12,3 +12,12 @@ export const FADING_ALERT = 'li[data-status="RESOLVED"][style*="alert-fade"]';
 export function axeScan(page: Page): AxeBuilder {
   return new AxeBuilder({ page }).exclude(FADING_ALERT);
 }
+
+/**
+ * The scan's violations as one line each, "rule: impact, element", so a failing
+ * check says what to fix rather than printing a bare array.
+ */
+export async function axeViolations(page: Page): Promise<string[]> {
+  const { violations } = await axeScan(page).analyze();
+  return violations.flatMap((v) => v.nodes.map((n) => `${v.id} (${v.impact}): ${n.target.join(" ")} ${n.failureSummary?.split("\n")[1]?.trim() ?? ""}`));
+}

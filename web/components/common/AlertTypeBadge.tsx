@@ -19,7 +19,7 @@ export function AlertTypeBadge({ rule, severity, more = 0, className }: { rule?:
   return (
     <Badge variant="outline" data-severity={severity} className={cn("rounded-md", severityTint[severity], className)}>
       {rule ? alertTypeShort(rule) : word}
-      {more > 0 && <span className="opacity-80">+{more}</span>}
+      {more > 0 && <span>+{more}</span>}
       {rule && <span className="sr-only">, {word.toLowerCase()}</span>}
     </Badge>
   );

@@ -20,7 +20,7 @@ const drones: DroneState[] = [
   { kind: "drone", drone_id: "drn-0042", status: "ONLINE", battery_pct: 63.2, motor_temp_c: 58.1, open_alerts: 1, worst_severity: "CRITICAL", last_seen_at: "2026-12-09T10:00:29Z", version: "v" },
 ];
 
-const trigger = () => screen.getByRole("button", { name: "Search drones…" });
+const trigger = () => screen.getByRole("button", { name: /^Search drones…/ });
 const box = () => screen.getByRole("combobox", { name: "Search drones" });
 const results = () => screen.getByRole("listbox", { name: "Results" });
 const options = () => within(results()).getAllByRole("option");

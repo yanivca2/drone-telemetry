@@ -12,7 +12,7 @@ describe("AppShell", () => {
 
     const bar = screen.getByRole("banner");
     expect(within(bar).getByRole("link", { name: "Drone Fleet" })).toHaveAttribute("href", "/");
-    expect(within(bar).getByRole("button", { name: "Search drones…" })).toHaveTextContent("Search drones…⌘K");
+    expect(within(bar).getByRole("button", { name: /^Search drones…/ })).toHaveAttribute("aria-keyshortcuts", "Meta+K Control+K");
     expect(within(bar).getByRole("button", { name: "Search drones" })).toHaveClass("md:hidden"); // the phone's icon button
     expect(within(bar).getByRole("status", { name: "Connection" })).toHaveTextContent("Connecting…");
     expect(within(bar).getByRole("button", { name: "Light theme" })).toBeInTheDocument();
@@ -27,7 +27,7 @@ describe("AppShell", () => {
     await user.tab();
     expect(screen.getByRole("link", { name: "Drone Fleet" })).toHaveFocus();
     await user.tab();
-    expect(screen.getByRole("button", { name: "Search drones…" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: /^Search drones…/ })).toHaveFocus();
     await user.tab();
     expect(screen.getByRole("button", { name: "Search drones" })).toHaveFocus(); // hidden by CSS on a desktop, which jsdom does not apply
     await user.tab();

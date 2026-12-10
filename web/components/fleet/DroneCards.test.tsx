@@ -29,6 +29,7 @@ describe("DroneCards", () => {
     expect(screen.getByText("3 of 1,010")).toBeInTheDocument();
     const [first, second, third] = cards();
     expect(first).toHaveTextContent("drn-0001Overheat+1, criticalOnline · 1 s82%▲ critical, 93.3 °C");
+    expect(screen.getByRole("button", { name: /^Sort: Alerts.*descending; change the order$/ })).toBeInTheDocument();
     expect(within(first).getByRole("progressbar", { name: "Battery" })).toBeInTheDocument();
     // Offline: the age amber, the last battery reading as text, no temperature. Its alert is not in the feed yet: the severity stands in.
     expect(second).toHaveTextContent("drn-0002WarningOffline · 14 min22% (last)—");

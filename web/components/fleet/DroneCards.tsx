@@ -65,8 +65,9 @@ export function DroneCards({ drones, total, alertsByDrone, rules, filters, onFil
           </Badge>
         ))}
         <span className="flex-1 text-[13px] text-muted-foreground tabular-nums">{total === undefined ? `${n(drones.length)} shown` : `${n(drones.length)} of ${n(total)}`}</span>
-        <Button variant="outline" size="sm" className="h-9" aria-label={`Sort: ${label}, ${sort.dir === "desc" ? "descending" : "ascending"}. Change the order`} onClick={() => setSortIndex((i) => (i + 1) % cardSorts.length)}>
+        <Button variant="outline" size="sm" className="h-9" onClick={() => setSortIndex((i) => (i + 1) % cardSorts.length)}>
           Sort: {label} {sort.dir === "desc" ? <ArrowDown aria-hidden="true" /> : <ArrowUp aria-hidden="true" />}
+          <span className="sr-only">{sort.dir === "desc" ? "descending" : "ascending"}; change the order</span>
         </Button>
       </div>
       {drones.length === 0 ? (

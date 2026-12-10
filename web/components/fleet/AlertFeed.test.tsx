@@ -58,7 +58,7 @@ async function renderFeed(fadeMs = 5000) {
 const list = () => screen.getByRole("list", { name: "Open alerts" });
 const row = (name: string) => within(list()).getByRole("listitem", { name });
 const rows = () => within(list()).getAllByRole("listitem", { name: /^drn-/ });
-const groups = () => within(list()).getAllByRole("button", { name: /, \d+ alerts?$/ }).map((b) => b.getAttribute("aria-label"));
+const groups = () => within(list()).getAllByRole("button", { name: /^[A-Z].* \d+ alerts?$/ }).map((b) => b.getAttribute("aria-label"));
 const ackButton = (name: string) => screen.getByRole("button", { name: `Acknowledge ${name}` });
 
 // Toasts live in sonner's module state: clear them between tests.
@@ -87,7 +87,7 @@ describe("AlertFeedView", () => {
       expect(screen.getByRole("heading", { name: "Alerts" })).toBeInTheDocument();
       expect(screen.getByText("4 open")).toBeInTheDocument();
       // Groups: critical first, then the warning types by name.
-      expect(groups()).toEqual(["Motor overheat, 2 alerts", "Low battery, 1 alert", "Weak signal, 1 alert"]);
+      expect(groups()).toEqual(["Motor overheat 2 alerts", "Low battery 1 alert", "Weak signal 1 alert"]);
       expect(rows().map((li) => li.getAttribute("aria-label"))).toEqual(["drn-0001 motor overheat", "drn-0002 motor overheat", "drn-0003 low battery", "drn-0004 weak signal"]);
       expect(within(list()).getByRole("list", { name: "Motor overheat alerts" })).toBeInTheDocument();
 
@@ -111,7 +111,7 @@ describe("AlertFeedView", () => {
       expect(within(old).getByText("6 min")).toHaveClass("text-status-warning");
       expect(within(old).getByText("14.5%")).toHaveClass("text-status-warning");
       expect(within(old).getByRole("link", { name: "drn-0003" })).toHaveAttribute("href", "/drones/drn-0003");
-      expect(within(screen.getByRole("list", { name: "Weak signal alerts" }).closest("li")!).getByText("Warning")).toBeInTheDocument();
+      expect(within(screen.getByRole("list", { name: "Weak signal alerts" }).closest("li")!).getByText("Warning")).toBeInTheDocument(); // the group's severity badge
     } finally {
       vi.useRealTimers();
     }
@@ -137,12 +137,12 @@ describe("AlertFeedView", () => {
     const { acked } = serve(() => [alert("a1", { version: v(1) }), alert("a2", { drone_id: "drn-0002", version: v(1) }), alert("a3", { drone_id: "drn-0003", version: v(1), status: "ACKNOWLEDGED" }), alert("a4", { rule: "low_battery", severity: "WARN", version: v(1) })]);
     await renderFeed();
     await screen.findByRole("list", { name: "Open alerts" });
-    expect(screen.getAllByRole("button", { name: /^Acknowledge all/ })).toHaveLength(2);
-    await userEvent.click(screen.getByRole("button", { name: "Acknowledge all motor overheat alerts" }));
+    expect(screen.getAllByRole("button", { name: /^Ack all/ })).toHaveLength(2);
+    await userEvent.click(screen.getByRole("button", { name: "Ack all motor overheat alerts" }));
     await waitFor(() => expect(acked.sort()).toEqual(["a1", "a2"]));
     expect(await screen.findByText("2 alerts acknowledged")).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Acknowledge all motor overheat alerts" })).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: "Acknowledge all low battery alerts" })).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Ack all motor overheat alerts" })).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "Ack all low battery alerts" })).toBeInTheDocument();
   });
 
   test("selecting rows brings up a bar that acknowledges them together; an alert acknowledged meanwhile drops out of the selection", async () => {
@@ -182,7 +182,7 @@ describe("AlertFeedView", () => {
     serve(() => [alert("a1"), alert("a2", { rule: "low_battery", severity: "WARN" })]);
     await renderFeed();
     await screen.findByRole("list", { name: "Open alerts" });
-    const header = screen.getByRole("button", { name: "Motor overheat, 1 alert" });
+    const header = screen.getByRole("button", { name: "Motor overheat 1 alert" });
     expect(header).toHaveAttribute("aria-expanded", "true");
     await userEvent.click(header);
     expect(header).toHaveAttribute("aria-expanded", "false");
@@ -203,13 +203,13 @@ describe("AlertFeedView", () => {
     await screen.findByRole("list", { name: "Open alerts" });
     const select = screen.getByRole("combobox", { name: "Sort alerts" });
     expect(select).toHaveTextContent("Severity");
-    expect(groups()).toEqual(["Motor overheat, 2 alerts", "Low battery, 1 alert"]);
+    expect(groups()).toEqual(["Motor overheat 2 alerts", "Low battery 1 alert"]);
     expect(rows().map((r) => r.getAttribute("aria-label"))).toEqual(["drn-0001 motor overheat", "drn-0003 motor overheat", "drn-0002 low battery"]);
 
     await user.click(select);
     await user.click(await screen.findByRole("option", { name: "Age" }));
     expect(select).toHaveTextContent("Age");
-    expect(groups()).toEqual(["Low battery, 1 alert", "Motor overheat, 2 alerts"]); // the group with the oldest alert first
+    expect(groups()).toEqual(["Low battery 1 alert", "Motor overheat 2 alerts"]); // the group with the oldest alert first
     expect(rows().map((r) => r.getAttribute("aria-label"))).toEqual(["drn-0002 low battery", "drn-0003 motor overheat", "drn-0001 motor overheat"]); // oldest first
   });
 

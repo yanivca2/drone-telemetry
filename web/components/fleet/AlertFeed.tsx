@@ -236,20 +236,17 @@ function Group({
       <Collapsible open={open} onOpenChange={setOpen}>
         <div className="flex min-h-[44px] items-center gap-2 border-t bg-muted/40 py-1.5 pr-2 pl-2.5 md:min-h-10 md:pr-3.5">
           <CollapsibleTrigger asChild>
-            <button
-              type="button"
-              className="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-md text-left focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none"
-              aria-label={`${g.name}, ${n(g.alerts.length)} ${g.alerts.length === 1 ? "alert" : "alerts"}`}
-            >
-              <ChevronRight aria-hidden="true" className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
-              <SeverityBadge severity={g.severity} />
-              <span className="truncate text-[13px] font-semibold md:text-sm">
-                {g.name} <span className="font-normal text-muted-foreground tabular-nums">{n(g.alerts.length)}</span>
-              </span>
+            {/* One text node names the group ("Motor overheat 2 alerts"), so every reader hears the same thing. */}
+            <button type="button" aria-label={`${g.name} ${n(g.alerts.length)} ${g.alerts.length === 1 ? "alert" : "alerts"}`} className="flex size-9 shrink-0 items-center justify-center rounded-md focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none">
+              <ChevronRight aria-hidden="true" className={cn("size-3.5 text-muted-foreground transition-transform", open && "rotate-90")} />
             </button>
           </CollapsibleTrigger>
+          <SeverityBadge severity={g.severity} />
+          <span className="min-w-0 flex-1 truncate text-[13px] font-semibold md:text-sm">
+            {g.name} <span className="font-normal text-muted-foreground tabular-nums">{n(g.alerts.length)}</span>
+          </span>
           {activeOnes.length > 0 && (
-            <Button size="sm" variant="outline" className="h-11 text-xs md:h-7" onClick={() => void onAcknowledgeAll(activeOnes)} aria-label={`Acknowledge all ${g.name.toLowerCase()} alerts`}>
+            <Button size="sm" variant="outline" className="h-11 text-xs md:h-7" aria-label={`Ack all ${g.name.toLowerCase()} alerts`} onClick={() => void onAcknowledgeAll(activeOnes)}>
               Ack all
             </Button>
           )}

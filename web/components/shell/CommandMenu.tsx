@@ -68,10 +68,10 @@ export function CommandMenu() {
   }, []);
   return (
     <>
-      <Button variant="outline" aria-label="Search drones…" aria-keyshortcuts="Meta+K Control+K" onClick={() => setOpen(true)} className="hidden h-9 w-[300px] justify-start gap-2 px-2.5 font-normal text-muted-foreground md:inline-flex">
+      <Button variant="outline" aria-keyshortcuts="Meta+K Control+K" onClick={() => setOpen(true)} className="hidden h-9 w-[300px] justify-start gap-2 px-2.5 font-normal text-muted-foreground md:inline-flex">
         <Search aria-hidden="true" className="size-[15px]" />
         <span className="flex-1 text-left">Search drones…</span>
-        <Kbd aria-hidden="true">⌘K</Kbd>
+        <Kbd>⌘K</Kbd>
       </Button>
       <Button variant="ghost" size="icon" aria-label="Search drones" onClick={() => setOpen(true)} className="size-11 md:hidden">
         <Search aria-hidden="true" className="size-[18px]" />

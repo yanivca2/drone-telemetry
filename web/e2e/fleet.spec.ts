@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { axeScan } from "./axe";
+import { axeViolations } from "./axe";
 
 // Needs the whole stack (make up) with its simulated fleet (DRONE_COUNT,
 // 1,000 by default).
@@ -96,8 +96,7 @@ for (const width of [375, 768, 1440]) {
     }
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(0);
-    const results = await axeScan(page).analyze();
-    expect(results.violations).toEqual([]);
+    expect(await axeViolations(page)).toEqual([]);
   });
 }
 

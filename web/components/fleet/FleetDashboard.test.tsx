@@ -216,8 +216,7 @@ describe("FleetDashboard", () => {
         </main>,
       );
       const tabs = await screen.findByRole("tablist", { name: "Sections" });
-      await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Alerts: 1 open" })).toHaveAttribute("aria-selected", "true"));
-      expect(within(tabs).getByRole("tab", { name: "Alerts: 1 open" })).toHaveTextContent("Alerts1");
+      await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Alerts 1" })).toHaveAttribute("aria-selected", "true"));
       expect(await screen.findByRole("listitem", { name: "drn-0001 motor overheat" })).toBeInTheDocument();
       expect(screen.queryByRole("table")).not.toBeInTheDocument();
       expect(screen.queryByRole("region", { name: "Logs" })).not.toBeInTheDocument(); // only the shown tab is mounted

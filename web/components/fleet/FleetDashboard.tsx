@@ -122,8 +122,8 @@ export function FleetDashboard() {
       ) : (
         <Tabs defaultValue="alerts" className="gap-4">
           <TabsList aria-label="Sections" className="grid h-auto w-full grid-cols-3 rounded-[10px] p-1">
-            <TabsTrigger value="alerts" className="h-[38px] text-sm" aria-label={open === undefined ? "Alerts" : `Alerts: ${open.toLocaleString("en-US")} open`}>
-              Alerts{open !== undefined && <span className="ml-1 tabular-nums">{open.toLocaleString("en-US")}</span>}
+            <TabsTrigger value="alerts" className="h-[38px] text-sm tabular-nums">
+              {open === undefined ? "Alerts" : `Alerts ${open.toLocaleString("en-US")}`}
             </TabsTrigger>
             <TabsTrigger value="drones" className="h-[38px] text-sm">
               Drones

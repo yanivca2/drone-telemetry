@@ -2,7 +2,7 @@ import { expect, type Page, test } from "@playwright/test";
 
 import type { Alert, Command, DroneState, FleetSummary } from "../lib/api";
 import { testRules } from "../test/msw/handlers";
-import { axeScan } from "./axe";
+import { axeViolations } from "./axe";
 
 /**
  * Screenshot tests of the Fleet Dashboard and the Drone Inspector at phone,
@@ -137,7 +137,7 @@ for (const { name, width, height } of widths) {
       if (width < 768) await expect(page.getByRole("tab", { name: "Drones" })).toBeVisible();
       else await expect(page.getByRole("link", { name: "drn-9002" })).toBeVisible();
       await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live");
-      expect((await axeScan(page).analyze()).violations).toEqual([]);
+      expect(await axeViolations(page)).toEqual([]);
       await expect(page).toHaveScreenshot(`fleet-${name}.png`, {
         fullPage: true,
         mask: [page.getByRole("region", { name: "Logs" })],
@@ -155,7 +155,7 @@ for (const { name, width, height } of widths) {
       // The command history sits in the Commands tab on a phone.
       if (width < 768) await expect(page.getByRole("tab", { name: "Commands" })).toBeVisible();
       else await expect(page.getByText("already charging at base")).toBeVisible();
-      expect((await axeScan(page).analyze()).violations).toEqual([]);
+      expect(await axeViolations(page)).toEqual([]);
       await expect(page).toHaveScreenshot(`inspector-${name}.png`, {
         fullPage: true,
         mask: [page.getByRole("region", { name: "Logs" })],
