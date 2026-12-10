@@ -179,7 +179,7 @@ func TestShipperFlushesAtMaxBytes(t *testing.T) {
 	loc := idleSensors.Location
 	one, err := json.Marshal(contract.LogEntry{ // as the agent encodes logs seq 1–4
 		Seq: 1, Source: contract.SourceKernel, Level: contract.LevelInfo, Message: long,
-		Timestamp: contract.NewTimestamp(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)), Location: &loc, FirmwareVer: firmwareVer,
+		Timestamp: contract.NewTimestamp(time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)), Location: &loc, FirmwareVer: FirmwareVer,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -296,7 +296,7 @@ func TestAFullBatchStaysWithinMaxBytes(t *testing.T) {
 		}
 		body, err := json.Marshal(wireBatch{
 			V: contract.Version, DroneID: droneID, BootID: bootID, BatchSeq: math.MaxInt64,
-			Firmware: firmwareVer, Home: testHome, Dropped: dropped, Logs: logs, Telemetry: frames,
+			Firmware: FirmwareVer, Home: testHome, Dropped: dropped, Logs: logs, Telemetry: frames,
 		})
 		if err != nil {
 			t.Fatal(err)

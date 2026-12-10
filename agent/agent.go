@@ -127,8 +127,8 @@ type StatusChange struct {
 	BatteryPct float64 // battery when it happened
 }
 
-// firmwareVer is the agent's firmware version, added to every log and batch.
-const firmwareVer = "0.1.0"
+// FirmwareVer is the agent's firmware version, added to every log and batch.
+const FirmwareVer = "0.1.0"
 
 // maxSocketPath is the smallest limit on a Unix socket path among the
 // systems we run on (macOS: 104 bytes including the NUL; Linux: 108).
@@ -147,7 +147,7 @@ type Agent struct {
 	intervals chan time.Duration
 	jitterMu  sync.Mutex // Jitter is called from the shipper, poller and reporter
 	bootID    string
-	home      contract.Location // sent in every batch, with firmwareVer
+	home      contract.Location // sent in every batch, with FirmwareVer
 	bufs      *buffers
 	log       *slog.Logger
 

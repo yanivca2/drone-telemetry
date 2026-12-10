@@ -166,3 +166,34 @@ func TestEpisodeOnAgainWaitsForTheOneUnderWay(t *testing.T) {
 		t.Fatalf("the next episode starts at %v, before the one under way ends at %v", next[0].Start, first[0].End())
 	}
 }
+
+// A warning episode is an overheat and a battery sag at once, held for
+// WarningHold whatever the drone does, then gone: the readings are again
+// those of a twin drone that never had one.
+func TestWarningEpisodeHoldsBothBreaches(t *testing.T) {
+	rules := shippedRules(t)
+	d, twin := New("drn-0007", 42), New("drn-0007", 42)
+	d.Step(90*time.Second + 300*time.Millisecond)
+	twin.Step(90*time.Second + 300*time.Millisecond)
+	d.StartWarning()
+	got := d.TakeEpisodes()
+	if len(got) != 2 || got[0].Kind != EpisodeOverheat || got[1].Kind != EpisodeBatterySag ||
+		got[0].Start != 90*time.Second || got[0].End() != 90*time.Second+overheatRise+WarningHold+overheatFall {
+		t.Fatalf("episodes %+v", got)
+	}
+	for _, at := range []time.Duration{time.Minute, WarningHold} { // from rise to the end of the hold
+		d.Step(at - (d.elapsed - 90*time.Second))
+		s := d.Snapshot()
+		for _, kind := range []string{EpisodeOverheat, EpisodeBatterySag} {
+			if r := rules[kind]; !r.Breach.Holds(r.Value(reading(s))) {
+				t.Errorf("%v into the warning: %s not breached: %+v", at, kind, s)
+			}
+		}
+	}
+	end := got[0].End()
+	d.Step(end - d.elapsed)
+	twin.Step(end - twin.elapsed)
+	if s, w := d.Snapshot(), twin.Snapshot(); s != w {
+		t.Fatalf("after the warning: %+v, without one %+v", s, w)
+	}
+}

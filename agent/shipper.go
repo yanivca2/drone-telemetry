@@ -58,7 +58,7 @@ func envelopeSize(droneID, bootID string, home contract.Location) int {
 	}
 	data, _ := json.Marshal(wireBatch{ //nolint:errchkjson // strings and integers always encode.
 		V: contract.Version, DroneID: droneID, BootID: bootID, BatchSeq: math.MaxInt64,
-		Firmware: firmwareVer, Home: home, Dropped: dropped,
+		Firmware: FirmwareVer, Home: home, Dropped: dropped,
 	})
 	return len(data) + len(`,"logs":[],"telemetry":[]`)
 }
@@ -143,7 +143,7 @@ func (a *Agent) flush(ctx context.Context, batchSeq int64, maxItems, itemBytes i
 	t := a.bufs.take(maxItems, max(1, itemBytes-reportBytes))
 	body, _ := json.Marshal(wireBatch{ //nolint:errchkjson // the items are JSON from json.Marshal, so this cannot fail.
 		V: contract.Version, DroneID: a.cfg.DroneID, BootID: a.bootID, BatchSeq: batchSeq,
-		Firmware: firmwareVer, Home: a.home, Dropped: a.bufs.droppedLogs(), Reports: reports, Logs: t.logs, Telemetry: t.frames,
+		Firmware: FirmwareVer, Home: a.home, Dropped: a.bufs.droppedLogs(), Reports: reports, Logs: t.logs, Telemetry: t.frames,
 	})
 	body = gzipBody(body)
 	items := len(t.logs) + len(t.frames)

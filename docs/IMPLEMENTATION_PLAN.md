@@ -563,7 +563,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As a reviewer, the moment the stack is up I see Nominal, Warning and Offline drones, a filled alert feed, charts with 24 hours of history and a command history, without triggering anything myself.
 
-- [ ] **E12.1 Seed history generator**
+- [x] **E12.1 Seed history generator**
 
   `internal/seed/gen` is a pure package that builds the whole seed in memory, with no database. It fast-forwards the drone model from E3.1 over the past 24 h for every drone, with the same `SIM_SEED` and timestamps counted back from start-up, so the history shows real flight and charging cycles. Some drones fly the anomalous scenario, giving about 200 breach episodes. The alert state machine from E8.2 runs over the generated frames to produce the Resolved alerts, so each one matches a spike in the history. The generator also produces: commands that fit the history (a Completed Return to Base is followed by RETURNING); the last 15 min of INFO-and-up logs for online drones; for the ten Offline drones (`drn-9001` … `drn-9010`), history and final logs (weakening signal, a few WARN lines) that stop about 90 min before start-up; and, for the three Warning drones (`drn-0007`, `drn-0013`, `drn-0021`), history that ends mid-breach with an Active `motor_overheat` and an Acknowledged `low_battery` alert. Its `telemetry_1m` rows fill all six extremes, the minimum and maximum of battery, temperature and signal (`battery_min`/`battery_max`, `temp_min`/`temp_max`, `signal_min`/`signal_max`), so the seeded 6 h and 24 h charts draw their min–max band.
 

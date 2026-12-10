@@ -39,7 +39,7 @@ func (e *enricher) log(l contract.LogEntry, put func(contract.LogEntry) bool) {
 	defer e.mu.Unlock()
 	l.Seq = e.logSeq
 	loc := e.location
-	l.Location, l.FirmwareVer = &loc, firmwareVer
+	l.Location, l.FirmwareVer = &loc, FirmwareVer
 	if put(l) {
 		e.logSeq++
 	}

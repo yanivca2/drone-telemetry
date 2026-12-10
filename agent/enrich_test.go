@@ -41,7 +41,7 @@ func TestEnricherNumbersEachStreamSeparately(t *testing.T) {
 					continue // a refused log uses no seq; checked below
 				}
 				l := logs[len(logs)-1]
-				if l.Source != source || l.Location == nil || *l.Location != loc || l.FirmwareVer != firmwareVer {
+				if l.Source != source || l.Location == nil || *l.Location != loc || l.FirmwareVer != FirmwareVer {
 					t.Fatalf("op %d: log %+v not enriched with source %s, location %+v", i, l, source, loc)
 				}
 			case 1:

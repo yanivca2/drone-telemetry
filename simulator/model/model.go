@@ -95,6 +95,11 @@ const (
 	// episodeStream keeps the episodes' randomness apart from the flight's,
 	// so a drone flies the same whatever its scenario.
 	episodeStream = 0x65706973 // "epis"
+
+	// WarningHold is how long a warning episode (StartWarning) holds its
+	// breach: long enough that a seeded Warning drone still breaches well
+	// into a demo.
+	WarningHold = 15 * time.Minute
 )
 
 // Episode kinds.
@@ -109,18 +114,24 @@ const (
 type Episode struct {
 	Kind  string
 	Start time.Duration // model time since New
+	// Hold, if set, replaces the kind's usual hold (a warning episode's).
+	Hold time.Duration
 }
 
 // shape returns the episode's rise, hold and fall.
 func (e Episode) shape() (rise, hold, fall time.Duration) {
 	switch e.Kind {
 	case EpisodeOverheat:
-		return overheatRise, overheatHold, overheatFall
+		rise, hold, fall = overheatRise, overheatHold, overheatFall
 	case EpisodeBatterySag:
-		return sagRise, sagHold, sagFall
+		rise, hold, fall = sagRise, sagHold, sagFall
 	default:
-		return weakRise, weakHold, weakFall
+		rise, hold, fall = weakRise, weakHold, weakFall
 	}
+	if e.Hold > 0 {
+		hold = e.Hold
+	}
+	return rise, hold, fall
 }
 
 // End returns when the episode is over.
@@ -206,6 +217,8 @@ type Drone struct {
 	anomalous   bool
 	nextEpisode time.Duration // model time the next episode starts, while anomalous
 	episode     *Episode      // the latest episode; it may be over
+	// warning is the drone's warning episodes (StartWarning); they may be over.
+	warning []Episode
 	// episodes are those started and not yet taken by TakeEpisodes.
 	episodes []Episode
 }
@@ -285,6 +298,20 @@ func (d *Drone) SetAnomalous(on bool) {
 		}
 	}
 	d.anomalous = on
+}
+
+// StartWarning starts a warning episode at the current grid point: an
+// overheat and a battery sag at once, each held for WarningHold, whatever
+// the drone is doing and whatever its scenario. The seed's Warning drones
+// end their history in the middle of one, and the simulator starts them in
+// the same one (WARNING_AT_START), so the live data agrees with the seeded
+// alerts. Both episodes are reported by TakeEpisodes.
+func (d *Drone) StartWarning() {
+	for _, kind := range []string{EpisodeOverheat, EpisodeBatterySag} {
+		e := Episode{Kind: kind, Start: d.elapsed, Hold: WarningHold}
+		d.warning = append(d.warning, e)
+		d.episodes = append(d.episodes, e)
+	}
 }
 
 // minReturnPct is the battery reading below which a drone refuses to
@@ -452,20 +479,28 @@ func (d *Drone) Snapshot() Snapshot {
 		SignalDBm:  signalAtRef - 10*pathLossExp*math.Log10(dist/refDistance) + lerp(a.sigNoise, b.sigNoise, f),
 		MotorTempC: lerp(a.motorTemp, b.motorTemp, f),
 	}
-	// An episode pulls one reading toward its target, and only ever makes it
-	// worse: a reading already past the target stays as it is.
-	if e := d.episode; e != nil {
-		w := e.weight(d.elapsed + d.sincePrev)
-		switch e.Kind {
-		case EpisodeOverheat:
-			s.MotorTempC = max(s.MotorTempC, lerp(s.MotorTempC, overheatTargetC, w))
-		case EpisodeBatterySag:
-			s.BatteryPct = min(s.BatteryPct, lerp(s.BatteryPct, sagTargetPct, w))
-		default:
-			s.SignalDBm = min(s.SignalDBm, lerp(s.SignalDBm, weakTargetDBm, w))
-		}
+	if d.episode != nil {
+		d.episode.pull(&s, d.elapsed+d.sincePrev)
+	}
+	for _, e := range d.warning {
+		e.pull(&s, d.elapsed+d.sincePrev)
 	}
 	return s
+}
+
+// pull pulls the episode's reading in s toward its target at model time t.
+// It only ever makes the reading worse: one already past the target stays
+// as it is.
+func (e Episode) pull(s *Snapshot, t time.Duration) {
+	w := e.weight(t)
+	switch e.Kind {
+	case EpisodeOverheat:
+		s.MotorTempC = max(s.MotorTempC, lerp(s.MotorTempC, overheatTargetC, w))
+	case EpisodeBatterySag:
+		s.BatteryPct = min(s.BatteryPct, lerp(s.BatteryPct, sagTargetPct, w))
+	default:
+		s.SignalDBm = min(s.SignalDBm, lerp(s.SignalDBm, weakTargetDBm, w))
+	}
 }
 
 // HomeDistance returns how far the drone is from its home base now, in

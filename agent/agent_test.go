@@ -346,7 +346,7 @@ func TestAgentShipsEachKernelLogAsOneItemBatch(t *testing.T) {
 
 	for i, b := range h.server.received() {
 		if b.V != contract.Version || b.DroneID != "drn-0001" || b.BootID != h.agent.BootID() || b.BatchSeq != int64(i) ||
-			b.FirmwareVer != firmwareVer || b.HomeLocation != testHome ||
+			b.FirmwareVer != FirmwareVer || b.HomeLocation != testHome ||
 			len(b.Logs) != 1 || len(b.Telemetry) != 0 {
 			t.Fatalf("batch %d = %+v", i, b)
 		}
@@ -597,7 +597,7 @@ func TestKernelLogsBeforeTheFirstFrameCarryTheStartLocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	testutil.Eventually(t, 2*time.Second, func() bool { return len(h.server.received()) == 1 })
-	if l := h.server.received()[0].Logs[0]; *l.Location != idleSensors.Location || l.FirmwareVer != firmwareVer {
+	if l := h.server.received()[0].Logs[0]; *l.Location != idleSensors.Location || l.FirmwareVer != FirmwareVer {
 		t.Fatalf("log = %+v", l)
 	}
 }
