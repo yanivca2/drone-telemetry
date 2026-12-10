@@ -20,6 +20,7 @@ import (
 	"drone-telemetry/internal/fleet"
 	"drone-telemetry/internal/obs"
 	"drone-telemetry/internal/shard"
+	"drone-telemetry/internal/store"
 	"drone-telemetry/internal/stream"
 	"drone-telemetry/internal/testutil"
 	"drone-telemetry/internal/testutil/wstest"
@@ -280,6 +281,21 @@ func TestRunFailsWhenTheDatabaseIsUnreachable(t *testing.T) {
 	cfg.DatabaseURL = "postgres://u:p@127.0.0.1:1/db?sslmode=disable"
 	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil || !strings.Contains(err.Error(), "connect to database") {
 		t.Fatalf("run = %v, want a database connect error", err)
+	}
+}
+
+// knownDrones hands the shards each stored drone with its latest frame and
+// the boots it had left, and its open alerts.
+func TestKnownDrones(t *testing.T) {
+	a := alerts.Alert{ID: "6f1c1f5e-0000-4000-8000-0000000000a1", DroneID: "drn-0001", Rule: "low_battery"}
+	latest := &store.LatestState{BootID: "b", TelemetryFrame: contract.TelemetryFrame{Seq: 3}, OldBoots: []string{"a"}}
+	got := knownDrones([]store.StoredDrone{
+		{DroneID: "drn-0001", FirmwareVer: "1.0", Latest: latest},
+		{DroneID: "drn-0002", FirmwareVer: "0.9"},
+	}, map[string][]alerts.Alert{"drn-0001": {a}})
+	if len(got) != 2 || got[0].Latest == nil || got[0].Latest.BootID != "b" || got[0].Latest.Seq != 3 ||
+		fmt.Sprint(got[0].OldBoots) != "[a]" || len(got[0].OpenAlerts) != 1 || got[1].Latest != nil || got[1].OldBoots != nil {
+		t.Fatalf("known = %+v", got)
 	}
 }
 

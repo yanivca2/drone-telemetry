@@ -219,3 +219,33 @@ func TestPresenceRestartStartsUnknown(t *testing.T) {
 		t.Fatalf("drn-0001 presence = %s, want ONLINE", got)
 	}
 }
+
+// A known drone keeps the boots it had left (E11.4): a late batch of one,
+// stamped after the restored latest frame, is stored as history and moves
+// nothing; the drone's next write carries the old boots on.
+func TestKnownDronesKeepTheBootsTheyLeft(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{}
+	latest := &fleet.Frame{BootID: bootB, TelemetryFrame: contract.TelemetryFrame{Seq: 7, Timestamp: contract.NewTimestamp(t0.Add(-time.Second))}}
+	s, _ := presenceShards(t, rec, KnownDrone{DroneID: "drn-0001", LastSeenAt: t0.Add(-time.Second), Latest: latest, OldBoots: []string{bootA}})
+	late := batchOf("drn-0001", bootA, 9, nil, []item{{50, 0}}) // at t0: after the restored latest
+	route(t, s, late)
+	drain(t, s, 1)
+	v, _ := s.View("drn-0001")
+	if v.Latest.BootID != bootB || v.Latest.Seq != 7 {
+		t.Fatalf("latest = %s/%d, want the restored frame", v.Latest.BootID[:1], v.Latest.Seq)
+	}
+	_, _, published := rec.snapshot()
+	if frames := eventsOf[FrameEvent](published); len(frames) != 1 || frames[0].Class != "history" {
+		t.Fatalf("published frames %+v, want one history frame", frames)
+	}
+	route(t, s, batchOf("drn-0001", bootB, 10, nil, []item{{8, time.Second}}))
+	drain(t, s, 2)
+	if err := s.Close(t.Context()); err != nil { // writes what is left
+		t.Fatal(err)
+	}
+	rows := rec.droneRows()
+	if last := rows[len(rows)-1]; last.Latest == nil || last.Latest.Seq != 8 || fmt.Sprint(last.OldBoots) != "["+bootA+"]" {
+		t.Fatalf("last row = %+v, want boot B's frame 8 with boot A as old", last)
+	}
+}

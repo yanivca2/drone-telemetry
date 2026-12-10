@@ -43,7 +43,7 @@ func (s storeSink) Drone(r shard.DroneRow) {
 		Status: string(r.Status), LastSeenAt: r.LastSeenAt,
 	}
 	if r.Latest != nil {
-		u.Latest = &store.LatestState{BootID: r.Latest.BootID, TelemetryFrame: r.Latest.TelemetryFrame}
+		u.Latest = &store.LatestState{BootID: r.Latest.BootID, TelemetryFrame: r.Latest.TelemetryFrame, OldBoots: r.OldBoots}
 	}
 	s.drones.Add(u)
 }
@@ -56,6 +56,7 @@ func knownDrones(stored []store.StoredDrone, open map[string][]alerts.Alert) []s
 		k := shard.KnownDrone{DroneID: d.DroneID, FirmwareVer: d.FirmwareVer, LastSeenAt: d.LastSeenAt, OpenAlerts: open[d.DroneID]}
 		if d.Latest != nil {
 			k.Latest = &fleet.Frame{BootID: d.Latest.BootID, TelemetryFrame: d.Latest.TelemetryFrame}
+			k.OldBoots = d.Latest.OldBoots
 		}
 		known = append(known, k)
 	}

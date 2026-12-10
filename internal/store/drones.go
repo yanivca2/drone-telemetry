@@ -37,10 +37,13 @@ type DroneUpdate struct {
 	LastSeenAt time.Time
 }
 
-// LatestState is a drone's newest applied frame.
+// LatestState is a drone's newest applied frame, with the boots the drone
+// had left by then (newest first): a restarted server keeps their late
+// frames as history.
 type LatestState struct {
 	BootID string `json:"boot_id"`
 	contract.TelemetryFrame
+	OldBoots []string `json:"old_boots,omitempty"`
 }
 
 // merge folds a newer update into u.

@@ -125,6 +125,38 @@ func TestOldBootsAreBounded(t *testing.T) {
 	}
 }
 
+// A drone restored after a server restart remembers the boots it had left
+// (E11.4): a late frame of one, even stamped after the restored latest frame
+// (a skewed clock), stays history; and it keeps at most 16 of them.
+func TestRestoredOldBootsStayHistory(t *testing.T) {
+	t.Parallel()
+	before := NewDroneState("drn-0001", 16)
+	before.Observe(frame(bootA, 0, 0), t0, staleAfter)
+	before.Observe(frame(bootB, 0, 10*time.Second), t0.Add(10*time.Second), staleAfter)
+	if got := before.OldBoots(); !slices.Equal(got, []string{bootA}) {
+		t.Fatalf("old boots = %v", got)
+	}
+
+	d := RestoreDroneState("drn-0001", 16, Restored{Latest: frame(bootB, 0, 10*time.Second), OldBoots: before.OldBoots()}, t0)
+	if c := d.Observe(frame(bootA, 5, 20*time.Second), t0.Add(20*time.Second), staleAfter); c != HistoryOnly {
+		t.Fatalf("late frame of a boot left before the restart = %v, want history", c)
+	}
+	if c := d.Observe(frame(bootC, 0, 30*time.Second), t0.Add(30*time.Second), staleAfter); c != Current {
+		t.Fatalf("a new boot = %v, want current", c)
+	}
+	if got := d.OldBoots(); !slices.Equal(got, []string{bootB, bootA}) {
+		t.Fatalf("old boots = %v", got)
+	}
+
+	many := make([]string, keptOldBoots+3)
+	for i := range many {
+		many[i] = string(rune('a'+i)) + bootA[1:]
+	}
+	if got := RestoreDroneState("drn-0001", 16, Restored{OldBoots: many}, t0).OldBoots(); len(got) != keptOldBoots || got[0] != many[0] {
+		t.Fatalf("restored %d old boots (first %s), want the newest %d", len(got), got[0], keptOldBoots)
+	}
+}
+
 func TestDedupRemembersTheLastKeys(t *testing.T) {
 	t.Parallel()
 	d := NewDroneState("drn-0001", 3)

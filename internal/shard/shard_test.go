@@ -276,11 +276,13 @@ func TestARestartIsMarkedOnce(t *testing.T) {
 	var latest []string
 	for _, r := range rec.droneRows() {
 		if r.DroneID == "drn-0001" && r.Latest != nil {
-			latest = append(latest, r.Latest.BootID[:1])
+			latest = append(latest, r.Latest.BootID[:1]+fmt.Sprint(r.OldBoots))
 		}
 	}
-	if len(latest) < 2 || fmt.Sprint(latest[:2]) != "[a b]" {
-		t.Fatalf("drone rows with a latest frame: %v, want the first boot's, then the new boot's at once", latest)
+	// With the boot it left, so a restarted server keeps that boot's late
+	// frames as history (E11.4).
+	if len(latest) < 2 || fmt.Sprint(latest[:2]) != "[a[] b["+bootA+"]]" {
+		t.Fatalf("drone rows with a latest frame: %v, want the first boot's, then the new boot's at once with the old boot", latest)
 	}
 	m := marks[0]
 	if m.DroneID != "drn-0001" || m.BootID != bootB || m.Seq != contract.ServerSeq || m.Level != contract.LevelWarn ||

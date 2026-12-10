@@ -48,8 +48,11 @@ type DroneRow struct {
 	FirmwareVer     string
 	FirmwareChanged bool
 	// Latest is the newest applied frame, to write as the drone's latest
-	// state and location; nil when unchanged.
-	Latest *fleet.Frame
+	// state and location; nil when unchanged. OldBoots, the boots the drone
+	// has left (newest first), go with it, so a restarted server keeps their
+	// late frames as history.
+	Latest   *fleet.Frame
+	OldBoots []string
 	// Status, when set, is the drone's new presence.
 	Status fleet.Presence
 	// LastSeenAt is when the drone's last batch arrived (zero if never),
@@ -253,6 +256,7 @@ type KnownDrone struct {
 	FirmwareVer string
 	LastSeenAt  time.Time    // zero if never seen
 	Latest      *fleet.Frame // nil if no frame was ever applied
+	OldBoots    []string     // the boots it had left, newest first
 	// OpenAlerts are its open alerts as stored: the alert engine carries on
 	// from them.
 	OpenAlerts []alerts.Alert
@@ -435,7 +439,7 @@ func New(cfg Config) *Shards {
 	// exist, so they are never created again.
 	started := wallUTC(cfg.Clock.Now())
 	for _, k := range cfg.Known {
-		state := fleet.RestoreDroneState(k.DroneID, cfg.DedupKeys, fleet.Restored{Latest: k.Latest, LastSeenAt: k.LastSeenAt}, started)
+		state := fleet.RestoreDroneState(k.DroneID, cfg.DedupKeys, fleet.Restored{Latest: k.Latest, OldBoots: k.OldBoots, LastSeenAt: k.LastSeenAt}, started)
 		d := s.newDrone(k.DroneID, state)
 		d.firmware, d.version = k.FirmwareVer, started
 		for _, a := range k.OpenAlerts {
@@ -727,7 +731,7 @@ func (w *worker) writeLatest(now time.Time) {
 	for id, d := range w.drones {
 		if d.dirty && (now.IsZero() || now.Sub(d.rowAt) >= w.s.cfg.RowInterval) {
 			v := d.state.View()
-			w.s.cfg.Sink.Drone(DroneRow{DroneID: id, FirmwareVer: d.firmware, Latest: v.Latest, LastSeenAt: v.LastSeenAt})
+			w.s.cfg.Sink.Drone(DroneRow{DroneID: id, FirmwareVer: d.firmware, Latest: v.Latest, OldBoots: d.state.OldBoots(), LastSeenAt: v.LastSeenAt})
 			d.rowAt, d.dirty = now, false
 		}
 	}
@@ -821,7 +825,7 @@ func (w *worker) process(m message) {
 	// The new boot is written at once: a server restarted from an older row
 	// would see the restart again, and mark it again.
 	if d.dirty && (rebooted || now.Sub(d.rowAt) >= s.cfg.RowInterval) {
-		row.Latest, d.rowAt, d.dirty = v.Latest, now, false
+		row.Latest, row.OldBoots, d.rowAt, d.dirty = v.Latest, d.state.OldBoots(), now, false
 	}
 	w.writeRow(row)
 	s.cfg.Publisher.Publish(StreamFleet, DeltaOf(v))

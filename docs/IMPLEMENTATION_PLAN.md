@@ -546,7 +546,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   While PostgreSQL is down, live state keeps working in memory, `/readyz` reports degraded, and ingest answers `503` once write buffers fill. The dashboard shows a "Live data may be delayed" banner while health is degraded.
 
   *Done when:* stopping PostgreSQL for 30 s and starting it again needs no manual step, and the banner appears and clears. *Commit:* `feat: degrade gracefully during database outages`
-- [ ] **E11.4 Crash recovery**
+- [x] **E11.4 Crash recovery**
 
   After `kill -9` on the server: drones reload as `UNKNOWN` and return Online, open alerts and pending commands are restored, and no alert is duplicated.
 

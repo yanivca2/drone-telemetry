@@ -100,7 +100,10 @@ func NewDroneState(id string, keys int) *DroneState {
 type Restored struct {
 	// Latest is the newest applied frame, if any; the ordering rules carry on
 	// from it, so late frames of its boot stay history.
-	Latest     *Frame
+	Latest *Frame
+	// OldBoots are the boots the drone had left, newest first, so their
+	// late frames stay history too, whatever their timestamps.
+	OldBoots   []string
 	LastSeenAt time.Time // zero if never seen
 }
 
@@ -113,8 +116,13 @@ func RestoreDroneState(id string, keys int, r Restored, watchFrom time.Time) *Dr
 	if r.Latest != nil {
 		d.latest, d.hasLatest = *r.Latest, true
 	}
+	d.oldBoots = slices.Clone(r.OldBoots[:min(len(r.OldBoots), keptOldBoots)])
 	return d
 }
+
+// OldBoots returns the boots the drone has left, newest first (at most the
+// last 16), to be stored with its latest frame for a restart.
+func (d *DroneState) OldBoots() []string { return slices.Clone(d.oldBoots) }
 
 // LatestBoot returns the boot of the latest applied frame, or false before
 // the first.

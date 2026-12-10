@@ -54,7 +54,7 @@ CREATE TABLE drones (
   last_seen_at   timestamptz,
   boot_id        uuid,
   last_seq       bigint,
-  latest         jsonb,          -- last applied frame, for a fast restart
+  latest         jsonb,          -- last applied frame and the boots left before it (old_boots), for a fast restart
   updated_at     timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX drones_location ON drones USING gist (location);

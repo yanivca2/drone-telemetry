@@ -234,6 +234,9 @@ func TestDroneWriterStatus(t *testing.T) {
 }
 
 // At startup every drone is UNKNOWN and comes back with its stored state.
+// oldBoot is a boot a drone has left.
+const oldBoot = "aaaaaaaa-0000-4000-8000-000000000009"
+
 func TestLoadDronesMarksEveryDroneUnknown(t *testing.T) {
 	t.Parallel()
 	pool, _ := migrated(t)
@@ -246,7 +249,7 @@ func TestLoadDronesMarksEveryDroneUnknown(t *testing.T) {
 	w.Add(DroneUpdate{DroneID: "drn-0001", Create: true, Home: contract.Location{Lat: 52.3, Lon: 4.8}, FirmwareVer: "2.0",
 		Status: "ONLINE", LastSeenAt: seen,
 		Latest: &LatestState{BootID: testBoot, TelemetryFrame: contract.TelemetryFrame{Seq: 42,
-			Timestamp: contract.NewTimestamp(seen), BatteryPct: 77, Status: contract.StatusFlying}}})
+			Timestamp: contract.NewTimestamp(seen), BatteryPct: 77, Status: contract.StatusFlying}, OldBoots: []string{oldBoot}}})
 	if err := w.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +263,8 @@ func TestLoadDronesMarksEveryDroneUnknown(t *testing.T) {
 	}
 	d1, d2, d3 := drones[0], drones[1], drones[2]
 	if d1.DroneID != "drn-0001" || d1.FirmwareVer != "2.0" || !d1.LastSeenAt.Equal(seen) || d1.Latest == nil ||
-		d1.Latest.BootID != testBoot || d1.Latest.Seq != 42 || d1.Latest.BatteryPct != 77 || !d1.Latest.Timestamp.Equal(seen) {
+		d1.Latest.BootID != testBoot || d1.Latest.Seq != 42 || d1.Latest.BatteryPct != 77 || !d1.Latest.Timestamp.Equal(seen) ||
+		len(d1.Latest.OldBoots) != 1 || d1.Latest.OldBoots[0] != oldBoot { // the boots it had left come back too (E11.4)
 		t.Fatalf("drn-0001 = %+v (latest %+v)", d1, d1.Latest)
 	}
 	if d2.DroneID != "drn-0002" || !d2.LastSeenAt.Equal(seen) || d2.Latest != nil {

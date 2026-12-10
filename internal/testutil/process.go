@@ -3,6 +3,7 @@ package testutil
 import (
 	"bufio"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"slices"
@@ -166,3 +167,79 @@ func RunUntilSIGTERMAfter(t *testing.T, testName, readyMarker string, timeout ti
 	}
 	return out.String() + stderr.String()
 }
+
+// Helper is a helper process StartHelper started: the command under test,
+// running.
+type Helper struct {
+	// ReadyLine is the output line that carried the ready marker.
+	ReadyLine string
+	cmd       *exec.Cmd
+	out       SyncBuffer
+	done      chan struct{} // closed once the process has exited
+}
+
+// StartHelper re-executes the current test binary as the command under test
+// (see RunAsHelperProcess), with the test's environment, and returns it once
+// it logs a line containing readyMarker, within timeout. Its output keeps
+// being read. testName is the test calling it. The test's end kills it.
+func StartHelper(t *testing.T, testName, readyMarker string, timeout time.Duration) *Helper {
+	t.Helper()
+	//nolint:gosec // G204: re-runs this test binary, chosen by the test itself.
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^"+testName+"$")
+	cmd.Env = append(os.Environ(), helperEnv+"=1")
+	h := &Helper{cmd: cmd, done: make(chan struct{})}
+	cmd.Stderr = &h.out
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("stdout pipe: %v", err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatalf("start helper process: %v", err)
+	}
+	ready := make(chan string, 1)
+	go func() {
+		defer close(h.done)
+		scanner := bufio.NewScanner(stdout)
+		scanner.Buffer(make([]byte, 64<<10), 16<<20) // log lines can be long
+		for scanner.Scan() {
+			line := scanner.Text()
+			_, _ = h.out.Write([]byte(line + "\n"))
+			if strings.Contains(line, readyMarker) {
+				select {
+				case ready <- line:
+				default:
+				}
+			}
+		}
+		// Drain what is left after a line too long even for that, so the
+		// process never blocks on a full pipe.
+		_, _ = io.Copy(io.Discard, stdout)
+		_ = cmd.Wait()
+	}()
+	t.Cleanup(h.Kill)
+	select {
+	case h.ReadyLine = <-ready:
+		return h
+	case <-h.done:
+		select {
+		case h.ReadyLine = <-ready: // it logged ready, then exited
+			return h
+		default:
+		}
+		t.Fatalf("process exited before logging %q:\n%s", readyMarker, h.out.String())
+	case <-time.After(timeout):
+		h.Kill()
+		t.Fatalf("process did not log %q within %v:\n%s", readyMarker, timeout, h.out.String())
+	}
+	return nil
+}
+
+// Kill sends SIGKILL, as kill -9 does, and waits for the process to end.
+// Killing it again does nothing.
+func (h *Helper) Kill() {
+	_ = h.cmd.Process.Kill()
+	<-h.done
+}
+
+// Output returns what the process has written so far.
+func (h *Helper) Output() string { return h.out.String() }
