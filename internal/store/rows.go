@@ -36,10 +36,12 @@ var logLevels = map[string]int16{
 	contract.LevelUnknown:  9,
 }
 
+// TelemetryColumns and LogColumns are the columns of the telemetry and logs
+// tables, in the order Values returns a row.
 var (
-	telemetryColumns = []string{"drone_id", "boot_id", "seq", "timestamp", "received_at",
+	TelemetryColumns = []string{"drone_id", "boot_id", "seq", "timestamp", "received_at",
 		"location", "battery_pct", "signal_dbm", "motor_temp_c", "status"}
-	logColumns = []string{"drone_id", "boot_id", "seq", "timestamp", "received_at",
+	LogColumns = []string{"drone_id", "boot_id", "seq", "timestamp", "received_at",
 		"source", "level", "error_code", "flow_id", "message", "location", "firmware_ver"}
 )
 
@@ -69,8 +71,8 @@ func point(l contract.Location) pgtype.Point {
 	return pgtype.Point{P: pgtype.Vec2{X: l.Lon, Y: l.Lat}, Valid: true}
 }
 
-// values returns the row in telemetryColumns order.
-func (r *TelemetryRow) values() ([]any, error) {
+// Values returns the row in TelemetryColumns order.
+func (r *TelemetryRow) Values() ([]any, error) {
 	boot, err := parseUUID(r.BootID)
 	if err != nil {
 		return nil, err
@@ -82,8 +84,8 @@ func (r *TelemetryRow) values() ([]any, error) {
 		point(r.Location), float32(r.BatteryPct), float32(r.SignalDBm), float32(r.MotorTempC), r.Status}, nil
 }
 
-// values returns the row in logColumns order.
-func (r *LogRow) values() ([]any, error) {
+// Values returns the row in LogColumns order.
+func (r *LogRow) Values() ([]any, error) {
 	boot, err := parseUUID(r.BootID)
 	if err != nil {
 		return nil, err

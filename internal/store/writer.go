@@ -92,8 +92,8 @@ func NewWriter(pool *pgxpool.Pool, cfg WriterConfig) *Writer {
 		cfg.Clock = clock.Real()
 	}
 	return &Writer{
-		telemetry: newTableWriter(pool, cfg, "telemetry", telemetryColumns, cfg.Retention.Telemetry, cfg.LateAfter),
-		logs:      newTableWriter(pool, cfg, "logs", logColumns, cfg.Retention.Logs, 0),
+		telemetry: newTableWriter(pool, cfg, "telemetry", TelemetryColumns, cfg.Retention.Telemetry, cfg.LateAfter),
+		logs:      newTableWriter(pool, cfg, "logs", LogColumns, cfg.Retention.Logs, 0),
 	}
 }
 
@@ -112,7 +112,7 @@ func (w *Writer) Start(ctx context.Context) {
 
 // AddTelemetry queues a frame.
 func (w *Writer) AddTelemetry(r TelemetryRow) {
-	values, err := r.values()
+	values, err := r.Values()
 	w.telemetry.add(values, err, false, r.Timestamp.Time)
 }
 
@@ -121,7 +121,7 @@ func (w *Writer) AddLog(r LogRow) {
 	if r.Level == contract.LevelDebug {
 		return
 	}
-	values, err := r.values()
+	values, err := r.Values()
 	w.logs.add(values, err, r.Level == contract.LevelInfo, r.Timestamp.Time)
 }
 
@@ -304,7 +304,7 @@ func (t *tableWriter) take() (high, low [][]any) {
 	return high, low
 }
 
-// timestampColumn is the index of timestamp in telemetryColumns and logColumns.
+// timestampColumn is the index of timestamp in TelemetryColumns and LogColumns.
 const timestampColumn = 3
 
 // dropExpiredLocked removes, in place, the rows now outside the window and
@@ -312,7 +312,7 @@ const timestampColumn = 3
 func (t *tableWriter) dropExpiredLocked(rows [][]any) [][]any {
 	kept := rows[:0]
 	for _, row := range rows {
-		if t.inWindow(row[timestampColumn].(time.Time)) { //nolint:forcetypeassert // set by values()
+		if t.inWindow(row[timestampColumn].(time.Time)) { //nolint:forcetypeassert // set by Values()
 			kept = append(kept, row)
 		} else {
 			t.st.OutOfRange++
@@ -480,9 +480,9 @@ func (t *tableWriter) markLateSince(ctx context.Context, rows [][]any, cutoff ti
 	var drones []string
 	var stamps []time.Time
 	for _, row := range rows {
-		ts := row[timestampColumn].(time.Time) //nolint:forcetypeassert // set by values()
+		ts := row[timestampColumn].(time.Time) //nolint:forcetypeassert // set by Values()
 		if !ts.Before(cutoff) && ts.Before(now) {
-			drones, stamps = append(drones, row[0].(string)), append(stamps, ts) //nolint:forcetypeassert // set by values()
+			drones, stamps = append(drones, row[0].(string)), append(stamps, ts) //nolint:forcetypeassert // set by Values()
 		}
 	}
 	if len(drones) == 0 {

@@ -236,7 +236,10 @@ Four containers start with one command, `docker compose up --build`. Health chec
 
 | Variable | Service | Default | Meaning |
 | --- | --- | --- | --- |
-| `DRONE_COUNT` | simulator | `1000` | Virtual drones to run |
+| `DRONE_COUNT` | server, simulator | `1000` | Virtual drones to run, and the seeded Nominal fleet |
+| `SEED` | server | `true` | Load the demo data when the database holds no drones |
+| `SIM_SEED` | server, simulator | `42` | Seed for the drone models and all simulator randomness; the demo seed fast-forwards the same models |
+| `WARNING_AT_START` | server, simulator | `drn-0007,drn-0013,drn-0021` | Drones whose seeded history ends mid-breach, and that the simulator starts mid-breach |
 | `FLEET_MIX` | simulator | `nominal=85,anomalous=10,flaky=5` | Share of drones per scenario, in % |
 | `TELEMETRY_INTERVAL` | simulator | `1s` | Default reporting interval |
 | `OFFLINE_AFTER` | server | `10s` | Silence after which a drone is Offline |

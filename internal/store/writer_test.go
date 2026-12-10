@@ -232,15 +232,15 @@ func TestRowValues(t *testing.T) {
 	l.Location = &contract.Location{Lat: 52.37, Lon: 4.89}
 	l.FirmwareVer = "1.2.3"
 	l.FlowID = 4_000_000_000
-	values, err := l.values()
-	if err != nil || len(values) != len(logColumns) {
+	values, err := l.Values()
+	if err != nil || len(values) != len(LogColumns) {
 		t.Fatalf("values = %v, %v", values, err)
 	}
 	if values[6] != int16(9) || values[8] != int64(4_000_000_000) {
 		t.Errorf("level, flow_id = %v, %v; want 9, 4000000000", values[6], values[8])
 	}
 	frame := testFrame(0)
-	if f, err := frame.values(); err != nil || len(f) != len(telemetryColumns) {
+	if f, err := frame.Values(); err != nil || len(f) != len(TelemetryColumns) {
 		t.Fatalf("frame values = %v, %v", f, err)
 	}
 	if _, err := parseUUID("nope"); err == nil || !strings.Contains(err.Error(), "not a UUID") {

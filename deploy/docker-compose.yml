@@ -75,6 +75,14 @@ services:
       COMMAND_POLL_MAX_WAIT: ${COMMAND_POLL_MAX_WAIT:-60s}
       COMMAND_SWEEP_INTERVAL: ${COMMAND_SWEEP_INTERVAL:-1s}
       WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-localhost:3000,127.0.0.1:3000}
+      # The seed (demo data, loaded into an empty database) shares these with
+      # the simulator, so the seeded history and the live drones agree.
+      SEED: ${SEED:-true}
+      SIM_SEED: ${SIM_SEED:-42}
+      DRONE_COUNT: ${DRONE_COUNT:-1000}
+      DRONE_ID_OFFSET: ${DRONE_ID_OFFSET:-0}
+      KERNEL_LOG_RATE: ${KERNEL_LOG_RATE:-1/s}
+      WARNING_AT_START: ${WARNING_AT_START:-drn-0007,drn-0013,drn-0021}
     # The alert rules, read at start-up: editing them needs only a restart.
     volumes:
       - ./alerts.yaml:/config/alerts.yaml:ro

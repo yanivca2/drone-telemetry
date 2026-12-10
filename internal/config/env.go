@@ -127,5 +127,19 @@ func (e *Env) Rate(name string, def int) int {
 	return n
 }
 
+// Bool returns the variable as true or false (also 1 or 0), or def.
+func (e *Env) Bool(name string, def bool) bool {
+	v, ok := e.raw(name)
+	if !ok {
+		return def
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		e.fail(name, v, "true or false")
+		return def
+	}
+	return b
+}
+
 // Err returns every parse error so far, joined, or nil.
 func (e *Env) Err() error { return errors.Join(e.errs...) }

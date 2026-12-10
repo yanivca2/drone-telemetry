@@ -39,6 +39,7 @@ func TestCrashRecovery(t *testing.T) {
 	dbURL := pgtest.NewDatabase(t)
 	t.Setenv("HTTP_ADDR", "127.0.0.1:0")
 	t.Setenv("ALERT_RULES_FILE", shippedRules)
+	t.Setenv("SEED", "false")
 	t.Setenv("DATABASE_URL", dbURL)
 	t.Setenv("COMMAND_TIMEOUT", "5m") // the command must still be Pending after the restart
 	start := func() (string, *testutil.Helper) {

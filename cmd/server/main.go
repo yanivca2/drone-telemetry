@@ -24,9 +24,12 @@ import (
 	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/ingest"
 	"drone-telemetry/internal/obs"
+	"drone-telemetry/internal/seed"
+	"drone-telemetry/internal/seed/gen"
 	"drone-telemetry/internal/shard"
 	"drone-telemetry/internal/store"
 	"drone-telemetry/internal/stream"
+	"drone-telemetry/simulator"
 )
 
 // apiDB is what the dashboard API asks the database.
@@ -84,6 +87,16 @@ type Config struct {
 	CommandSweep      time.Duration   // COMMAND_SWEEP_INTERVAL: how often open commands past their deadline time out
 	ShutdownTimeout   time.Duration   // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
 	LogLevel          string          // LOG_LEVEL: debug, info, warn or error; debug logs every batch
+
+	// The seed (data layer design, "Seed data"), loaded when the database
+	// holds no drones. Its settings are shared with the simulator, so the
+	// seeded history and the live drones agree.
+	Seed           bool     // SEED: load the demo data into an empty database
+	SimSeed        uint64   // SIM_SEED: the drone models' seed
+	DroneCount     int      // DRONE_COUNT: the Nominal fleet
+	DroneIDOffset  int      // DRONE_ID_OFFSET: the Nominal fleet is numbered from DRONE_ID_OFFSET+1
+	KernelLogRate  float64  // KERNEL_LOG_RATE: kernel events per drone per second, in the seeded logs
+	WarningAtStart []string // WARNING_AT_START: drones whose history ends mid-breach
 }
 
 func loadConfig(env *config.Env) (Config, error) {
@@ -139,8 +152,17 @@ func loadConfig(env *config.Env) (Config, error) {
 		CommandSweep:      env.Duration("COMMAND_SWEEP_INTERVAL", commands.DefaultSweep),
 		ShutdownTimeout:   env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
+		Seed:              env.Bool("SEED", true),
+		SimSeed:           uint64(env.Int("SIM_SEED", 42, 0)), //nolint:gosec // G115: Int checks the minimum of 0.
+		DroneCount:        env.Int("DRONE_COUNT", 1000, 0),
+		DroneIDOffset:     env.Int("DRONE_ID_OFFSET", 0, 0),
+		WarningAtStart:    env.List("WARNING_AT_START", gen.DefaultWarning),
 	}
-	err := env.Err()
+	var rateErr error
+	if cfg.KernelLogRate, rateErr = simulator.ParseKernelLogRate(env.String("KERNEL_LOG_RATE", "1/s")); rateErr != nil {
+		rateErr = fmt.Errorf("KERNEL_LOG_RATE: %w", rateErr)
+	}
+	err := errors.Join(env.Err(), rateErr)
 	if ahead := time.Duration(cfg.Retention.Ahead-1) * time.Hour; cfg.ClockSkewMax > ahead {
 		// The writer takes rows up to the start of the PARTITIONS_AHEAD-th
 		// hour ahead; an item ingest lets through must fit before it.
@@ -270,6 +292,15 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			return err
 		}
 		logger.Warn("store: old partitions not dropped yet", "err", err)
+	}
+	if cfg.Seed {
+		// Before the drones load: the seeded ones load with the rest.
+		if _, err = seed.Load(ctx, pool, seed.Config{Gen: gen.Config{
+			Seed: cfg.SimSeed, DroneCount: cfg.DroneCount, IDOffset: cfg.DroneIDOffset, End: now, Rules: rules, CommandTimeout: cfg.CommandTimeout,
+			KernelRate: cfg.KernelLogRate, Warning: cfg.WarningAtStart,
+		}, Coverage: coverage, Logger: logger}); err != nil {
+			return err
+		}
 	}
 	keeperCtx, stopKeeper := context.WithCancel(ctx)
 	keeperDone := make(chan struct{})

@@ -92,3 +92,13 @@ func TestParsesRates(t *testing.T) {
 		}
 	}
 }
+
+func TestParsesBools(t *testing.T) {
+	env := FromMap(map[string]string{"ON": "true", "OFF": "0", "BAD": "maybe"})
+	if !env.Bool("ON", false) || env.Bool("OFF", true) || !env.Bool("UNSET", true) || !env.Bool("BAD", true) {
+		t.Fatal("bools misread")
+	}
+	if err := env.Err(); err == nil || !strings.Contains(err.Error(), "BAD") {
+		t.Fatalf("err = %v, want BAD reported", err)
+	}
+}

@@ -148,6 +148,7 @@ func TestRunFailsWhenTheAddressIsTaken(t *testing.T) {
 func TestMainExitsCleanlyOnSIGTERM(t *testing.T) {
 	t.Setenv("HTTP_ADDR", "127.0.0.1:0")
 	t.Setenv("ALERT_RULES_FILE", shippedRules)
+	t.Setenv("SEED", "false")
 	t.Setenv("DATABASE_URL", pgtest.NewDatabase(t))
 	out := testutil.RunUntilSIGTERM(t, "TestMainExitsCleanlyOnSIGTERM", `"msg":"ready"`, startTimeout)
 	for _, want := range []string{`"service":"server"`, `"msg":"database schema up to date"`, `"msg":"shutting down"`} {
@@ -175,5 +176,36 @@ func TestRunFailsWhenPartitionsCannotBeMade(t *testing.T) {
 	}
 	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil || !strings.Contains(err.Error(), "partitions of logs") {
 		t.Fatalf("run = %v, want a partition error", err)
+	}
+}
+
+// With SEED on, the first start loads the demo data before the drones are
+// loaded, so the seeded ones are known at once: the Offline drones, and the
+// Warning drones with their open alerts.
+func TestRunSeedsAnEmptyDatabase(t *testing.T) {
+	cfg := dbConfig(t)
+	cfg.Seed, cfg.DroneCount = true, 21
+	ctx, cancel := context.WithCancel(t.Context())
+	var logs testutil.SyncBuffer
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), cfg) }()
+	testutil.Eventually(t, 4*startTimeout, func() bool { return strings.Contains(logs.String(), `"msg":"ready"`) })
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatalf("run = %v", err)
+	}
+	for _, want := range []string{`"msg":"seed loaded"`, `"drones":31`, `"msg":"drones loaded","drones":31,"open_alerts":6`} {
+		if !strings.Contains(logs.String(), want) {
+			t.Errorf("logs lack %s:\n%s", want, logs.String())
+		}
+	}
+}
+
+// A seed that cannot be made stops the server at startup.
+func TestRunFailsOnABadSeed(t *testing.T) {
+	cfg := dbConfig(t)
+	cfg.Seed, cfg.DroneCount = true, 9001
+	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil || !strings.Contains(err.Error(), "drone count 9001 from offset 0") {
+		t.Fatalf("run = %v, want a seed error", err)
 	}
 }

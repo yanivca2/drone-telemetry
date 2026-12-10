@@ -60,8 +60,10 @@ func droneID(n int) string { return fmt.Sprintf("drn-%04d", n) }
 type Config struct {
 	// Seed is SIM_SEED, which the simulator's drone models share.
 	Seed uint64
-	// DroneCount is DRONE_COUNT: the Nominal fleet is drn-0001 onwards.
+	// DroneCount is DRONE_COUNT and IDOffset DRONE_ID_OFFSET: the Nominal
+	// fleet is numbered from IDOffset+1, as the simulator numbers its drones.
 	DroneCount int
+	IDOffset   int
 	// End is start-up: the history ends just before it.
 	End time.Time
 	// Rules are the alert rules the server runs (ALERT_RULES_FILE).
@@ -103,8 +105,8 @@ func (c Config) withDefaults() Config {
 // check reports a configuration the generator cannot use.
 func (c Config) check() error {
 	var errs []error
-	if c.DroneCount < 0 || c.DroneCount >= offlineFirst {
-		errs = append(errs, fmt.Errorf("drone count %d: want 0 to %d, below the Offline drones' IDs", c.DroneCount, offlineFirst-1))
+	if c.DroneCount < 0 || c.IDOffset < 0 || c.IDOffset+c.DroneCount >= offlineFirst {
+		errs = append(errs, fmt.Errorf("drone count %d from offset %d: want drones numbered 1 to %d, below the Offline drones' IDs", c.DroneCount, c.IDOffset, offlineFirst-1))
 	}
 	if c.End.IsZero() {
 		errs = append(errs, errors.New("no end time"))
@@ -266,7 +268,7 @@ func makePlans(cfg Config) []plan {
 	rng := rand.New(rand.NewPCG(cfg.Seed, planStream)) //nolint:gosec // G404: a seeded, replayable demo, not security.
 	full := int(cfg.History / time.Second)
 	var plans []plan
-	for n := 1; n <= cfg.DroneCount; n++ {
+	for n := cfg.IDOffset + 1; n <= cfg.IDOffset+cfg.DroneCount; n++ {
 		id := droneID(n)
 		p := plan{id: id, anomalousAt: -1, frames: full}
 		if slices.Contains(cfg.Warning, id) {

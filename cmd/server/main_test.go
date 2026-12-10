@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 var shippedRules = filepath.Join("..", "..", "deploy", "alerts.yaml")
 
 func testConfig() Config {
-	cfg, err := loadConfig(config.FromMap(map[string]string{"HTTP_ADDR": "127.0.0.1:0", "ALERT_RULES_FILE": shippedRules}))
+	cfg, err := loadConfig(config.FromMap(map[string]string{"HTTP_ADDR": "127.0.0.1:0", "ALERT_RULES_FILE": shippedRules, "SEED": "false"}))
 	if err != nil {
 		panic(err)
 	}
@@ -214,7 +214,9 @@ func TestLoadConfig(t *testing.T) {
 		cfg.AlertRulesFile != "/config/alerts.yaml" || cfg.AlertPublish != 5*time.Second ||
 		cfg.CommandTimeout != 30*time.Second || cfg.CommandPollWait != 25*time.Second || cfg.CommandPollMax != time.Minute ||
 		cfg.CommandSweep != time.Second ||
-		cfg.RollupInterval != time.Minute || cfg.RollupWindow != 3*time.Minute || cfg.RollupRetention != 7*24*time.Hour {
+		cfg.RollupInterval != time.Minute || cfg.RollupWindow != 3*time.Minute || cfg.RollupRetention != 7*24*time.Hour ||
+		!cfg.Seed || cfg.SimSeed != 42 || cfg.DroneCount != 1000 || cfg.DroneIDOffset != 0 || cfg.KernelLogRate != 1 ||
+		strings.Join(cfg.WarningAtStart, ",") != "drn-0007,drn-0013,drn-0021" {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {
@@ -243,6 +245,10 @@ func TestLoadConfig(t *testing.T) {
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"PARTITIONS_AHEAD": "2", "CLOCK_SKEW_MAX": "1h"})); err != nil {
 		t.Fatalf("CLOCK_SKEW_MAX of exactly the hours ahead: %v", err)
+	}
+	if _, err = loadConfig(config.FromMap(map[string]string{"KERNEL_LOG_RATE": "fast"})); err == nil ||
+		!strings.Contains(err.Error(), "KERNEL_LOG_RATE") {
+		t.Fatalf("a bad kernel log rate: err = %v, want it refused", err)
 	}
 	cfg, err = loadConfig(config.FromMap(map[string]string{"INGEST_MAX_BODY_BYTES": "2MB", "INGEST_MAX_DECOMPRESSED_BYTES": "32MB"}))
 	if err != nil || cfg.IngestMaxBody != 2<<20 || cfg.IngestMaxInflated != 32<<20 {

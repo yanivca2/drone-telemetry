@@ -305,6 +305,30 @@ func TestSmallFleets(t *testing.T) {
 	}
 }
 
+// With DRONE_ID_OFFSET, the Nominal fleet is numbered as the simulator
+// numbers it; Warning drones outside it are left out.
+func TestIDOffset(t *testing.T) {
+	cfg := smallConfig(t)
+	cfg.DroneCount, cfg.IDOffset = 3, 6 // drn-0007 … drn-0009
+	set := generate(t, cfg)
+	var ids []string
+	for _, d := range set.Drones[:3] {
+		ids = append(ids, d.ID)
+	}
+	if strings.Join(ids, ",") != "drn-0007,drn-0008,drn-0009" || set.Drones[3].ID != "drn-9001" {
+		t.Fatalf("drones %v, then %s", ids, set.Drones[3].ID)
+	}
+	open := 0
+	for _, a := range set.Alerts {
+		if a.Status.Open() {
+			open++
+		}
+	}
+	if open != 2 { // drn-0007's
+		t.Fatalf("%d open alerts", open)
+	}
+}
+
 // The default shape is the data layer design's: 24 h of history, the last
 // 15 min raw, Offline drones silent for about 90 min, about 200 episodes.
 func TestDefaults(t *testing.T) {
@@ -324,12 +348,15 @@ func TestConfigErrors(t *testing.T) {
 	if err == nil {
 		t.Fatal("no error")
 	}
-	for _, want := range []string{"drone count 9001", "no end time", "kernel log rate 0", "command timeout 0s", "history 1h0m0s"} {
+	for _, want := range []string{"drone count 9001 from offset 0", "no end time", "kernel log rate 0", "command timeout 0s", "history 1h0m0s"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q lacks %q", err, want)
 		}
 	}
-	if _, err := Generate(Config{DroneCount: -1, End: end, KernelRate: 1, CommandTimeout: time.Second}); err == nil || !strings.Contains(err.Error(), "drone count -1") {
-		t.Errorf("negative drone count: %v", err)
+	for _, c := range []Config{{DroneCount: -1}, {DroneCount: 1, IDOffset: -1}, {DroneCount: 1, IDOffset: 9000}} {
+		c.End, c.KernelRate, c.CommandTimeout = end, 1, time.Second
+		if _, err := Generate(c); err == nil || !strings.Contains(err.Error(), "below the Offline drones' IDs") {
+			t.Errorf("%d drones from %d: %v", c.DroneCount, c.IDOffset, err)
+		}
 	}
 }
