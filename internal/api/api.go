@@ -622,13 +622,6 @@ type logCursor struct {
 	S int64     `json:"s"`
 }
 
-var logSources = map[string]bool{contract.SourceKernel: true, contract.SourceAgent: true, contract.SourceServer: true}
-
-var logLevelNames = map[string]bool{
-	contract.LevelDebug: true, contract.LevelInfo: true, contract.LevelWarn: true,
-	contract.LevelError: true, contract.LevelCritical: true, contract.LevelUnknown: true,
-}
-
 // logs serves stored lines (INFO and up) newest first, for the live log
 // view's backfill.
 func (a *api) logs(w http.ResponseWriter, r *http.Request) {
@@ -663,13 +656,13 @@ func (a *api) parseLogQuery(v url.Values) (store.LogQuery, error) {
 	if q.DroneID != "" && !contract.ValidDroneID(q.DroneID) {
 		return q, fmt.Errorf("drone_id %q is not a drone ID", q.DroneID)
 	}
-	if q.Source != "" && !logSources[q.Source] {
+	if q.Source != "" && !contract.IsSource(q.Source) {
 		return q, fmt.Errorf("source %q: want kernel, agent or server", q.Source)
 	}
 	if raw := v.Get("severity"); raw != "" {
 		for part := range strings.SplitSeq(raw, ",") {
 			level := strings.ToUpper(strings.TrimSpace(part))
-			if !logLevelNames[level] {
+			if !contract.IsLevel(level) {
 				return q, fmt.Errorf("severity %q: want DEBUG, INFO, WARN, ERROR, CRITICAL or UNKNOWN", part)
 			}
 			q.Levels = append(q.Levels, level)

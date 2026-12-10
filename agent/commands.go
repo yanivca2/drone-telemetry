@@ -26,13 +26,10 @@ const (
 	DefaultCommandOutboxSize = 1000
 )
 
-// The commands an agent runs, and Set Reporting Interval's range. They are
-// the command contract the server checks too, not settings.
+// The commands an agent runs: the command contract the server checks too.
 const (
 	cmdReturnToBase         = "RETURN_TO_BASE"
 	cmdSetReportingInterval = "SET_REPORTING_INTERVAL"
-	minIntervalMS           = 200
-	maxIntervalMS           = 60_000
 )
 
 // Actuator carries out the commands that act on the drone itself; in the
@@ -210,8 +207,8 @@ func (a *Agent) run(ctx context.Context, c contract.Command) error {
 			return errors.New("interval_ms missing")
 		}
 		ms := *c.Params.IntervalMS
-		if ms < minIntervalMS || ms > maxIntervalMS {
-			return fmt.Errorf("interval_ms %d outside %d–%d", ms, minIntervalMS, maxIntervalMS)
+		if ms < contract.MinIntervalMS || ms > contract.MaxIntervalMS {
+			return fmt.Errorf("interval_ms %d outside %d–%d", ms, contract.MinIntervalMS, contract.MaxIntervalMS)
 		}
 		// Completed once the telemetry ticker runs at the new interval.
 		select {

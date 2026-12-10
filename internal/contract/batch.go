@@ -1,5 +1,7 @@
 package contract
 
+import "slices"
+
 // Version is the current batch format version, sent as "v". A sender raises
 // it when the format changes; a receiver may accept older versions for a while.
 const Version = 1
@@ -34,6 +36,12 @@ const (
 	SourceServer = "server"
 )
 
+// Sources lists every log source.
+var Sources = []string{SourceKernel, SourceAgent, SourceServer}
+
+// IsSource reports whether s is one of Sources.
+func IsSource(s string) bool { return slices.Contains(Sources, s) }
+
 // Seqs of logs the server writes itself, one per kind, so two kinds never
 // share a key (drone_id, boot_id, seq, timestamp). Agents number items from
 // 0 upwards, so a negative seq never collides with theirs.
@@ -51,6 +59,12 @@ const (
 	LevelCritical = "CRITICAL"
 	LevelUnknown  = "UNKNOWN"
 )
+
+// Levels lists every log level, lowest first, UNKNOWN last.
+var Levels = []string{LevelDebug, LevelInfo, LevelWarn, LevelError, LevelCritical, LevelUnknown}
+
+// IsLevel reports whether l is one of Levels.
+func IsLevel(l string) bool { return slices.Contains(Levels, l) }
 
 // LogEntry is one kernel or agent log line, enriched by the agent.
 //

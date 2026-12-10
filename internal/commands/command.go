@@ -108,14 +108,6 @@ const (
 	SetReportingInterval Type = "SET_REPORTING_INTERVAL"
 )
 
-// The reporting intervals Set Reporting Interval accepts, in milliseconds.
-// They are part of the command's contract with the agent, which refuses
-// anything outside them too, not a setting.
-const (
-	MinIntervalMS = 200
-	MaxIntervalMS = 60_000
-)
-
 // Params are a command's parameters: interval_ms for Set Reporting
 // Interval, none for Return to Base. Agents receive them as they are.
 type Params = contract.CommandParams
@@ -147,8 +139,8 @@ func Parse(typ string, raw json.RawMessage) (Type, Params, error) {
 		if p.IntervalMS == nil {
 			return "", p, fmt.Errorf("%w: SET_REPORTING_INTERVAL needs params.interval_ms", ErrInvalid)
 		}
-		if ms := *p.IntervalMS; ms < MinIntervalMS || ms > MaxIntervalMS {
-			return "", p, fmt.Errorf("%w: interval_ms %d: want %d to %d", ErrInvalid, ms, MinIntervalMS, MaxIntervalMS)
+		if ms := *p.IntervalMS; ms < contract.MinIntervalMS || ms > contract.MaxIntervalMS {
+			return "", p, fmt.Errorf("%w: interval_ms %d: want %d to %d", ErrInvalid, ms, contract.MinIntervalMS, contract.MaxIntervalMS)
 		}
 		return SetReportingInterval, p, nil
 	default:

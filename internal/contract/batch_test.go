@@ -93,3 +93,24 @@ func compactJSON(t *testing.T, data []byte) string {
 	}
 	return buf.String()
 }
+
+// Levels and Sources list every level and source constant, each once, and
+// IsLevel and IsSource know exactly those.
+func TestLevelsAndSources(t *testing.T) {
+	for _, l := range []string{LevelDebug, LevelInfo, LevelWarn, LevelError, LevelCritical, LevelUnknown} {
+		if !IsLevel(l) {
+			t.Errorf("IsLevel(%q) = false", l)
+		}
+	}
+	if len(Levels) != 6 || IsLevel("debug") || IsLevel("") {
+		t.Errorf("Levels = %v; IsLevel accepts a level that is not one", Levels)
+	}
+	for _, s := range []string{SourceKernel, SourceAgent, SourceServer} {
+		if !IsSource(s) {
+			t.Errorf("IsSource(%q) = false", s)
+		}
+	}
+	if len(Sources) != 3 || IsSource("Kernel") || IsSource("") {
+		t.Errorf("Sources = %v; IsSource accepts a source that is not one", Sources)
+	}
+}

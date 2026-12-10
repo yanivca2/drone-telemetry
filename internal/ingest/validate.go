@@ -25,8 +25,6 @@ const (
 const maxItemErrors = 10
 
 var (
-	knownLevels = set(contract.LevelDebug, contract.LevelInfo, contract.LevelWarn,
-		contract.LevelError, contract.LevelCritical, contract.LevelUnknown)
 	// Agents send kernel and agent logs; server logs are the server's own.
 	agentSources   = set(contract.SourceKernel, contract.SourceAgent)
 	knownStatuses  = set(contract.StatusIdle, contract.StatusFlying, contract.StatusReturning, contract.StatusCharging)
@@ -128,7 +126,7 @@ func validateItems(b *contract.DecodedBatch, w timeWindow) {
 		}
 	}
 	for level, n := range b.Dropped {
-		if !knownLevels[level] || n < 0 {
+		if !contract.IsLevel(level) || n < 0 {
 			invalid(fmt.Errorf("dropped: %q: %d is not a known level's count", level, n))
 			delete(b.Dropped, level)
 		}
@@ -176,7 +174,7 @@ func validateLog(l *contract.LogEntry) error {
 	switch {
 	case !agentSources[l.Source]:
 		return fmt.Errorf("unknown source %q", l.Source)
-	case !knownLevels[l.Level]:
+	case !contract.IsLevel(l.Level):
 		return fmt.Errorf("unknown level %q", l.Level)
 	case hasNUL(l.Message) || hasNUL(l.FirmwareVer):
 		return errors.New("text holds a NUL byte")

@@ -118,12 +118,6 @@ const (
 	DefaultLogRate = 200
 )
 
-// logLevels are the levels a logs subscription may filter on.
-var logLevels = map[string]bool{
-	contract.LevelDebug: true, contract.LevelInfo: true, contract.LevelWarn: true,
-	contract.LevelError: true, contract.LevelCritical: true, contract.LevelUnknown: true,
-}
-
 // maxSubIDLen bounds a subscription ID.
 const maxSubIDLen = 64
 
@@ -641,7 +635,7 @@ func (b *Broker) newSubscription(c *client, m clientMessage) (*subscription, err
 	if len(m.Filter.Severity) > 0 {
 		s.severity = make(map[string]bool, len(m.Filter.Severity))
 		for _, level := range m.Filter.Severity {
-			if !logLevels[level] {
+			if !contract.IsLevel(level) {
 				return nil, refusal{CodeUnknownSeverity, fmt.Sprintf("unknown severity %q", clip(level))}
 			}
 			s.severity[level] = true

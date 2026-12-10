@@ -50,10 +50,7 @@ type wireBatch struct {
 // commas between them: the largest batch_seq and drop counts, and both arrays.
 func envelopeSize(droneID, bootID string, home contract.Location) int {
 	dropped := map[string]int64{}
-	for _, level := range []string{
-		contract.LevelDebug, contract.LevelInfo, contract.LevelWarn,
-		contract.LevelError, contract.LevelCritical, contract.LevelUnknown,
-	} {
+	for _, level := range contract.Levels {
 		dropped[level] = math.MaxInt64
 	}
 	data, _ := json.Marshal(wireBatch{ //nolint:errchkjson // strings and integers always encode.

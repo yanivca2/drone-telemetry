@@ -53,9 +53,6 @@ func parseUUID(s string) (pgtype.UUID, error) {
 	return u, nil
 }
 
-// logSources are the sources logs.source accepts.
-var logSources = map[string]bool{contract.SourceKernel: true, contract.SourceAgent: true, contract.SourceServer: true}
-
 // checkText rejects text PostgreSQL cannot store: a NUL byte.
 func checkText(fields ...string) error {
 	for _, f := range fields {
@@ -94,7 +91,7 @@ func (r *LogRow) Values() ([]any, error) {
 	if !ok {
 		return nil, fmt.Errorf("log level %q is not stored", r.Level)
 	}
-	if !logSources[r.Source] {
+	if !contract.IsSource(r.Source) {
 		return nil, fmt.Errorf("log source %q is unknown", r.Source)
 	}
 	if err = checkText(r.DroneID, r.Message, r.FirmwareVer); err != nil {

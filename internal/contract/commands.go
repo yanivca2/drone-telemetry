@@ -1,5 +1,13 @@
 package contract
 
+// The reporting intervals SET_REPORTING_INTERVAL accepts, in milliseconds:
+// part of the command's contract, which the server and the agent both check,
+// not a setting.
+const (
+	MinIntervalMS = 200
+	MaxIntervalMS = 60_000
+)
+
 // CommandParams are a command's parameters: IntervalMS for
 // SET_REPORTING_INTERVAL, none for RETURN_TO_BASE.
 type CommandParams struct {
