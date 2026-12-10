@@ -25,13 +25,14 @@ Access is through `pgx` v5 with a pool of 20 connections. Migrations are plain S
 
 ## Schema
 
-Six tables. The two high-volume tables are partitioned by hour, and every idempotency rule from the server design is a key or index here.
+Seven tables. The two high-volume tables are partitioned by hour, and every idempotency rule from the server design is a key or index here.
 
 | Table | One row per | Key | Kept for |
 | --- | --- | --- | --- |
 | `drones` | Drone | `drone_id` | Always |
 | `telemetry` | Telemetry frame | `(drone_id, boot_id, seq, timestamp)` | 6 h |
 | `telemetry_1m` | Drone per minute (averages, min, max) | `(drone_id, bucket)` | 7 days |
+| `rollup_dirty` | Drone minute that got a frame too late for the rollup's window | `(drone_id, bucket)` | Until the next rollup pass |
 | `logs` | Log line, INFO and above (DEBUG is live-only) | `(drone_id, boot_id, seq, timestamp)` | 2 h |
 | `alerts` | Alert incident | `alert_id`; one open per `(drone_id, rule)` | 30 days |
 | `commands` | Command | `command_id` | 30 days |
@@ -83,6 +84,15 @@ CREATE TABLE telemetry_1m (
   PRIMARY KEY (drone_id, bucket)
 );
 CREATE INDEX ON telemetry_1m (bucket);  -- retention deletes by age
+
+-- Minutes the rollup must recompute: a frame arrived after its window passed them.
+CREATE SEQUENCE rollup_dirty_mark;
+CREATE TABLE rollup_dirty (
+  drone_id  text        NOT NULL,
+  bucket    timestamptz NOT NULL,
+  mark      bigint      NOT NULL DEFAULT nextval('rollup_dirty_mark'),
+  PRIMARY KEY (drone_id, bucket)
+);
 
 CREATE TABLE logs (
   drone_id      text        NOT NULL,
@@ -154,7 +164,7 @@ Every write can safely run twice. High-volume rows arrive in batches through `CO
 
 | Data | Written by | How | On a repeat |
 | --- | --- | --- | --- |
-| Telemetry, logs | Batch writer, every 200 ms or 5,000 rows | `COPY` into an unlogged staging table, then `INSERT … SELECT … ON CONFLICT DO NOTHING`, in one transaction | Silently skipped |
+| Telemetry, logs | Batch writer, every 200 ms or 5,000 rows | `COPY` into an unlogged staging table, then `INSERT … SELECT … ON CONFLICT DO NOTHING`, in one transaction. The same statement marks in `rollup_dirty` the (drone, minute) of each frame too late for the rollup's window (older than `ROLLUP_WINDOW` − `ROLLUP_INTERVAL` when written), and frames that turned that old while the write was under way are marked just after the commit; a mark made again takes a new `mark` number | Silently skipped; a late repeat marks its minute again |
 | Drone created | Shard worker, on the first batch it sees from a drone | `INSERT … ON CONFLICT (drone_id) DO NOTHING` from the batch's `firmware_ver` and `home_location` | Existing row (seeded, or from before a restart) kept, home included |
 | Drone firmware | Shard worker, when a batch reports another `firmware_ver` | `UPDATE … WHERE firmware_ver IS DISTINCT FROM $2` | Zero rows |
 | Drone status | Shard worker on each Online/Offline flip; latest frame and location every 5 s at most (`DRONE_ROW_INTERVAL`) | `UPDATE … WHERE drone_id = $1` (the row exists from creation) | Same values written again |
@@ -162,7 +172,7 @@ Every write can safely run twice. High-volume rows arrive in batches through `CO
 | Alert updated, acknowledged, resolved | Shard worker | `UPDATE … WHERE alert_id = $1 AND status IN (…)` | Zero rows; no change |
 | Command created | Command service | `INSERT`, unique on `(drone_id, idempotency_key)` | Returns the first command |
 | Command transitions | Command service | Guarded `UPDATE` (server design doc) | Zero rows; logged as late or repeat |
-| `telemetry_1m` rollup | Rollup job, every 60 s (`ROLLUP_INTERVAL`) | `INSERT … SELECT date_bin('1 minute', timestamp, …) … GROUP BY … ON CONFLICT DO UPDATE` over the last 3 minutes (`ROLLUP_WINDOW`), read drone by drone through `telemetry (drone_id, timestamp DESC)`; the same pass deletes rows older than `ROLLUP_RETENTION` | Recomputed; late frames are folded in. A pass after failed ones, or the first after a restart (from `ROLLUP_WINDOW` plus `CLOCK_SKEW_MAX` before the newest stored minute, at most `TELEMETRY_RETENTION` back, an hour per statement), reaches back far enough that no minute is skipped. A frame arriving later than the window while passes succeed stays raw only |
+| `telemetry_1m` rollup | Rollup job, every 60 s (`ROLLUP_INTERVAL`) | `INSERT … SELECT date_bin('1 minute', timestamp, …) … GROUP BY … ON CONFLICT DO UPDATE` over the last 3 minutes (`ROLLUP_WINDOW`), read drone by drone through `telemetry (drone_id, timestamp DESC)`; the same pass deletes rows older than `ROLLUP_RETENTION` | Recomputed; late frames are folded in. A pass after failed ones, or the first after a restart (from `ROLLUP_WINDOW` plus `CLOCK_SKEW_MAX` before the newest stored minute, at most `TELEMETRY_RETENTION` back, an hour per statement), reaches back far enough that no minute is skipped. Each pass also recomputes the minutes marked in `rollup_dirty`, 1,000 at a time, then deletes the marks whose number it read (a minute marked again meanwhile keeps its mark), so a frame arriving later than the window (an agent backlog after a partition) is folded in at the next pass |
 
 **Why the staging table?** `COPY` is the fastest way into PostgreSQL but cannot skip conflicts on its own. Copying into an unlogged staging table and moving rows across with `ON CONFLICT DO NOTHING` keeps both the speed and the dedup.
 

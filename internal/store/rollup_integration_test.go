@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/testutil"
 )
 
@@ -385,4 +387,256 @@ func TestRollupSlicesOnWholeMinutes(t *testing.T) {
 	if got := mustMinute(t, pool, "drn-a", atSec(8, 0, 0)); got.samples != 2 || got.batteryAvg != 70 {
 		t.Errorf("08:00 = %+v, want both frames (2 samples, battery 70)", got)
 	}
+}
+
+// lateFrame is a frame for the batch writer: drn-a's seq at ts.
+func lateFrame(seq int64, ts time.Time, temp float64) TelemetryRow {
+	f := testFrame(seq)
+	f.DroneID = "drn-a"
+	f.Timestamp = contract.NewTimestamp(ts)
+	f.MotorTempC = temp
+	return f
+}
+
+// waitForStats waits until the writer has counted its telemetry flushes:
+// written rows and duplicates.
+func waitForStats(t *testing.T, w *Writer, written, duplicates int64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for st := w.Stats().Telemetry; st.Written != written || st.Duplicates != duplicates; st = w.Stats().Telemetry {
+		if time.Now().After(deadline) {
+			t.Fatalf("writer stats = %+v, want %d written and %d duplicates", st, written, duplicates)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// The "Done when" check of the late-frame marks: a backlog arriving 10
+// minutes late, past every pass's window, is in telemetry_1m after the
+// next pass. Frames written on time mark nothing; a late repeat marks its
+// minute again, harmlessly.
+func TestRollupFoldsInABacklogTenMinutesLate(t *testing.T) {
+	t.Parallel()
+	pool := rollupDB(t)
+	clk := testutil.NewFakeClock(atSec(10, 10, 0))
+	r := newRollup(pool, clk, &testutil.SyncBuffer{})
+	w := startWriter(t, pool, WriterConfig{Clock: clk, LateAfter: r.LateAfter()})
+
+	// On time: 10:09:59 is written at 10:10.
+	w.AddTelemetry(lateFrame(1, atSec(10, 9, 59), 40))
+	waitForStats(t, w, 1, 0)
+	if n := count(t, pool, `SELECT count(*) FROM rollup_dirty`); n != 0 {
+		t.Fatalf("marks after an on-time frame = %d, want 0", n)
+	}
+	for m := 10; m <= 20; m++ {
+		if _, _, err := r.Pass(t.Context(), atSec(10, m, 5)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := mustMinute(t, pool, "drn-a", atSec(10, 9, 0)); got.samples != 1 || got.tempMax != 40 {
+		t.Fatalf("10:09 before the backlog = %+v", got)
+	}
+
+	// At 10:20 a backlog for 10:09 and 10:10 arrives, along with a repeat
+	// of the frame already stored.
+	clk.Advance(10*time.Minute + 10*time.Second)
+	w.AddTelemetry(lateFrame(1, atSec(10, 9, 59), 40))
+	w.AddTelemetry(lateFrame(2, atSec(10, 9, 10), 95))
+	w.AddTelemetry(lateFrame(3, atSec(10, 9, 20), 60))
+	w.AddTelemetry(lateFrame(4, atSec(10, 10, 30), 50))
+	waitForStats(t, w, 4, 1)
+	if n := count(t, pool, `SELECT count(*) FROM rollup_dirty`); n != 2 {
+		t.Fatalf("marks after the backlog = %d, want 2 (10:09 and 10:10)", n)
+	}
+
+	written, _, err := r.Pass(t.Context(), atSec(10, 21, 5))
+	if err != nil || written != 2 {
+		t.Fatalf("pass after the backlog = %d written, %v; want 2, nil", written, err)
+	}
+	if got := mustMinute(t, pool, "drn-a", atSec(10, 9, 0)); got.samples != 3 || got.tempMax != 95 || got.tempAvg != 65 {
+		t.Errorf("10:09 after the backlog = %+v, want 3 samples, max 95, avg 65", got)
+	}
+	if got := mustMinute(t, pool, "drn-a", atSec(10, 10, 0)); got.samples != 1 || got.tempMax != 50 {
+		t.Errorf("10:10 after the backlog = %+v, want 1 sample, max 50", got)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM rollup_dirty`); n != 0 {
+		t.Errorf("marks left after the pass = %d, want 0", n)
+	}
+}
+
+// A minute marked again while a pass recomputes it keeps its mark for the
+// next pass, which may be the first to see the frame that marked it.
+func TestRollupKeepsAMinuteMarkedAgainMidPass(t *testing.T) {
+	t.Parallel()
+	pool := rollupDB(t)
+	r := newRollup(pool, testutil.NewFakeClock(atSec(10, 30, 0)), &testutil.SyncBuffer{})
+	frame(t, pool, "drn-a", 1, atSec(10, 5, 0), 80, 40, -60)
+	frame(t, pool, "drn-b", 1, atSec(10, 5, 0), 80, 70, -60)
+	mustExec(t, pool, `INSERT INTO rollup_dirty (drone_id, bucket) VALUES ('drn-a', $1), ('drn-b', $1)`, atSec(10, 5, 0))
+	// While the pass writes drn-a's minute, a writer marks it again.
+	mustExec(t, pool, `CREATE FUNCTION remark() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		UPDATE rollup_dirty SET mark = nextval('rollup_dirty_mark') WHERE drone_id = 'drn-a'; RETURN NEW; END $$`)
+	mustExec(t, pool, `CREATE TRIGGER remark AFTER INSERT ON telemetry_1m FOR EACH STATEMENT EXECUTE FUNCTION remark()`)
+	if _, _, err := r.Pass(t.Context(), atSec(10, 30, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM rollup_dirty WHERE drone_id = 'drn-a'`); n != 1 {
+		t.Errorf("drn-a's renewed marks = %d, want 1", n)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM rollup_dirty WHERE drone_id = 'drn-b'`); n != 0 {
+		t.Errorf("drn-b's marks = %d, want 0", n)
+	}
+	mustExec(t, pool, `DROP TRIGGER remark ON telemetry_1m`)
+	if _, _, err := r.Pass(t.Context(), atSec(10, 31, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM rollup_dirty`); n != 0 {
+		t.Errorf("marks after the next pass = %d, want 0", n)
+	}
+	// A marked minute with no frames left (its partition dropped) is
+	// unmarked and writes nothing.
+	mustExec(t, pool, `INSERT INTO rollup_dirty (drone_id, bucket) VALUES ('drn-a', '2026-12-09 09:00Z')`)
+	written, _, err := r.Pass(t.Context(), atSec(10, 32, 0))
+	if err != nil || written != 0 || count(t, pool, `SELECT count(*) FROM rollup_dirty`) != 0 {
+		t.Errorf("pass over an empty marked minute = %d written, %v, %d marks left; want 0, nil, 0",
+			written, err, count(t, pool, `SELECT count(*) FROM rollup_dirty`))
+	}
+}
+
+// A pass whose marked-minute step fails reports which part failed and
+// keeps the marks it did not finish.
+func TestRollupMarkedMinuteErrors(t *testing.T) {
+	t.Parallel()
+	pool := rollupDB(t)
+	r := newRollup(pool, testutil.NewFakeClock(atSec(10, 30, 0)), &testutil.SyncBuffer{})
+	frame(t, pool, "drn-a", 1, atSec(10, 5, 0), 80, 40, -60)
+	mustExec(t, pool, `INSERT INTO rollup_dirty (drone_id, bucket) VALUES ('drn-a', $1)`, atSec(10, 5, 0))
+	mustExec(t, pool, `CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'refused'; END $$`)
+
+	mustExec(t, pool, `CREATE TRIGGER no_unmark BEFORE DELETE ON rollup_dirty FOR EACH STATEMENT EXECUTE FUNCTION refuse()`)
+	written, _, err := r.Pass(t.Context(), atSec(10, 30, 0))
+	if err == nil || !strings.Contains(err.Error(), "rollup unmark") || written != 1 {
+		t.Errorf("pass with a failing unmark = %d written, %v; want 1 and an unmark error", written, err)
+	}
+	mustExec(t, pool, `DROP TRIGGER no_unmark ON rollup_dirty`)
+
+	mustExec(t, pool, `CREATE TRIGGER no_late BEFORE INSERT ON telemetry_1m FOR EACH ROW
+		WHEN (NEW.bucket < '2026-12-09 10:20Z') EXECUTE FUNCTION refuse()`)
+	if _, _, err = r.Pass(t.Context(), atSec(10, 30, 0)); err == nil || !strings.Contains(err.Error(), "rollup late minutes") {
+		t.Errorf("pass with a failing recompute: err = %v, want a late-minutes error", err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM rollup_dirty`); n != 1 {
+		t.Errorf("marks after failed passes = %d, want 1", n)
+	}
+
+	mustExec(t, pool, `ALTER TABLE rollup_dirty RENAME TO rollup_dirty_gone`)
+	if _, _, err = r.Pass(t.Context(), atSec(10, 30, 0)); err == nil || !strings.Contains(err.Error(), "rollup marks") {
+		t.Errorf("pass without rollup_dirty: err = %v, want a marks error", err)
+	}
+}
+
+// LateAfter is the window less one interval.
+func TestRollupLateAfter(t *testing.T) {
+	t.Parallel()
+	r := Rollup{Interval: time.Minute, Window: 3 * time.Minute}
+	if got := r.LateAfter(); got != 2*time.Minute {
+		t.Errorf("LateAfter = %v, want 2m", got)
+	}
+}
+
+// A frame exactly LateAfter old when written is on time; one a moment
+// older is late.
+func TestWriterMarksFromLateAfterOn(t *testing.T) {
+	t.Parallel()
+	pool := rollupDB(t)
+	clk := testutil.NewFakeClock(atSec(10, 30, 0))
+	w := startWriter(t, pool, WriterConfig{Clock: clk, LateAfter: 2 * time.Minute})
+	w.AddTelemetry(lateFrame(1, atSec(10, 28, 0), 40))
+	w.AddTelemetry(lateFrame(2, atSec(10, 27, 59).Add(999*time.Millisecond), 40))
+	waitForStats(t, w, 2, 0)
+	rows, _ := pool.Query(t.Context(), `SELECT bucket FROM rollup_dirty ORDER BY bucket`)
+	marked, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil || len(marked) != 1 || !marked[0].Equal(atSec(10, 27, 0)) {
+		t.Errorf("marked minutes = %v, %v; want only 10:27", marked, err)
+	}
+}
+
+// steppingClock moves on by step each time it is read, as if each step of
+// a write took that long.
+type steppingClock struct {
+	*testutil.FakeClock
+	step time.Duration
+}
+
+func (c steppingClock) Now() time.Time {
+	now := c.FakeClock.Now()
+	c.Advance(c.step)
+	return now
+}
+
+// A frame that turns late while its write is under way, and so may have
+// been missed by a pass that read raw telemetry before the commit, is
+// marked once the write is done.
+func TestWriterMarksRowsThatTurnedLateDuringTheWrite(t *testing.T) {
+	t.Parallel()
+	pool := rollupDB(t)
+	// Every read of the clock is a minute later: the write is judged at
+	// 10:30 and done at 10:31.
+	clk := steppingClock{testutil.NewFakeClock(atSec(10, 30, 0)), time.Minute}
+	w := startWriter(t, pool, WriterConfig{Clock: clk, LateAfter: 2 * time.Minute})
+	w.AddTelemetry(lateFrame(1, atSec(10, 28, 30), 40)) // late only by 10:31
+	w.AddTelemetry(lateFrame(2, atSec(10, 29, 30), 40)) // on time even then
+	waitForStats(t, w, 2, 0)
+	rows, _ := pool.Query(t.Context(), `SELECT bucket FROM rollup_dirty ORDER BY bucket`)
+	marked, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil || len(marked) != 1 || !marked[0].Equal(atSec(10, 28, 0)) {
+		t.Errorf("marked minutes = %v, %v; want only 10:28", marked, err)
+	}
+}
+
+// A late mark that fails after the commit sends the rows back, and their
+// repeat marks them.
+func TestWriterRetriesALateMarkThatFailed(t *testing.T) {
+	t.Parallel()
+	pool := rollupDB(t)
+	clk := steppingClock{testutil.NewFakeClock(atSec(10, 30, 0)), time.Minute}
+	// A sequence counts the marks tried, as a rollback does not undo it.
+	mustExec(t, pool, `CREATE SEQUENCE tries`)
+	mustExec(t, pool, `CREATE FUNCTION refuse_once() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		IF nextval('tries') = 1 THEN RAISE EXCEPTION 'refused' USING ERRCODE = '53000'; END IF;
+		RETURN NULL; END $$`)
+	mustExec(t, pool, `CREATE TRIGGER refuse_once AFTER INSERT ON rollup_dirty FOR EACH ROW EXECUTE FUNCTION refuse_once()`)
+	w := startWriter(t, pool, WriterConfig{Clock: clk, LateAfter: 2 * time.Minute, FlushInterval: 10 * time.Millisecond})
+	w.AddTelemetry(lateFrame(1, atSec(10, 28, 30), 40))
+	// Stored by the first try, the frame counts as a repeat, as after an
+	// unknown commit.
+	waitForStats(t, w, 0, 1)
+	if st := w.Stats().Telemetry; st.Retries == 0 {
+		t.Errorf("writer stats = %+v, want a retry", st)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM rollup_dirty`); n != 1 {
+		t.Errorf("marks = %d, want 1", n)
+	}
+}
+
+// More marks than one chunk are all recomputed and unmarked, a chunk at a
+// time.
+func TestRollupRecomputesMarksInChunks(t *testing.T) {
+	t.Parallel()
+	pool := rollupDB(t)
+	r := newRollup(pool, testutil.NewFakeClock(atSec(10, 30, 0)), &testutil.SyncBuffer{})
+	// 1,000 empty minutes of drn-a fill the first chunk; drn-b's, with a
+	// frame, comes in the second.
+	mustExec(t, pool, `INSERT INTO rollup_dirty (drone_id, bucket)
+		SELECT 'drn-a', TIMESTAMPTZ '2026-12-08 00:00Z' + n * INTERVAL '1 minute' FROM generate_series(1, 1000) n`)
+	frame(t, pool, "drn-b", 1, atSec(10, 5, 0), 80, 40, -60)
+	mustExec(t, pool, `INSERT INTO rollup_dirty (drone_id, bucket) VALUES ('drn-b', $1)`, atSec(10, 5, 0))
+	written, _, err := r.Pass(t.Context(), atSec(10, 30, 0))
+	if err != nil || written != 1 {
+		t.Fatalf("pass = %d written, %v; want 1, nil", written, err)
+	}
+	if n := count(t, pool, `SELECT count(*) FROM rollup_dirty`); n != 0 {
+		t.Errorf("marks left = %d, want 0", n)
+	}
+	mustMinute(t, pool, "drn-b", atSec(10, 5, 0))
 }

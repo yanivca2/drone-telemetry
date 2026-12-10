@@ -286,6 +286,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	writerCfg := cfg.Writer
 	writerCfg.Retention = cfg.Retention
 	writerCfg.Coverage = coverage
+	writerCfg.LateAfter = rollup.LateAfter()
 	writerCfg.Logger = logger
 	writer := store.NewWriter(pool, writerCfg)
 	writer.Start(ctx)

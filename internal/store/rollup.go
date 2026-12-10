@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -22,8 +23,10 @@ const (
 // Rollup keeps telemetry_1m, the per-minute averages, minimums and maximums
 // that charts longer than 6 h read (data layer design, "Write paths"). Each
 // pass recomputes the last Window of minutes from raw telemetry, so frames
-// that arrived late since the last pass are folded in, and deletes rollups
-// older than Retention. Pass does one pass, Run one every Interval.
+// that arrived late since the last pass are folded in, then the minutes the
+// writer marked in rollup_dirty for frames later than that (see LateAfter),
+// and deletes rollups older than Retention. Pass does one pass, Run one
+// every Interval.
 type Rollup struct {
 	Pool *pgxpool.Pool
 	// Interval is the time between passes (ROLLUP_INTERVAL).
@@ -51,6 +54,18 @@ type Rollup struct {
 	// resume touch it, one call at a time.
 	since time.Time
 }
+
+// LateAfter is how old a frame may be when it is committed and still be
+// folded in by the window of a pass that reads it: Window less Interval
+// (every pass that began before the commit set since no later than its own
+// start plus Interval less Window). The writer marks older frames' minutes
+// in rollup_dirty (WriterConfig.LateAfter). With Window at least Interval
+// plus a minute, it is at least a minute.
+func (r *Rollup) LateAfter() time.Duration { return r.Window - r.Interval }
+
+// lateChunk is the most marked minutes one pass reads, recomputes and
+// unmarks at a time (marksSQL's LIMIT).
+const lateChunk = 1000
 
 // catchUpSlice is the most a catch-up recomputes in one statement, so each
 // stays short and a pass cut off midway keeps what it finished.
@@ -124,7 +139,94 @@ func (r *Rollup) Pass(ctx context.Context, now time.Time) (written, deleted int6
 	if err != nil {
 		return written, 0, fmt.Errorf("store: rollup retention: %w", err)
 	}
-	return written, tag.RowsAffected(), nil
+	late, err := r.recomputeMarked(ctx)
+	return written + late, tag.RowsAffected(), err
+}
+
+// markedSQL recomputes the minute buckets $2 of drones $1 (parallel arrays).
+// A minute with no frames left, its raw partition dropped, is left as it is.
+const markedSQL = `
+INSERT INTO telemetry_1m (drone_id, bucket, battery_avg, battery_min, temp_avg, temp_max, signal_avg, signal_min, samples)
+SELECT h.drone_id, h.bucket, m.battery_avg, m.battery_min, m.temp_avg, m.temp_max, m.signal_avg, m.signal_min, m.samples
+  FROM unnest($1::text[], $2::timestamptz[]) AS h(drone_id, bucket)
+  CROSS JOIN LATERAL (
+    SELECT avg(t.battery_pct)::real AS battery_avg, min(t.battery_pct) AS battery_min,
+           avg(t.motor_temp_c)::real AS temp_avg, max(t.motor_temp_c) AS temp_max,
+           avg(t.signal_dbm)::real AS signal_avg, min(t.signal_dbm) AS signal_min,
+           count(*)::int AS samples
+      FROM telemetry t
+     WHERE t.drone_id = h.drone_id AND t.timestamp >= h.bucket AND t.timestamp < h.bucket + INTERVAL '1 minute'
+    HAVING count(*) > 0
+  ) m
+ON CONFLICT (drone_id, bucket) DO UPDATE SET
+  battery_avg = EXCLUDED.battery_avg, battery_min = EXCLUDED.battery_min,
+  temp_avg = EXCLUDED.temp_avg, temp_max = EXCLUDED.temp_max,
+  signal_avg = EXCLUDED.signal_avg, signal_min = EXCLUDED.signal_min,
+  samples = EXCLUDED.samples`
+
+// unmarkSQL deletes the marks $1, $2 whose number is still $3: one marked
+// again since it was read keeps its new number, for the next pass. It locks
+// them in key order, as the writer does, so the two never deadlock.
+const unmarkSQL = `
+DELETE FROM rollup_dirty
+ WHERE (drone_id, bucket, mark) IN (
+   SELECT d.drone_id, d.bucket, d.mark
+     FROM rollup_dirty d
+     JOIN unnest($1::text[], $2::timestamptz[], $3::bigint[]) AS h(drone_id, bucket, mark)
+       ON d.drone_id = h.drone_id AND d.bucket = h.bucket AND d.mark = h.mark
+    ORDER BY d.drone_id, d.bucket
+      FOR UPDATE OF d)`
+
+// marksSQL reads the next lateChunk marks after ($1, $2) in key order.
+const marksSQL = `
+SELECT drone_id, bucket, mark FROM rollup_dirty
+ WHERE (drone_id, bucket) > ($1, $2)
+ ORDER BY drone_id, bucket LIMIT 1000`
+
+// dirtyMinute is one rollup_dirty row.
+type dirtyMinute struct {
+	Drone  string
+	Bucket time.Time
+	Mark   int64
+}
+
+// recomputeMarked recomputes the minutes marked in rollup_dirty and deletes
+// their marks, lateChunk at a time in key order. Each chunk's statements
+// start after its marks were read, so they see every frame whose mark they
+// read. It returns how many buckets it wrote; a chunk done stays done on an
+// error.
+func (r *Rollup) recomputeMarked(ctx context.Context) (int64, error) {
+	var written int64
+	afterDrone, afterBucket := "", time.Time{}
+	for {
+		// Query's error comes back through CollectRows too.
+		rows, _ := r.Pool.Query(ctx, marksSQL, afterDrone, afterBucket) //nolint:errcheck // see above
+		marked, err := pgx.CollectRows(rows, pgx.RowToStructByPos[dirtyMinute])
+		if err != nil {
+			return written, fmt.Errorf("store: rollup marks: %w", err)
+		}
+		if len(marked) == 0 {
+			return written, nil
+		}
+		drones := make([]string, len(marked))
+		buckets := make([]time.Time, len(marked))
+		marks := make([]int64, len(marked))
+		for i, m := range marked {
+			drones[i], buckets[i], marks[i] = m.Drone, m.Bucket, m.Mark
+		}
+		tag, err := r.Pool.Exec(ctx, markedSQL, drones, buckets)
+		if err != nil {
+			return written, fmt.Errorf("store: rollup late minutes: %w", err)
+		}
+		written += tag.RowsAffected()
+		if _, err = r.Pool.Exec(ctx, unmarkSQL, drones, buckets, marks); err != nil {
+			return written, fmt.Errorf("store: rollup unmark: %w", err)
+		}
+		if len(marked) < lateChunk {
+			return written, nil
+		}
+		afterDrone, afterBucket = drones[len(drones)-1], buckets[len(buckets)-1]
+	}
 }
 
 // Run does a pass at once, then one every Interval until ctx ends. The

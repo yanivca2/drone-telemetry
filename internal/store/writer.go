@@ -36,8 +36,14 @@ type WriterConfig struct {
 	// made do not cover, say while upkeep keeps failing: the safety net
 	// that keeps such a row from failing a whole flush.
 	Coverage *Coverage
-	Clock    clock.Clock // defaults to the real clock
-	Logger   *slog.Logger
+	// LateAfter, if positive, marks in rollup_dirty each (drone, minute) of
+	// a frame older than LateAfter when it is written, a repeat included:
+	// the rollup's window has passed that minute, so its pass would not fold
+	// the frame in. A frame that turned that old while its write was under
+	// way is marked just after the commit.
+	LateAfter time.Duration
+	Clock     clock.Clock // defaults to the real clock
+	Logger    *slog.Logger
 }
 
 // TableStats counts one table's rows since the writer started.
@@ -86,8 +92,8 @@ func NewWriter(pool *pgxpool.Pool, cfg WriterConfig) *Writer {
 		cfg.Clock = clock.Real()
 	}
 	return &Writer{
-		telemetry: newTableWriter(pool, cfg, "telemetry", telemetryColumns, cfg.Retention.Telemetry),
-		logs:      newTableWriter(pool, cfg, "logs", logColumns, cfg.Retention.Logs),
+		telemetry: newTableWriter(pool, cfg, "telemetry", telemetryColumns, cfg.Retention.Telemetry, cfg.LateAfter),
+		logs:      newTableWriter(pool, cfg, "logs", logColumns, cfg.Retention.Logs, 0),
 	}
 }
 
@@ -153,6 +159,7 @@ type tableWriter struct {
 	table, insert string
 	columns       []string
 	retention     time.Duration
+	lateAfter     time.Duration // see WriterConfig.LateAfter; insert marks late minutes when positive
 	pool          *pgxpool.Pool
 	cfg           WriterConfig
 
@@ -172,7 +179,7 @@ type tableWriter struct {
 	st          TableStats
 }
 
-func newTableWriter(pool *pgxpool.Pool, cfg WriterConfig, table string, columns []string, retention time.Duration) *tableWriter {
+func newTableWriter(pool *pgxpool.Pool, cfg WriterConfig, table string, columns []string, retention, lateAfter time.Duration) *tableWriter {
 	cols := pgx.Identifier{columns[0]}.Sanitize()
 	for _, c := range columns[1:] {
 		cols += ", " + pgx.Identifier{c}.Sanitize()
@@ -182,11 +189,31 @@ func newTableWriter(pool *pgxpool.Pool, cfg WriterConfig, table string, columns 
 	// never commits them, so concurrent writers stay out of each other's way.
 	insert := fmt.Sprintf(`WITH staged AS (DELETE FROM %s RETURNING %s) INSERT INTO %s (%s) SELECT %s FROM staged ON CONFLICT DO NOTHING`,
 		staging, cols, table, cols, cols)
+	if lateAfter > 0 {
+		// The same move, which also marks the minutes of the rows older than
+		// $1 for the rollup and returns how many rows it inserted. Repeats are
+		// marked too, so a batch retried after an unknown commit marks again.
+		// A mark made again takes a new number (see migration 000005); the
+		// rows go in key order so two statements lock them in the same order.
+		insert = fmt.Sprintf(`WITH staged AS (DELETE FROM %s RETURNING %s),
+inserted AS (INSERT INTO %s (%s) SELECT %s FROM staged ON CONFLICT DO NOTHING RETURNING 1),
+marked AS (`+markLateSQL+` FROM staged WHERE timestamp < $1 ORDER BY 1, 2`+onMarkedSQL+`)
+SELECT count(*) FROM inserted`, staging, cols, table, cols, cols)
+	}
 	return &tableWriter{
-		table: table, insert: insert, columns: columns, retention: retention, pool: pool, cfg: cfg,
+		table: table, insert: insert, columns: columns, retention: retention, lateAfter: lateAfter, pool: pool, cfg: cfg,
 		kick: make(chan struct{}, 1), closing: make(chan struct{}), done: make(chan struct{}),
 	}
 }
+
+// markLateSQL and onMarkedSQL frame the marking of late minutes: a SELECT's
+// FROM and WHERE go between them.
+const (
+	markLateSQL = `INSERT INTO rollup_dirty (drone_id, bucket)
+  SELECT DISTINCT drone_id, date_bin('1 minute', timestamp, TIMESTAMPTZ '2000-01-01 00:00:00Z')`
+	onMarkedSQL = `
+  ON CONFLICT (drone_id, bucket) DO UPDATE SET mark = EXCLUDED.mark`
+)
 
 func (t *tableWriter) stats() TableStats {
 	t.mu.Lock()
@@ -408,13 +435,48 @@ func (t *tableWriter) write(ctx context.Context, rows [][]any) (int64, error) {
 	if _, err = tx.CopyFrom(ctx, pgx.Identifier{t.table + "_staging"}, t.columns, pgx.CopyFromRows(rows)); err != nil {
 		return 0, err
 	}
-	tag, err := tx.Exec(ctx, t.insert)
+	var inserted int64
+	var cutoff time.Time
+	if t.lateAfter > 0 {
+		// Late is judged now, when the row is written, however long it waited.
+		cutoff = t.cfg.Clock.Now().Add(-t.lateAfter)
+		err = tx.QueryRow(ctx, t.insert, cutoff).Scan(&inserted)
+	} else {
+		var tag pgconn.CommandTag
+		tag, err = tx.Exec(ctx, t.insert)
+		inserted = tag.RowsAffected()
+	}
 	if err != nil {
 		return 0, err
 	}
 	// When the connection drops during Commit the outcome is unknown; the rows
 	// are retried, and if they had been committed they count as duplicates.
-	return tag.RowsAffected(), tx.Commit(ctx) // flush ignores the count on an error
+	if err = tx.Commit(ctx); err != nil || t.lateAfter <= 0 {
+		return inserted, err // flush ignores the count on an error
+	}
+	return inserted, t.markLateSince(ctx, rows, cutoff)
+}
+
+// markLateSince marks the minutes of the rows that turned late while their
+// write was under way: older than LateAfter now, but not at cutoff. A pass
+// may have read raw telemetry before they were committed, after its window
+// had passed them. On an error the rows are retried, and their repeat marks
+// them.
+func (t *tableWriter) markLateSince(ctx context.Context, rows [][]any, cutoff time.Time) error {
+	now := t.cfg.Clock.Now().Add(-t.lateAfter)
+	var drones []string
+	var stamps []time.Time
+	for _, row := range rows {
+		ts := row[timestampColumn].(time.Time) //nolint:forcetypeassert // set by values()
+		if !ts.Before(cutoff) && ts.Before(now) {
+			drones, stamps = append(drones, row[0].(string)), append(stamps, ts) //nolint:forcetypeassert // set by values()
+		}
+	}
+	if len(drones) == 0 {
+		return nil
+	}
+	_, err := t.pool.Exec(ctx, markLateSQL+` FROM unnest($1::text[], $2::timestamptz[]) AS r(drone_id, timestamp) ORDER BY 1, 2`+onMarkedSQL, drones, stamps)
+	return err
 }
 
 // retryable reports whether a failed flush may succeed later unchanged: a
