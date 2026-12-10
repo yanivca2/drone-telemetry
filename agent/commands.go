@@ -132,12 +132,8 @@ func (a *Agent) commandLoop(ctx context.Context) {
 				repeats = 0
 			}
 		}
-		if wait > 0 {
-			select {
-			case <-ctx.Done():
-				return
-			case <-a.cfg.Clock.After(wait):
-			}
+		if wait > 0 && !a.sleep(ctx, wait) {
+			return
 		}
 	}
 }
@@ -383,10 +379,8 @@ func (a *Agent) reportLoop(ctx context.Context) {
 		}
 		attempt++
 		a.log.Debug("command report not taken; retrying", "command_id", r.CommandID, "result", res.String(), "wait", wait)
-		select {
-		case <-ctx.Done():
+		if !a.sleep(ctx, wait) {
 			return
-		case <-a.cfg.Clock.After(wait):
 		}
 	}
 }

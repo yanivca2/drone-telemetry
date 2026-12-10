@@ -182,12 +182,8 @@ func (a *Agent) flush(ctx context.Context, batchSeq int64, maxItems, itemBytes i
 		}
 		a.log.Log(ctx, level, "ingest failed; retrying", "batch_seq", batchSeq, "attempt", attempt+1, "wait", wait,
 			"status", res.status, "err", res.err)
-		timer := a.cfg.Clock.NewTimer(wait)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if !a.sleep(ctx, wait) {
 			return false
-		case <-timer.C():
 		}
 	}
 }

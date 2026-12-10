@@ -437,6 +437,9 @@ func TestCommandLoopsStopWithTheirContext(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("the poller did not stop")
 	}
+	if n := clk.Waiters(); n != 0 {
+		t.Fatalf("the poller left %d timers waiting", n)
+	}
 
 	// The reporter, waiting out its backoff after a refused post.
 	clk = testutil.NewFakeClock(time.Now())
@@ -454,6 +457,9 @@ func TestCommandLoopsStopWithTheirContext(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the reporter did not stop")
+	}
+	if n := clk.Waiters(); n != 0 {
+		t.Fatalf("the reporter left %d timers waiting", n)
 	}
 }
 

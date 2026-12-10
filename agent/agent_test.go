@@ -911,6 +911,10 @@ func TestRunStopsWhileWaitingToReconnect(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Run did not return")
 	}
+	// The reconnect backoff is stopped with the agent, not left to fire.
+	if n := clk.Waiters(); n != 0 {
+		t.Fatalf("%d timers still waiting after Run returned", n)
+	}
 }
 
 func TestRunStopsWhileReading(t *testing.T) {

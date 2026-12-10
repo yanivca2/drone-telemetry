@@ -361,12 +361,24 @@ func (a *Agent) kernelLoop(ctx context.Context) {
 			warned = true
 			a.agentLog(contract.LevelWarn, "kernel source not reachable; still trying")
 		}
-		select {
-		case <-ctx.Done():
+		if !a.sleep(ctx, backoff) {
 			return
-		case <-a.cfg.Clock.After(backoff):
 		}
 		backoff = min(2*backoff, a.cfg.ReconnectMax) // 100ms, 200ms, 400ms, … 5s
+	}
+}
+
+// sleep waits d on the agent's clock, or until ctx ends, and reports whether
+// the wait ran its course. The timer is stopped either way, so a drone that
+// stops in the middle of a backoff leaves no timer behind.
+func (a *Agent) sleep(ctx context.Context, d time.Duration) bool {
+	timer := a.cfg.Clock.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C():
+		return true
 	}
 }
 
