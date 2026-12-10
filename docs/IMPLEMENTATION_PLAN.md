@@ -647,7 +647,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   The architecture diagram and the protocol choices (HTTP + gzip JSON, long-poll for commands, WebSockets to the dashboard), the database design (tables, keys, partitions, rollup, `point` locations) and the concurrency strategy (shards, rings, broker). A kernel section, as the team asked: our `kernel_log.h` field table (offsets, sizes, types), little-endian byte order, the fixed 128-byte record with no length prefix (one record is one frame on the Unix socket), how `message` handles NUL padding and invalid UTF-8, the level enum, what happens on a short read or a reconnect, and what a different header or generator would touch: rerun `go generate` for a new header, and change `KERNEL_GEN_CMD` for a new generator.
 
   *Done when:* each choice states the alternative it was weighed against. *Commit:* `docs: architecture decisions`
-- [ ] **E14.3 Resilience strategy**
+- [x] **E14.3 Resilience strategy**
 
   How duplicates, out-of-order and stale data, disconnects, reconnects and restarts are handled; command timeouts, late results and the two routes for reports; and backpressure at every hop. Link each point to the test that proves it.
 
