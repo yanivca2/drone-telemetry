@@ -156,7 +156,47 @@ func TestResentDeliveryKeepsTheAlertHistory(t *testing.T) {
 		if got := history(gotRows); !slices.Equal(got, want) {
 			t.Fatalf("alert history =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
+		// Each boot after the first is marked once (E11.2), however often
+		// the server sees it.
+		_, wantLogs, _ := wantRows.snapshot()
+		_, gotLogs, _ := gotRows.snapshot()
+		if got, want := markers(gotLogs), markers(wantLogs); !slices.Equal(got, want) {
+			t.Fatalf("restart markers = %v, want %v", got, want)
+		}
 	})
+}
+
+// markers returns the restart markers among stored log rows, in order.
+func markers(logs []string) []string {
+	return slices.DeleteFunc(slices.Clone(logs), func(r string) bool { return !strings.HasSuffix(r, "/-1") })
+}
+
+// checkMarkers checks a delivery's restart markers, which depend on the
+// order the boots' frames arrived in: no boot is marked twice, only a boot
+// that sent frames and took over from an earlier boot is marked, and every
+// takeover is (the boot of the current and stale frames streamed changed).
+func checkMarkers(t *rapid.T, rec *recorder, framesOf map[string]bool) {
+	_, logs, published := rec.snapshot()
+	takeovers, latest := 0, ""
+	for _, f := range eventsOf[FrameEvent](published) {
+		if f.Class == "current" || f.Class == "stale" {
+			if latest != "" && f.BootID != latest {
+				takeovers++
+			}
+			latest = f.BootID
+		}
+	}
+	if n := len(markers(logs)); n != takeovers {
+		t.Fatalf("%d restart markers %v for %d takeovers", n, markers(logs), takeovers)
+	}
+	seen := map[string]bool{}
+	for _, m := range markers(logs) {
+		boot := strings.Split(m, "/")[1]
+		if seen[boot] || boot == boots[0][:1] || !framesOf[boot] {
+			t.Fatalf("restart markers %v: boot %s marked twice, or without taking over", markers(logs), boot)
+		}
+		seen[boot] = true
+	}
 }
 
 // checkAlertInvariants checks what a shuffled delivery's alert history must
@@ -242,6 +282,18 @@ func TestShuffledDeliveryMatchesInOrderDelivery(t *testing.T) {
 
 		wantFrames, wantLogs, _ := wantRows.snapshot()
 		gotFrames, gotLogs, _ := gotRows.snapshot()
+		// The server's restart markers depend on which boot's frames came
+		// first: checked on their own, and left out of the rows compared.
+		framesOf := map[string]bool{}
+		for _, b := range clean {
+			if len(b.Telemetry) > 0 {
+				framesOf[b.BootID[:1]] = true
+			}
+		}
+		checkMarkers(t, wantRows, framesOf)
+		checkMarkers(t, gotRows, framesOf)
+		wantLogs = slices.DeleteFunc(wantLogs, func(r string) bool { return strings.HasSuffix(r, "/-1") })
+		gotLogs = slices.DeleteFunc(gotLogs, func(r string) bool { return strings.HasSuffix(r, "/-1") })
 		for name, rows := range map[string][2][]string{"frames": {gotFrames, wantFrames}, "logs": {gotLogs, wantLogs}} {
 			if got, want := asStored(rows[0]), asStored(rows[1]); !slices.Equal(got, want) {
 				t.Fatalf("stored %s = %v, want %v", name, got, want)

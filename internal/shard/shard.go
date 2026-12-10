@@ -388,6 +388,10 @@ type heldAlert struct {
 // whose items it rejected for their timestamps; the reasons follow.
 const ClockSkewMessage = "clock skew: timestamps rejected"
 
+// RestartMessage starts the WARN log the server writes when a drone's boot
+// changes (the restart marker); the old and new boot IDs follow.
+const RestartMessage = "drone restarted: data buffered before the restart may be lost"
+
 // The reasons a clock skew log names.
 const (
 	SkewAheadText  = "timestamps ahead of server time"
@@ -779,6 +783,7 @@ func (w *worker) process(m message) {
 			DroneID: b.DroneID, BootID: b.BootID, LogEntry: *l, Late: now.Sub(l.Timestamp.Time) > s.cfg.StaleAfter,
 		})
 	}
+	rebooted := false
 	for i := range b.Telemetry {
 		f := &fleet.Frame{BootID: b.BootID, TelemetryFrame: b.Telemetry[i]}
 		prevBoot, hadLatest := d.state.LatestBoot()
@@ -797,6 +802,10 @@ func (w *worker) process(m message) {
 				// A reboot: a breach waiting out its `for` cannot be known
 				// to have lasted.
 				d.alerts.Interrupt()
+				// Once left, a boot is old: its frames are history only, so
+				// a boot takes over the latest state, and is marked, once.
+				w.logRestart(b, prevBoot, m.receivedAt)
+				rebooted = true
 			}
 		}
 		for _, c := range d.alerts.Observe(alertKind(class), &f.TelemetryFrame, wallUTC(now)) {
@@ -809,7 +818,9 @@ func (w *worker) process(m message) {
 		d.firmware, row.FirmwareChanged = b.FirmwareVer, true
 	}
 	v := w.publishView(d, now)
-	if d.dirty && now.Sub(d.rowAt) >= s.cfg.RowInterval {
+	// The new boot is written at once: a server restarted from an older row
+	// would see the restart again, and mark it again.
+	if d.dirty && (rebooted || now.Sub(d.rowAt) >= s.cfg.RowInterval) {
 		row.Latest, d.rowAt, d.dirty = v.Latest, now, false
 	}
 	w.writeRow(row)
@@ -885,6 +896,20 @@ func (w *worker) logClockSkew(b *contract.DecodedBatch, receivedAt time.Time) {
 		Timestamp: contract.NewTimestamp(receivedAt), FirmwareVer: b.FirmwareVer,
 		Message: fmt.Sprintf("%s: boot %s: %s; server time %s",
 			ClockSkewMessage, b.BootID, strings.Join(reasons, ", "), receivedAt.UTC().Format(time.RFC3339Nano)),
+	}
+	w.s.cfg.Sink.Log(b.DroneID, b.BootID, &l, receivedAt)
+	w.s.cfg.Publisher.Publish(StreamLogs, LogEvent{DroneID: b.DroneID, BootID: b.BootID, LogEntry: l})
+}
+
+// logRestart stores and streams the restart marker: a WARN server log for
+// b's drone, whose boot changed from oldBoot to b's. Its agent cannot report
+// what it lost in the restart, as its buffers went with it. It is keyed by
+// the new boot with seq -1 and timed by the server's clock.
+func (w *worker) logRestart(b *contract.DecodedBatch, oldBoot string, receivedAt time.Time) {
+	l := contract.LogEntry{
+		Seq: contract.ServerSeq, Source: contract.SourceServer, Level: contract.LevelWarn,
+		Timestamp: contract.NewTimestamp(receivedAt), FirmwareVer: b.FirmwareVer,
+		Message: fmt.Sprintf("%s; previous boot %s, new boot %s", RestartMessage, oldBoot, b.BootID),
 	}
 	w.s.cfg.Sink.Log(b.DroneID, b.BootID, &l, receivedAt)
 	w.s.cfg.Publisher.Publish(StreamLogs, LogEvent{DroneID: b.DroneID, BootID: b.BootID, LogEntry: l})

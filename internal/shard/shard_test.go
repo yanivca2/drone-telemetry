@@ -231,6 +231,65 @@ func TestARebootKeepsTheNewBootCurrent(t *testing.T) {
 	}
 }
 
+// When a drone's boot changes, the worker stores and streams one restart
+// marker: a WARN server log keyed by the new boot with seq -1, naming both
+// boots. The server sees the new boot many times (a repeated batch, later
+// batches, a late batch of the old boot in between) and still marks it once;
+// a drone's first boot, and a new boot heard from only through logs, are
+// not marked.
+func TestARestartIsMarkedOnce(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{}
+	clk := testutil.NewFakeClock(t0.Add(time.Minute))
+	s := newShards(t, rec, clk, 1, 16)
+	steps := []*contract.DecodedBatch{
+		batchOf("drn-0001", bootA, 0, []item{{0, 0}}, []item{{0, 0}}),     // first boot: no marker
+		batchOf("drn-0001", bootB, 0, []item{{0, 15 * time.Second}}, nil), // logs only: not yet
+		batchOf("drn-0001", bootB, 1, nil, []item{{0, 20 * time.Second}}), // B takes over: marked
+		batchOf("drn-0001", bootB, 1, nil, []item{{0, 20 * time.Second}}), // a repeat
+		batchOf("drn-0001", bootA, 1, nil, []item{{1, 25 * time.Second}}), // late, from the old boot
+		batchOf("drn-0001", bootB, 2, nil, []item{{1, 30 * time.Second}}), // B again
+		batchOf("drn-0002", bootB, 0, nil, []item{{0, 30 * time.Second}}), // another drone's first boot
+		batchOf("drn-0001", bootB, 3, []item{{1, 31 * time.Second}}, []item{{2, 31 * time.Second}}),
+	}
+	for i, b := range steps {
+		route(t, s, b)
+		drain(t, s, int64(i+1))
+		clk.Advance(time.Second)
+	}
+	_, logs, published := rec.snapshot()
+	if fmt.Sprint(logs) != "[drn-0001/a/0 drn-0001/b/0 drn-0001/b/-1 drn-0001/b/1]" {
+		t.Fatalf("stored logs = %v, want one marker, after B took over", logs)
+	}
+	var marks []LogEvent
+	for _, e := range eventsOf[LogEvent](published) {
+		if e.Source == contract.SourceServer {
+			marks = append(marks, e)
+		}
+	}
+	if len(marks) != 1 {
+		t.Fatalf("streamed %d markers, want 1", len(marks))
+	}
+	// The new boot's row is written at once, though RowInterval (the
+	// default, 5 s) has not passed since the first boot's: a server
+	// restarted from the row must not see the restart again.
+	var latest []string
+	for _, r := range rec.droneRows() {
+		if r.DroneID == "drn-0001" && r.Latest != nil {
+			latest = append(latest, r.Latest.BootID[:1])
+		}
+	}
+	if len(latest) < 2 || fmt.Sprint(latest[:2]) != "[a b]" {
+		t.Fatalf("drone rows with a latest frame: %v, want the first boot's, then the new boot's at once", latest)
+	}
+	m := marks[0]
+	if m.DroneID != "drn-0001" || m.BootID != bootB || m.Seq != contract.ServerSeq || m.Level != contract.LevelWarn ||
+		m.FirmwareVer != "1.0.0" || !m.Timestamp.Equal(t0.Add(time.Minute+2*time.Second)) ||
+		m.Message != RestartMessage+"; previous boot "+bootA+", new boot "+bootB {
+		t.Fatalf("marker = %+v", m)
+	}
+}
+
 func TestDropTotalsReachTheView(t *testing.T) {
 	t.Parallel()
 	s := newShards(t, &recorder{}, testutil.NewFakeClock(t0), 1, 4)
@@ -385,7 +444,8 @@ func rowSummary(r DroneRow) string {
 // Drone rows: created on first sight with the batch's firmware and home,
 // firmware written when it changes (not from a boot left behind), and the
 // latest state at most every RowInterval: on a batch when due, on the
-// worker's ticker for a drone gone quiet, and at Close for what is left.
+// worker's ticker for a drone gone quiet, and at Close for what is left;
+// a new boot's at once.
 func TestDroneRows(t *testing.T) {
 	t.Parallel()
 	rec := &recorder{}
@@ -415,7 +475,7 @@ func TestDroneRows(t *testing.T) {
 	clk.Advance(3 * time.Second)
 	testutil.Eventually(t, 5*time.Second, func() bool { return rows() == 2 })
 	clk.Advance(time.Second)
-	step(bootBBatch(0, item{0, 2 * time.Second})) // 10:01:06: new firmware; state not due
+	step(bootBBatch(0, item{0, 2 * time.Second})) // 10:01:06: new firmware; a new boot's state is written at once
 	late := batchOf("drn-0001", bootA, 2, nil, []item{{2, 3 * time.Second}})
 	step(late) // old boot, old firmware: history only, no change
 	if err := s.Close(t.Context()); err != nil {
@@ -428,9 +488,8 @@ func TestDroneRows(t *testing.T) {
 	}
 	want := []string{
 		"drn-0001 create(52.3,1.0.0) firmware=1.0.0 latest=a/0 status=ONLINE seen=10:01:00",
-		"drn-0001 latest=a/1", // by the ticker
-		"drn-0001 firmware=2.0.0",
-		"drn-0001 latest=b/0", // at Close
+		"drn-0001 latest=a/1",                // by the ticker
+		"drn-0001 firmware=2.0.0 latest=b/0", // nothing left for Close
 	}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("rows =\n%v\nwant\n%v", got, want)

@@ -536,7 +536,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   A wrapper around the agent's HTTP client for flaky drones. It drops 20% of sends, sends 10% of batches twice, holds back 15% and sends them after the next batch, delays command collection by 0–40 s, and every 3–6 min goes silent for 20–40 s. Seeded by `SIM_SEED`. Selected by the flaky scenario.
 
   *Done when:* a test with a fixed seed reproduces the exact same sequence of faults. *Commit:* `feat(simulator): chaos layer for the flaky scenario`
-- [ ] **E11.2 Restart marker**
+- [x] **E11.2 Restart marker**
 
   When a drone's `boot_id` changes, the shard writes a WARN log with source `server`, both boot IDs and the "data buffered before the restart may be lost" message, keyed with `seq = -1`.
 
