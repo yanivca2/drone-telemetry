@@ -104,6 +104,11 @@ type Config struct {
 	DroneIDOffset  int      // DRONE_ID_OFFSET: the Nominal fleet is numbered from DRONE_ID_OFFSET+1
 	KernelLogRate  float64  // KERNEL_LOG_RATE: kernel events per drone per second, in the seeded logs
 	WarningAtStart []string // WARNING_AT_START: drones whose history ends mid-breach
+
+	// seedShape, set only by tests, shrinks the seed: its History, Recent,
+	// OfflineFor and Episodes replace the demo's defaults (zero keeps one).
+	// Not a setting: the seed's shape describes the demo.
+	seedShape gen.Config
 }
 
 func loadConfig(env *config.Env) (Config, error) {
@@ -336,6 +341,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		seeded, err = seed.Load(ctx, pool, seed.Config{Gen: gen.Config{
 			Seed: cfg.SimSeed, DroneCount: cfg.DroneCount, IDOffset: cfg.DroneIDOffset, End: now, Rules: rules, CommandTimeout: cfg.CommandTimeout,
 			KernelRate: cfg.KernelLogRate, Warning: cfg.WarningAtStart,
+			History: cfg.seedShape.History, Recent: cfg.seedShape.Recent, OfflineFor: cfg.seedShape.OfflineFor, Episodes: cfg.seedShape.Episodes,
 		}, Coverage: coverage, Logger: logger})
 		if err != nil {
 			return err
