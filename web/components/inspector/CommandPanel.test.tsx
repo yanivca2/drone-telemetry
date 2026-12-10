@@ -82,7 +82,7 @@ describe("CommandPanel", () => {
     await screen.findByRole("list", { name: "Commands" });
     expect(rows().map((r) => r.getAttribute("data-status"))).toEqual(["DELIVERED", "COMPLETED", "FAILED", "PENDING", "TIMED_OUT"]);
     expect(rowTexts()).toEqual([
-      expect.stringMatching(/^Set reporting interval to 2.5 sDelivered\s*received \d\d:\d\d:\d\d$/),
+      expect.stringMatching(/^Set reporting interval to 2.5 sDelivered\s*received 10:00:03$/), // UTC, as the chart and the log rows
       "Return to BaseCompletedin 1.5 s",
       "Return to BaseFailedalready charging at base",
       "Return to BasePendingwaiting 4 s",

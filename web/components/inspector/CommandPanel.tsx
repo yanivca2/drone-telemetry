@@ -149,7 +149,8 @@ function LocalRow({ local, onRetry }: { local: LocalCommand; onRetry: (l: LocalC
 
 const seconds = (from: string, to: string) => Math.max(0, (Date.parse(to) - Date.parse(from)) / 1000);
 const fmtSeconds = (s: number) => `${s < 10 ? s.toFixed(1) : Math.round(s)} s`;
-const clock = (t: string) => new Date(t).toLocaleTimeString("en-GB", { hour12: false });
+/** A time as HH:MM:SS in UTC, as the chart and the log rows show times. */
+const clock = (t: string) => new Date(t).toLocaleTimeString("en-GB", { hour12: false, timeZone: "UTC" });
 
 const statusView: Record<Command["status"], { label: string; className: string }> = {
   PENDING: { label: "Pending", className: "text-muted-foreground" },
