@@ -504,7 +504,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `GET /api/drones/{id}/telemetry?metric=&from=&to=&bucket=`, bucketed with `date_bin` to at most 500 points. Ranges up to 6 h read raw telemetry; longer ranges read `telemetry_1m`.
 
   *Done when:* tests cover both sources and the 500-point cap. *Commit:* `feat(api): bucketed telemetry history`
-- [ ] **E10.3 Per-drone telemetry stream**
+- [x] **E10.3 Per-drone telemetry stream**
 
   A `telemetry` stream that sends every accepted frame of one subscribed drone, late ones included, as the server design says. Each event carries `class: "current" | "stale" | "history"`, from the shard's classification; duplicates are never streamed. Today the shards publish only current and stale frames; publish history frames too, and make the v0 home page's telemetry card ignore `history` frames until the Inspector replaces it.
 

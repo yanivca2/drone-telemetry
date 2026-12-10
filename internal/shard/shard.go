@@ -194,11 +194,15 @@ type LogEvent struct {
 // source.
 func (e LogEvent) FilterFields() (droneID, level, source string) { return e.DroneID, e.Level, e.Source }
 
-// FrameEvent is a telemetry frame that became a drone's latest state.
+// FrameEvent is an accepted telemetry frame on the telemetry stream.
 type FrameEvent struct {
 	DroneID string `json:"drone_id"`
 	BootID  string `json:"boot_id"`
 	contract.TelemetryFrame
+	// Class is the shard's classification: current, stale or history. The
+	// Inspector's cards take current and stale frames; its chart takes all,
+	// each at its timestamp.
+	Class string `json:"class"`
 }
 
 // FilterFields gives the live stream's filters the frame's drone.
@@ -784,9 +788,11 @@ func (w *worker) process(m message) {
 			continue
 		}
 		s.cfg.Sink.Telemetry(b.DroneID, f, m.receivedAt)
+		// Every accepted frame is streamed, late ones too; only duplicates
+		// are not.
+		s.cfg.Publisher.Publish(StreamTelemetry, FrameEvent{DroneID: b.DroneID, BootID: b.BootID, TelemetryFrame: f.TelemetryFrame, Class: class.String()})
 		if class == fleet.CurrentButStale || class == fleet.Current {
 			d.dirty = true
-			s.cfg.Publisher.Publish(StreamTelemetry, FrameEvent{DroneID: b.DroneID, BootID: b.BootID, TelemetryFrame: f.TelemetryFrame})
 			if hadLatest && prevBoot != f.BootID {
 				// A reboot: a breach waiting out its `for` cannot be known
 				// to have lasted.

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -118,6 +119,68 @@ func TestPostedBatchReachesWebSocketClients(t *testing.T) {
 	if frameMsg.Stream != "telemetry" || frameMsg.Seq != 2 || frameMsg.Data["battery_pct"] != 99.5 {
 		t.Fatalf("telemetry message = %+v", frameMsg)
 	}
+}
+
+// frameBatch posts one batch of telemetry frames for drone, each given as
+// seq and age (how long before now it was taken).
+func frameBatch(t *testing.T, url, drone string, batchSeq int, frames ...[2]int) {
+	t.Helper()
+	now := time.Now().UTC()
+	var items []string
+	for _, f := range frames {
+		ts := now.Add(-time.Duration(f[1]) * time.Second).Format("2006-01-02T15:04:05.000Z")
+		items = append(items, fmt.Sprintf(`{"seq":%d,"timestamp":%q,"location":{"lat":52.3,"lon":4.8},"battery_pct":%d,"signal_dbm":-60,"motor_temp_c":20,"status":"FLYING"}`, f[0], ts, f[0]))
+	}
+	body := fmt.Sprintf(`{"v":1,"drone_id":%q,"boot_id":"6f1c1f5e-0000-4000-8000-000000000001","batch_seq":%d,"firmware_ver":"0.1.0","home_location":{"lat":52.3,"lon":4.8},"logs":[],"telemetry":[%s]}`,
+		drone, batchSeq, strings.Join(items, ","))
+	resp, err := http.Post(url+"/v1/ingest", "application/json", strings.NewReader(body)) //nolint:noctx // test
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted {
+		t.Fatalf("ingest answered %d, want 202", resp.StatusCode)
+	}
+}
+
+// The "Done when" check for the per-drone telemetry stream: a subscriber to
+// one drone gets only that drone's accepted frames, each with its class: a
+// late frame as history, a backlog frame as stale, a duplicate not at all.
+func TestTelemetryStreamCarriesEveryAcceptedFrameWithItsClass(t *testing.T) {
+	handler, broker := testHandler(t)
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	ws := wstest.Dial(t, "ws"+strings.TrimPrefix(srv.URL, "http")+"/ws")
+	ws.Subscribe("t", stream.StreamTelemetry, map[string]string{"drone_id": "drn-0001"})
+	testutil.Eventually(t, 2*time.Second, func() bool { return broker.Subscriptions(stream.StreamTelemetry) == 1 })
+
+	stale := int(testConfig().StaleAfter/time.Second) + 30
+	frameBatch(t, srv.URL, "drn-0001", 0, [2]int{10, 5})               // current
+	frameBatch(t, srv.URL, "drn-0002", 0, [2]int{10, 5})               // another drone
+	frameBatch(t, srv.URL, "drn-0001", 1, [2]int{8, 7}, [2]int{10, 5}) // late, then a duplicate
+	frameBatch(t, srv.URL, "drn-0001", 2, [2]int{11, stale})           // newer seq, but old: a backlog
+	frameBatch(t, srv.URL, "drn-0001", 3, [2]int{12, 0})               // current again
+
+	var got []string
+	for range 4 {
+		var m struct {
+			stream.Message
+			Data struct {
+				DroneID string `json:"drone_id"`
+				Seq     int    `json:"seq"`
+				Class   string `json:"class"`
+			} `json:"data"`
+		}
+		ws.ReadJSON(&m)
+		if m.Type != "event" || m.Stream != "telemetry" || m.Data.DroneID != "drn-0001" {
+			t.Fatalf("message = %+v", m)
+		}
+		got = append(got, fmt.Sprintf("%d %s", m.Data.Seq, m.Data.Class))
+	}
+	if want := "[10 current 8 history 11 stale 12 current]"; fmt.Sprint(got) != want {
+		t.Fatalf("frames = %v, want %s", got, want)
+	}
+	ws.ExpectNoMessage(200 * time.Millisecond)
 }
 
 func TestHealthz(t *testing.T) {

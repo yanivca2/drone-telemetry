@@ -88,3 +88,25 @@ describe("commands stream messages", () => {
     }
   });
 });
+
+describe("telemetry stream messages", () => {
+  const frame = {
+    drone_id: "drn-0001",
+    boot_id: "b1",
+    seq: 3,
+    timestamp: "2026-12-09T10:00:00Z",
+    location: { lat: 52, lon: 5 },
+    battery_pct: 80,
+    signal_dbm: -60,
+    motor_temp_c: 40,
+    status: "FLYING",
+  };
+
+  test("a frame carries the server's class", () => {
+    for (const c of ["current", "stale", "history"]) expect(isEventData("telemetry", { ...frame, class: c })).toBe(true);
+  });
+
+  test("a frame without a known class is refused", () => {
+    for (const bad of [frame, { ...frame, class: "late" }, { ...frame, class: 1 }]) expect(isEventData("telemetry", bad)).toBe(false);
+  });
+});

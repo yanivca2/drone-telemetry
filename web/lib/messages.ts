@@ -33,6 +33,7 @@ const isLocation = (v: unknown) => isObj(v) && isNum(v.lat) && isNum(v.lon);
 const isLevel = oneOf("DEBUG", "INFO", "WARN", "ERROR", "CRITICAL", "UNKNOWN");
 const isSource = oneOf("kernel", "agent", "server");
 const isPresence = oneOf("ONLINE", "OFFLINE", "UNKNOWN");
+const isFrameClass = oneOf("current", "stale", "history");
 
 /** A log line (stream "logs"). */
 export function isLogLine(v: unknown): v is LogLine {
@@ -98,7 +99,8 @@ export function isTelemetryFrame(v: unknown): v is TelemetryFrame {
     isNum(v.battery_pct) &&
     isNum(v.signal_dbm) &&
     isNum(v.motor_temp_c) &&
-    isStr(v.status)
+    isStr(v.status) &&
+    isFrameClass(v.class)
   );
 }
 

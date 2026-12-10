@@ -168,17 +168,18 @@ func TestWorkersStoreDedupAndPublish(t *testing.T) {
 		t.Errorf("stored logs = %v, want %s", logs, want)
 	}
 	// Published: logs 0 and 1 (log 0 is 31 s old at 10:01: late), frames 0
-	// and 2, then log 2; the late frame 1 is history only.
+	// and 2, then log 2 and the late frame 1 as history; the repeated frame 2
+	// not at all.
 	var got []string
 	for _, p := range published {
 		switch e := p.(type) {
 		case LogEvent:
 			got = append(got, fmt.Sprintf("log%d late=%v", e.Seq, e.Late))
 		case FrameEvent:
-			got = append(got, fmt.Sprintf("frame%d", e.Seq))
+			got = append(got, fmt.Sprintf("frame%d %s", e.Seq, e.Class))
 		}
 	}
-	if want := "[log0 late=true log1 late=false frame0 frame2 log2 late=false]"; fmt.Sprint(got) != want {
+	if want := "[log0 late=true log1 late=false frame0 current frame2 current log2 late=false frame1 history]"; fmt.Sprint(got) != want {
 		t.Errorf("published %v, want %s", got, want)
 	}
 
@@ -208,7 +209,7 @@ func TestStaleFramesAreAppliedAndCounted(t *testing.T) {
 		t.Fatalf("stats = %+v", st)
 	}
 	_, _, published := rec.snapshot()
-	if frames := eventsOf[FrameEvent](published); len(frames) != 1 {
+	if frames := eventsOf[FrameEvent](published); len(frames) != 1 || frames[0].Class != "stale" {
 		t.Fatalf("published frames %v, want the stale frame", frames)
 	}
 }
