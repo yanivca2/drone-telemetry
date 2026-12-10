@@ -7,9 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -190,6 +192,17 @@ func TestRunSeedsAnEmptyDatabase(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), cfg) }()
 	testutil.Eventually(t, 4*startTimeout, func() bool { return strings.Contains(logs.String(), `"msg":"ready"`) })
+	// The simulator asks where the seeded history starts.
+	addr := regexp.MustCompile(`"msg":"ready","addr":"([^"]+)"`).FindStringSubmatch(logs.String())
+	resp, err := http.Get("http://" + addr[1] + "/v1/seed") //nolint:noctx // a test against a local server
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"epoch"`) {
+		t.Errorf("GET /v1/seed: %d %s", resp.StatusCode, body)
+	}
 	cancel()
 	if err := <-done; err != nil {
 		t.Fatalf("run = %v", err)

@@ -127,8 +127,11 @@ func (c Config) check() error {
 type Set struct {
 	// Epoch is when the history starts: model time 0 of every drone, End
 	// minus the history. The simulator fast-forwards its models from here.
-	Epoch  time.Time
-	Drones []Drone
+	Epoch time.Time
+	// WarningAt is when the Warning drones' warning episode began, on the
+	// model's grid: the simulator starts it at the same moment.
+	WarningAt time.Time
+	Drones    []Drone
 	// Rollups are telemetry_1m rows, by drone, then bucket.
 	Rollups []Rollup
 	// Telemetry is raw frames of each drone's last minutes, by drone, then time.
@@ -223,7 +226,7 @@ func Generate(cfg Config) (*Set, error) {
 	close(jobs)
 	wg.Wait()
 
-	set := &Set{Epoch: cfg.End.Add(-cfg.History)}
+	set := &Set{Epoch: cfg.End.Add(-cfg.History), WarningAt: cfg.End.Add(-warningLead)}
 	for _, o := range outs {
 		set.Drones = append(set.Drones, o.drone)
 		set.Rollups = append(set.Rollups, o.rollups...)

@@ -573,7 +573,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `internal/seed` writes the generated set once, when `drones` is empty, in one transaction using `COPY`: drone rows, 24 h of `telemetry_1m`, the last 15 min of raw `telemetry`, logs, alerts and commands. It logs how long seeding took.
 
   *Done when:* an integration test seeds an empty database twice and the second run changes nothing, and seeding the full fleet takes under 20 s on a laptop. *Commit:* `feat(seed): idempotent seed writer`
-- [ ] **E12.3 Live data continues the seeded history**
+- [x] **E12.3 Live data continues the seeded history**
 
   At start-up the simulator fast-forwards the same model with the same seed, so each drone's first live frame continues its seeded history instead of jumping. `WARNING_AT_START` makes the listed drones start in the middle of an anomalous episode, so live data agrees with the seeded alerts.
 

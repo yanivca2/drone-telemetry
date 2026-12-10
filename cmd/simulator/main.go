@@ -20,6 +20,7 @@ import (
 	"drone-telemetry/agent"
 	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/obs"
+	"drone-telemetry/internal/seed/gen"
 	"drone-telemetry/simulator"
 )
 
@@ -77,6 +78,9 @@ type Config struct {
 	ControlAddr string // CONTROL_ADDR: control API address
 	LogLevel    string // LOG_LEVEL: debug, info, warn or error
 	ReadyFile   string // READY_FILE: if set, created once the simulator is ready (for health checks)
+	// WarningAtStart is WARNING_AT_START: drones that start in the middle of
+	// a warning episode, as their seeded history ends.
+	WarningAtStart []string
 }
 
 func loadConfig(env *config.Env) (Config, error) {
@@ -105,6 +109,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		CommandDedupIDs:   env.Int("COMMAND_DEDUP_IDS", agent.DefaultCommandDedupIDs, 1),
 		CommandDedupTTL:   env.Duration("COMMAND_DEDUP_TTL", agent.DefaultCommandDedupTTL),
 		CommandOutboxSize: env.Int("COMMAND_OUTBOX_SIZE", agent.DefaultCommandOutboxSize, 1),
+		WarningAtStart:    env.List("WARNING_AT_START", gen.DefaultWarning),
 		ControlAddr:       env.String("CONTROL_ADDR", ":9090"),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 		ReadyFile:         env.String("READY_FILE", ""),
@@ -197,7 +202,20 @@ func runUntilSignal(logger *slog.Logger, cfg Config) error {
 func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	fleet := simulator.FleetConfig{
 		Count: cfg.DroneCount, IDOffset: cfg.DroneIDOffset, CKernelDrones: cfg.CKernelDrones,
-		Scenario: cfg.Scenario, Mix: cfg.FleetMix,
+		Scenario: cfg.Scenario, Mix: cfg.FleetMix, Warning: cfg.WarningAtStart,
+	}
+	// Each drone's live data continues the server's seeded history, if any.
+	historyCtx, cancelHistory := context.WithTimeout(ctx, cfg.IngestTimeout)
+	history, historyErr := simulator.FetchHistory(historyCtx, http.DefaultClient, cfg.ServerURL)
+	cancelHistory()
+	switch {
+	case historyErr == nil:
+		fleet.History = history
+		logger.Info("continuing the seeded history", "epoch", history.Epoch, "warning_at", history.WarningAt)
+	case errors.Is(historyErr, simulator.ErrNotSeeded):
+		logger.Info("no seeded history: the drones start fresh")
+	default:
+		logger.Warn("seeded history unknown: the drones start fresh", "err", historyErr)
 	}
 	cDrones := fleet.CDrones()
 	command, generator := cfg.GeneratorCmd, "none (every drone runs the Go emitter)"

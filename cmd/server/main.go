@@ -40,6 +40,8 @@ type apiDB struct {
 	status   api.AlertStatus
 	commands *commands.Service // also serves the agents' long-polls
 	history  api.HistorySearch
+	// seedInfo answers the simulator's GET /v1/seed.
+	seedInfo func(context.Context) (store.SeedInfo, bool, error)
 }
 
 // Config holds the server's settings (central server design, "Configuration").
@@ -244,6 +246,9 @@ func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *
 	mux := http.NewServeMux()
 	mux.Handle("POST /v1/ingest", ingester)
 	mux.Handle("/v1/agents/", commands.NewAgentHandler(db.commands, logger))
+	if db.seedInfo != nil {
+		mux.Handle("GET /v1/seed", seed.Handler(db.seedInfo, logger))
+	}
 	mux.Handle("GET /ws", broker)
 	mux.Handle("/api/", api.New(api.Config{
 		Fleet: shards, Rules: rules, Area: db.area, Resolved: db.resolved, Status: db.status, Logs: db.logs, Commands: db.commands, History: db.history,
@@ -402,6 +407,9 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	}
 	db := apiDB{
 		area: func(ctx context.Context, b store.Box) ([]string, error) { return store.DronesInBox(ctx, pool, b) },
+		seedInfo: func(ctx context.Context) (store.SeedInfo, bool, error) {
+			return store.LoadSeedInfo(ctx, pool)
+		},
 		logs: func(ctx context.Context, q store.LogQuery) ([]store.StoredLog, error) {
 			return store.ReadLogs(ctx, pool, q)
 		},

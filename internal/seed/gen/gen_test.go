@@ -61,8 +61,8 @@ func TestFleetShape(t *testing.T) {
 	cfg := smallConfig(t)
 	set := generate(t, cfg)
 	start := end.Truncate(time.Second)
-	if want := start.Add(-2 * time.Hour); !set.Epoch.Equal(want) {
-		t.Fatalf("epoch %v, want %v", set.Epoch, want)
+	if want := start.Add(-2 * time.Hour); !set.Epoch.Equal(want) || !set.WarningAt.Equal(start.Add(-2*time.Minute)) {
+		t.Fatalf("epoch %v, want %v; warning at %v", set.Epoch, want, set.WarningAt)
 	}
 	if len(set.Drones) != 35 || set.Drones[0].ID != "drn-0001" || set.Drones[24].ID != "drn-0025" || set.Drones[25].ID != "drn-9001" {
 		t.Fatalf("%d drones: %v …", len(set.Drones), set.Drones[0].ID)

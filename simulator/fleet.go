@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -34,6 +35,12 @@ type FleetConfig struct {
 	// drone is nominal.
 	Scenario string
 	Mix      []Share
+	// History is the seeded history each drone's live data continues: the
+	// drone models are fast-forwarded from its epoch. Zero for none.
+	History History
+	// Warning is WARNING_AT_START: drones that start in the middle of a
+	// warning episode, the one their seeded history ends in.
+	Warning []string
 
 	// OnReady, if set, is called once, when every drone's kernel logs flow.
 	OnReady func()
@@ -209,6 +216,7 @@ func NewFleet(cfg FleetConfig, logger *slog.Logger) (*Fleet, error) {
 		d.chaos = newChaosTransport(client.Transport, clk, d.cfg.Seed, id)
 		d.cfg.Agent.HTTPClient = &http.Client{Transport: d.chaos}
 		d.sensors = newModelSensors(model.New(id, d.cfg.Seed))
+		d.sensors.history, d.sensors.warning = cfg.History, slices.Contains(cfg.Warning, id)
 		// Each breach episode brings a burst of kernel ERROR logs.
 		d.sensors.onEpisode = func(model.Episode) {
 			d.mu.Lock()

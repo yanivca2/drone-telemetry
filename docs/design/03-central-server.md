@@ -28,7 +28,7 @@ The rules (alerts, command states, ordering) live in packages with no I/O. Thin 
 | `internal/stream` | WebSocket broker: subscriptions, filters, per-client buffers | WebSocket |
 | `internal/api` | Dashboard REST endpoints | HTTP |
 | `internal/store` | Repositories, migrations, batched writer | SQL |
-| `internal/seed` | Loads the demo data on first start | SQL |
+| `internal/seed` | Loads the demo data on first start; `GET /v1/seed` tells the simulator where the seeded history starts | SQL, HTTP |
 | `internal/obs` | Metrics, structured logs, health checks | HTTP |
 
 Dependencies point inwards: `shard` uses `fleet` and `alerts`; adapters use `shard`; nothing in `fleet` or `alerts` imports an adapter.

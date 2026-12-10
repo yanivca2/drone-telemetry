@@ -154,6 +154,14 @@ CREATE INDEX commands_open ON commands (drone_id, created_at)
   WHERE status IN ('PENDING', 'DELIVERED');
 CREATE INDEX commands_expiry ON commands (expires_at)
   WHERE status IN ('PENDING', 'DELIVERED');
+
+-- One row, written with the seed: where its history starts and when its
+-- Warning drones' warning episode began (see "Seed data").
+CREATE TABLE seed_info (
+  id          boolean PRIMARY KEY DEFAULT true CHECK (id),
+  epoch       timestamptz NOT NULL,
+  warning_at  timestamptz NOT NULL
+);
 ```
 
 `telemetry` and `logs` carry no foreign key to `drones`. Checking one on every row would slow the hot path, and the server creates a drone's row the first time it sees that drone, from the `firmware_ver` and `home_location` every batch carries.
@@ -238,7 +246,7 @@ The dashboard shows all three operational states, a filled alert feed and popula
 | Alert history | Spread across the fleet | — | About 200 Resolved alerts over the past 24 h, each matching a breach in the generated history |
 | Command history | A dozen drones | — | Completed, Failed and Timed Out commands that fit the history (a Completed Return to Base is followed by RETURNING), so the Inspector's command panel is not empty |
 
-**How the history is made.** The seed is not random numbers. A pure generator (`server/seed/gen`) fast-forwards the same deterministic drone model the simulator uses (see the edge layer doc) over the past 24 h, so the charts show real flight and charging cycles, with temperature following throttle and signal falling with distance. Some drones fly the anomalous scenario, and the alert state machine runs over the generated frames: every Resolved alert therefore matches a real spike in the chart. At start-up the simulator fast-forwards the same model with the same seed, so each drone's live data continues its history without a jump. Tests check that every Resolved alert has a matching breach, that Offline drones have no data after their last-seen time, and that every value is within the model's ranges. The Offline drones' logs fall out of the 2 h log retention about 30 min into a demo; their telemetry history and alerts stay.
+**How the history is made.** The seed is not random numbers. A pure generator (`server/seed/gen`) fast-forwards the same deterministic drone model the simulator uses (see the edge layer doc) over the past 24 h, so the charts show real flight and charging cycles, with temperature following throttle and signal falling with distance. Some drones fly the anomalous scenario, and the alert state machine runs over the generated frames: every Resolved alert therefore matches a real spike in the chart. At start-up the simulator fast-forwards the same model with the same seed, so each drone's live data continues its history without a jump. It learns where the history starts from the server: the seed stores its epoch (start-up, to the second, minus 24 h) and the moment the Warning drones' warning episode began (2 min before start-up) in `seed_info`, and `GET /v1/seed` returns them (`404` for a database that was never seeded, when the drones start fresh). The Warning drones' warning episode is an overheat and a battery sag at once, held for 15 min, so the seeded Active and Acknowledged alerts keep updating well into a demo before they resolve by themselves. Tests check that every Resolved alert has a matching breach, that Offline drones have no data after their last-seen time, and that every value is within the model's ranges. The Offline drones' logs fall out of the 2 h log retention about 30 min into a demo; their telemetry history and alerts stay.
 
 The Nominal set follows `DRONE_COUNT`, which the server and simulator read from the same `.env` file, so their drone IDs always match. `make reset` drops the volume and starts from a fresh seed.
 

@@ -117,3 +117,13 @@ type CommandReport struct {
 	// Detail explains a failure.
 	Detail string `json:"detail,omitempty"`
 }
+
+// SeedInfo is the server's answer to GET /v1/seed: where the demo seed's
+// history starts (model time 0 of every drone model) and when its Warning
+// drones' warning episode began. The simulator fast-forwards its drone
+// models from Epoch, so each drone's live data continues its seeded history.
+type SeedInfo struct {
+	V         int       `json:"v"`
+	Epoch     Timestamp `json:"epoch"`
+	WarningAt Timestamp `json:"warning_at"`
+}

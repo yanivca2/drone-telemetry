@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -62,7 +63,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.RingHigh != 50000 || cfg.RingLow != 10000 || cfg.RingTelemetry != 600 || cfg.RingLowDebugPct != 80 ||
 		cfg.BatchMaxItems != 500 || cfg.BatchMaxBytes != 256<<10 || cfg.BatchMaxWait != time.Second ||
 		cfg.RetryBackoffBase != 250*time.Millisecond || cfg.RetryBackoffMax != 30*time.Second ||
-		cfg.CommandPollWait != 25*time.Second || cfg.CommandDedupIDs != 1000 || cfg.CommandDedupTTL != 10*time.Minute || cfg.CommandOutboxSize != 1000 ||
+		cfg.CommandPollWait != 25*time.Second || cfg.CommandDedupIDs != 1000 || cfg.CommandDedupTTL != 10*time.Minute || cfg.CommandOutboxSize != 1000 || strings.Join(cfg.WarningAtStart, ",") != "drn-0007,drn-0013,drn-0021" ||
 		fmt.Sprint(cfg.FleetMix) != "[{nominal 85} {anomalous 10} {flaky 5}]" || cfg.Scenario != "" {
 		t.Fatalf("defaults = %+v", cfg)
 	}
@@ -351,5 +352,46 @@ func TestRunReportsABadFleetConfig(t *testing.T) {
 	cfg.DroneCount = 0 // loadConfig refuses it; run must too
 	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil {
 		t.Fatal("run accepted 0 drones")
+	}
+}
+
+// With a seeded server, the drones continue its history; with an unseeded
+// one, they start fresh. Either way the fleet runs.
+func TestRunAsksTheServerForTheSeededHistory(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   string
+	}{
+		{http.StatusOK, `{"v":1,"epoch":"2026-12-09T12:00:00.000Z","warning_at":"2026-12-10T11:58:00.000Z"}`, `"msg":"continuing the seeded history"`},
+		{http.StatusNotFound, `{"error":"not seeded"}`, `"msg":"no seeded history: the drones start fresh"`},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/seed" {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+				return
+			}
+			w.WriteHeader(http.StatusAccepted) // ingest and command polls
+		}))
+		cfg, err := loadConfig(config.FromMap(map[string]string{
+			"SERVER_URL": srv.URL, "DRONE_COUNT": "2", "C_KERNEL_DRONES": "0", "CONTROL_ADDR": "127.0.0.1:0",
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		var buf testutil.SyncBuffer
+		done := make(chan error, 1)
+		go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&buf, nil)), cfg) }()
+		testutil.Eventually(t, 10*time.Second, func() bool { return strings.Contains(buf.String(), `"msg":"ready"`) })
+		cancel()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		srv.Close()
+		if !strings.Contains(buf.String(), tc.want) {
+			t.Errorf("logs lack %s:\n%s", tc.want, buf.String())
+		}
 	}
 }

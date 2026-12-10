@@ -101,7 +101,7 @@ const (
 	fkViolation     = "23503"
 )
 
-var tables = []string{"alerts", "commands", "drones", "logs", "logs_staging", "rollup_dirty", "telemetry", "telemetry_1m", "telemetry_staging"}
+var tables = []string{"alerts", "commands", "drones", "logs", "logs_staging", "rollup_dirty", "seed_info", "telemetry", "telemetry_1m", "telemetry_staging"}
 
 // The "Done when" check: an empty database migrates up, then back down.
 func TestMigrateUpAndDown(t *testing.T) {

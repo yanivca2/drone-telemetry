@@ -107,6 +107,11 @@ func TestSeedOnceThenNothing(t *testing.T) {
 			t.Errorf("%s: %d rows, want %d", table, got, n)
 		}
 	}
+	// The simulator reads where the history starts.
+	info, ok, err := store.LoadSeedInfo(t.Context(), pool)
+	if err != nil || !ok || !info.Epoch.Equal(set.Epoch) || !info.WarningAt.Equal(set.WarningAt) {
+		t.Errorf("seed info %+v, %v, %v; want %v, %v", info, ok, err, set.Epoch, set.WarningAt)
+	}
 	if !strings.Contains(logs.String(), "seed loaded") || !strings.Contains(logs.String(), "took=") {
 		t.Errorf("no seed log with its time: %s", logs.String())
 	}
@@ -261,6 +266,22 @@ func TestFullFleetSeedsInTime(t *testing.T) {
 	t.Logf("full seed took %v", took)
 	if took > 20*time.Second {
 		t.Fatalf("the full seed took %v", took)
+	}
+}
+
+// A database never seeded has no seed info; one without the schema cannot say.
+func TestSeedInfoOfAnUnseededDatabase(t *testing.T) {
+	pool, _ := database(t, defaultRetention)
+	if _, ok, err := store.LoadSeedInfo(t.Context(), pool); ok || err != nil {
+		t.Fatalf("ok %v, err %v", ok, err)
+	}
+	bare, err := pgxpool.New(t.Context(), pgtest.NewDatabase(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(bare.Close)
+	if _, _, err := store.LoadSeedInfo(t.Context(), bare); err == nil || !strings.Contains(err.Error(), "seed info") {
+		t.Fatalf("no schema: err %v", err)
 	}
 }
 

@@ -53,7 +53,11 @@ func Load(ctx context.Context, pool *pgxpool.Pool, cfg Config) (bool, error) {
 		if set, err = gen.Generate(cfg.Gen); err != nil {
 			return err
 		}
-		return write(ctx, tx, set, cfg.Coverage)
+		if err = write(ctx, tx, set, cfg.Coverage); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO seed_info (epoch, warning_at) VALUES ($1, $2)`, set.Epoch, set.WarningAt)
+		return err
 	})
 	if err != nil {
 		return false, fmt.Errorf("seed: %w", err)
