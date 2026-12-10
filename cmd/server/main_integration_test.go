@@ -217,6 +217,11 @@ func TestRunFailsWhenPartitionsCannotBeMade(t *testing.T) {
 	}
 }
 
+// seedTimeout covers a start that seeds: under the race detector and
+// coverage even a 21-drone seed takes about 20 s on a laptop, and well over
+// 40 s on a CI runner testing every package at once.
+const seedTimeout = 3 * time.Minute
+
 // startLogged runs the server on cfg until the test ends or stop is
 // called, and returns its address once it is ready, its logs, and stop.
 // Unlike startStoppable it shows the logs and allows for a seed.
@@ -226,7 +231,7 @@ func startLogged(t *testing.T, cfg Config) (addr string, logs *testutil.SyncBuff
 	logs = &testutil.SyncBuffer{}
 	done := make(chan error, 1)
 	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(logs, nil)), cfg) }()
-	testutil.Eventually(t, 4*startTimeout, func() bool { return strings.Contains(logs.String(), `"msg":"ready"`) })
+	testutil.Eventually(t, seedTimeout, func() bool { return strings.Contains(logs.String(), `"msg":"ready"`) })
 	stopped := false
 	stop = func() {
 		if !stopped {
