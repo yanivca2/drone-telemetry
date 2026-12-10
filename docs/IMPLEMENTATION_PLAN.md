@@ -642,7 +642,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Prerequisites, `make demo`, the URLs (dashboard, API, control API), every `make` target for tests and drills, the environment variables with their defaults, and every kind of test with how to run it and where the coverage report is (details in `docs/TESTING.md`).
 
   *Done when:* someone following only the README gets a running demo. *Commit:* `docs: setup and testing instructions`
-- [ ] **E14.2 Architecture decisions**
+- [x] **E14.2 Architecture decisions**
 
   The architecture diagram and the protocol choices (HTTP + gzip JSON, long-poll for commands, WebSockets to the dashboard), the database design (tables, keys, partitions, rollup, `point` locations) and the concurrency strategy (shards, rings, broker). A kernel section, as the team asked: our `kernel_log.h` field table (offsets, sizes, types), little-endian byte order, the fixed 128-byte record with no length prefix (one record is one frame on the Unix socket), how `message` handles NUL padding and invalid UTF-8, the level enum, what happens on a short read or a reconnect, and what a different header or generator would touch: rerun `go generate` for a new header, and change `KERNEL_GEN_CMD` for a new generator.
 

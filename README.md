@@ -4,7 +4,7 @@ Collects kernel logs, agent logs and telemetry from a fleet of 1,000 simulated d
 
 Each drone runs a C mock kernel that writes fixed-size log records to a Unix socket. A Go agent on the drone reads them, buffers them with priorities, and ships them in gzip JSON batches. The server checks, deduplicates and orders what arrives, keeps each drone's state, raises alerts and routes commands. It stores everything in PostgreSQL and pushes live updates to the dashboard over WebSockets. Docker Compose runs the whole stack with one command.
 
-**Contents:** [Quick start](#quick-start) · [Make targets](#make-targets) · [Tests](#tests) · [Configuration](#configuration) · [Using the stack](#using-the-stack) · [Work on the code](#work-on-the-go-code) · [Repository layout](#repository-layout)
+**Contents:** [Quick start](#quick-start) · [Make targets](#make-targets) · [Tests](#tests) · [Configuration](#configuration) · [Using the stack](#using-the-stack) · [Architecture decisions](#architecture-decisions) · [Work on the code](#work-on-the-go-code) · [Repository layout](#repository-layout)
 
 The design docs in [docs/design/](docs/design/) describe the design and the reasons for it, starting with [the high-level design](docs/design/01-high-level-design.md). [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) gives the order it was built in.
 
@@ -318,6 +318,128 @@ Each drone runs one of three scenarios:
 ### Alert rules
 
 Alert rules live in [deploy/alerts.yaml](deploy/alerts.yaml). Each rule names a metric (`battery_pct`, `motor_temp_c` or `signal_dbm`), a `breach` threshold and a safer `clear` threshold, an optional `for` duration, and a severity (`WARN` or `CRITICAL`). Compose mounts the file into the server, so after an edit `docker compose -f deploy/docker-compose.yml restart server` is enough. An invalid file stops the server at start-up with a message naming the rule and the problem (`docker compose -f deploy/docker-compose.yml logs server`). `curl localhost:8080/api/alert-rules` shows the rules the server loaded.
+
+## Architecture decisions
+
+The design docs give the full reasoning: [high-level design](docs/design/01-high-level-design.md), [edge layer](docs/design/02-edge-layer.md), [central server](docs/design/03-central-server.md), [data layer](docs/design/04-data-layer.md) and [web dashboard](docs/design/05-web-dashboard.md). This section gives each main choice as built, and the alternative it was weighed against.
+
+### Overview
+
+```mermaid
+flowchart TB
+  subgraph sim["simulator container: one process, 1,000 virtual drones"]
+    direction LR
+    mockgen["C mock kernel<br/>mockgen, one per drone"] -- "128-byte records<br/>Unix socket" --> decoder
+    subgraph agent["Go agent, one per drone"]
+      decoder["decoder"] --> rings["priority rings<br/>high, low, telemetry"]
+      model["drone model<br/>telemetry, 1 Hz"] --> rings
+      rings --> shipper["shipper<br/>batch, gzip, retry"]
+      poller["command poller<br/>and report outbox"]
+    end
+  end
+
+  subgraph server["server container: one Go process"]
+    ingest["ingest<br/>POST /v1/ingest"] --> shards["32 shard workers<br/>dedup, ordering, presence, alerts"]
+    shards --> writer["database writers<br/>COPY batches"]
+    shards --> broker["WebSocket broker<br/>/ws"]
+    cmds["command service<br/>long-poll, sweeper"] --> broker
+    api["REST API<br/>/api"] -. "reads views" .-> shards
+  end
+
+  pg[("PostgreSQL 16<br/>hourly partitions, rollup")]
+  web["web container<br/>Next.js dashboard"]
+
+  shipper -- "HTTP + gzip JSON" --> ingest
+  cmds -- "commands, HTTP long-poll" --> poller
+  poller -- "command reports" --> cmds
+  writer --> pg
+  cmds --> pg
+  api --> pg
+  broker -- "live streams" --> web
+  web -- "snapshots, ack, send command" --> api
+```
+
+Data flows from the drones to the server, then on to storage and the dashboard. Commands are the one path back to the drones, and they also go through the server. The server is the single source of truth: drones report facts, the server decides what they mean (status, alerts, command state), and the dashboard only shows the result.
+
+### Protocols
+
+| Link | Chose | Over | Why |
+| --- | --- | --- | --- |
+| Kernel → agent | A Unix stream socket carrying fixed 128-byte records, decoded in pure Go | Length-prefixed frames, or reading the struct through cgo | A fixed size needs no framing, and `io.ReadFull` never yields half a record. A cgo call costs far more than a Go call and complicates cross-compiling the image. The layout is generated from the header instead (below), which gives the same safety at build time |
+| Agent → server, data | HTTP/1.1 `POST /v1/ingest` with gzip JSON batches; `202` on enqueue; `429`/`503` with `Retry-After` to slow down | gRPC with protobuf, MQTT, or a WebSocket per drone | Easy to inspect with `curl` and to test with `httptest`. gzip removes most of the size cost (repetitive logs shrink 5–10×). Each request stands alone, so a retry is simply the same bytes again. gRPC is the scaling path (see [Scaling](docs/design/01-high-level-design.md#scaling-beyond-10000-drones)) |
+| Acknowledgement point | `202` once the batch is on its shard's queue | `202` only after the database commit | It keeps agent latency independent of the database. The cost: a crash can lose about one second of queued data |
+| Server → agent, commands | HTTP long-poll `GET /v1/agents/{id}/commands?wait=25s`, and results posted back | A bidirectional gRPC stream or WebSocket, MQTT, or short polling | Survives flaky networks with no connection state to rebuild. 1,000 parked requests are cheap in Go, and a new command wakes its drone's poll at once through an in-memory signal |
+| Command reports | Two routes: posted directly, and repeated in every data batch until either route is confirmed | The direct post only | A report gets through whenever anything gets through. The second route costs a few dozen bytes on a request that is sent anyway, and guarded updates make repeats harmless |
+| Server → dashboard, live | One WebSocket per tab, carrying every subscription (`fleet`, `alerts`, `commands`, `logs`, `telemetry`), filtered on the server | Server-Sent Events, or polling | One connection for several streams, with subscribe and unsubscribe messages on the same socket. The server filters before sending, so a tab watching one drone's ERROR logs is not sent the fleet's |
+| Server → dashboard, snapshots | REST under `/api`, described by an OpenAPI spec; the web's types are generated from it | Snapshots over the WebSocket | Plain cacheable requests that TanStack Query manages, and a contract that the server's tests check every response against. A renamed field fails the web build, not the demo |
+
+### Database design
+
+PostgreSQL 16 holds everything, with no extensions. Live state lives in the server's memory; the database is durable history and the backstop for every idempotency rule.
+
+| Table | One row per | Key and indexes | Kept |
+| --- | --- | --- | --- |
+| `drones` | drone | `drone_id`; GiST on `location` | always |
+| `telemetry` | frame | `(drone_id, boot_id, seq, timestamp)`; `(drone_id, timestamp DESC)`; hourly partitions | 6 h |
+| `logs` | log line, INFO and above | `(drone_id, boot_id, seq, timestamp)`; by drone and time, by time, and WARN and up by time; hourly partitions | 2 h |
+| `telemetry_1m` | drone per minute: average, minimum, maximum of each metric | `(drone_id, bucket)` | 7 days |
+| `rollup_dirty` | drone minute that got a frame after the rollup passed it | `(drone_id, bucket)` | until the next pass |
+| `alerts` | alert incident | `alert_id`; partial unique `(drone_id, rule)` while Active or Acknowledged | 30 days after resolved |
+| `commands` | command | `command_id`; unique `(drone_id, idempotency_key)`; partial indexes on open commands | 30 days after finished |
+| `seed_info` | the seed (one row) | where the seeded history starts | always |
+
+| Choice | Over | Why |
+| --- | --- | --- |
+| Plain PostgreSQL for state, time series and logs | TimescaleDB, ClickHouse for logs, Redis for live state | One store to run, seed and test. It has the constraints and conditional updates idempotency needs, and `COPY` for fast batch writes. The others are the scaling path |
+| Unique keys `(drone_id, boot_id, seq, timestamp)` with `ON CONFLICT DO NOTHING` | Trusting the server's in-memory dedup alone | Memory forgets on a restart; the key catches every repeat that slips past it. `timestamp` is in the key because a partitioned table's unique key must include the partition column, and a resent frame carries the same timestamp |
+| `COPY` into an unlogged staging table, then `INSERT … SELECT … ON CONFLICT DO NOTHING`, in one transaction | Plain `COPY`, or row-by-row inserts | `COPY` is the fastest way in but cannot skip conflicts. Staging keeps both the speed and the dedup |
+| Hourly range partitions, made ahead and dropped at retention, with no `DEFAULT` partition | `DELETE` by age, or TimescaleDB | Dropping a partition is instant and leaves no bloat. Ingest refuses timestamps outside the window, and the writer drops and counts any row with no partition, so nothing piles up unseen |
+| A per-minute rollup recomputed over a sliding window, plus `rollup_dirty` marks for very late frames | Querying raw rows for long charts, or a continuous aggregate | Charts longer than 6 h still work after raw partitions are gone, and late frames are folded in. Every chart is bucketed with `date_bin` to at most 500 points |
+| The built-in `point` type with a GiST index for "drones in this area" | PostGIS | No extension to install. `point` measures flat x/y distance, which is fine for rectangles at city scale |
+| No foreign key from `telemetry` and `logs` to `drones` | Foreign keys | A check on every hot-path row would slow writes. The server creates a drone's row from the first batch it sees, since every batch carries `firmware_ver` and `home_location` |
+| DEBUG logs live-only | Storing them | DEBUG is useful in the live tail and would roughly double the stored log volume |
+
+Migrations are plain SQL in [internal/store/migrations](internal/store/migrations), built into the server and applied with `golang-migrate` on every start.
+
+### Concurrency
+
+| Where | Chose | Over | Why |
+| --- | --- | --- | --- |
+| Server state | 32 shard workers. Each drone belongs to exactly one, picked by `fnv32a(drone_id)`, and only that goroutine changes the drone's state. Each worker reads a bounded inbox of 256 batches, and a full inbox answers `429` | A shared map behind a lock, or one goroutine per drone | Ordering, dedup, presence and alerts per drone need no locks, and acknowledging an alert goes through the same worker as a message, so it cannot race with telemetry. 32 queues are easy to bound and watch. The model maps one-to-one onto partitions of a message log when scaling out |
+| Reads of server state | Each worker publishes an immutable `DroneView` per drone behind an `atomic.Pointer`, and a snapshot of its open alerts | Reading under a lock, or asking the worker | REST handlers and the broker never touch live state or wait on a worker. Fleet counts and the alert feed need no SQL |
+| Worker outputs | Non-blocking: rows go to bounded writer queues, and events go to the broker with a `select … default` | Writing inline | A slow database or a slow browser never stalls ingestion |
+| Database writes | One goroutine per table (telemetry, logs) flushing every 200 ms or 5,000 rows; past `DB_QUEUE_ROWS`, INFO rows are shed first, then ingest answers `503`. Drone rows and alerts go through their own writers, which merge changes per drone or alert | A write per batch | Few large writes instead of many small ones. The queue bounds memory, and shedding is counted |
+| Agent rings | Three fixed rings per drone: high (ERROR, CRITICAL, UNKNOWN), low (DEBUG, INFO, WARN) and telemetry, each behind a mutex held for nanoseconds. The shipper peeks a batch and removes it only after `202` | A lock-free single-producer ring | Overwrite-oldest means the producer must move the consumer's tail, which breaks the lock-free design. No two drones share a ring, so the lock is never contended. Peek and commit means a failed send loses nothing |
+| WebSocket broker | Per-client send buffer of 1,024 messages, and a non-blocking publish. On a full buffer, `logs` and `telemetry` skip and report `skipped` with a count; `fleet`, `alerts` and `commands` send `resync`, and the client reloads over REST. Each connection's writer goroutine numbers what it actually sends | Blocking on a slow client, or dropping silently | A slow tab only hurts itself. Every drop is reported, so a gap in `seq` would mean an unreported loss, which the client treats as a reason to reload |
+| Dashboard log view | A 5,000-line ring outside React, one render per animation frame, and virtualised 24 px rows | Appending to React state per message | Its cost is fixed however fast logs arrive: memory at 5,000 lines, DOM at the visible rows, renders at 60 a second |
+| Dashboard state | REST snapshot plus WebSocket events, merged by a per-entity `version` | Trusting arrival order | A snapshot that arrives after a newer event, or a repeated event, can never roll the view back |
+
+### The kernel interface
+
+We wrote the kernel header and the mock generator ourselves, as the team asked on Dec 8: no `kernel_log.h` was provided. The header is [kernel/kernel_log.h](kernel/kernel_log.h), and the generator is [kernel/mockgen.c](kernel/mockgen.c) with its templates in [kernel/gen.c](kernel/gen.c).
+
+**The record.** `struct kernel_log` is exactly 128 bytes:
+
+| Offset | Size | Field | C type | Meaning | Agent's JSON |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 8 | `timestamp` | `uint64_t` | nanoseconds since the Unix epoch | `timestamp`, RFC 3339 with milliseconds, UTC |
+| 8 | 1 | `log_level` | `uint8_t` (`enum kernel_log_level`) | see below | `level` |
+| 9 | 3 | (padding) | | inserted by the compiler; contents undefined, never read | |
+| 12 | 4 | `error_code` | `int32_t` | a positive Linux errno value, 0 for none | `error_code` |
+| 16 | 4 | `flow_id` | `uint32_t` | groups the events of one operation | `flow_id` |
+| 20 | 108 | `message` | `char[108]` | text, NUL-padded; not NUL-terminated when it fills the array | `message` |
+
+- **Byte order.** Little-endian. The header refuses to compile on a big-endian target (`#error`), and `_Static_assert`s pin the size and every offset.
+- **Framing.** Records are written back to back on a Unix domain stream socket, with no length prefix or delimiter: one record is one frame. The generator creates and listens on the socket, as a kernel exposing its log would, and the agent connects to it.
+- **`message`.** The agent cuts it at the first NUL. If no NUL is present, all 108 bytes are the text. Each run of invalid UTF-8 becomes one U+FFFD, as Go's `strings.ToValidUTF8` does, so the JSON is always valid.
+- **Levels.** `DEBUG = 0`, `INFO = 1`, `WARN = 2`, `ERROR = 3`, `CRITICAL = 4`. Any other value decodes as `UNKNOWN`, is counted, and goes to the high-priority ring: an unexpected value is more likely a problem than noise.
+- **Short reads.** The agent reads with `io.ReadFull` into a reused buffer, so a record is decoded only once all 128 bytes have arrived. A stream that ends inside a record discards the partial bytes and counts as a disconnect.
+- **Disconnects and reconnects.** When the connection ends, the agent logs a WARN agent event and reconnects with backoff, from `KERNEL_RECONNECT_MIN` (100 ms) doubling to `KERNEL_RECONNECT_MAX` (5 s). Once records flow again, an INFO event says how long the kernel was gone. The generator writes only while an agent is connected and waits for the next connection, and every connection starts on a record boundary. The simulator restarts a generator that exits, after `GENERATOR_RESTART_DELAY`. Telemetry and shipping carry on meanwhile.
+
+**What a different header or generator would touch.**
+
+- **A different header** (other field order, integer sizes or message length): replace `kernel/kernel_log.h` and run `go generate ./agent/kernelabi`. That rewrites [agent/kernelabi/layout_gen.go](agent/kernelabi/layout_gen.go) from the header through cgo, and the decoder reads offsets and sizes only from that file, so no decoder code changes. A cgo test fails while the generated file is stale, and [tests/kernel/header_change_test.go](tests/kernel/header_change_test.go) proves the round trip with a reordered header. Also regenerate the golden records (`make -C kernel golden`). The level values are generated too, but the C generator indexes its message tables by them, so changing them means changing `kernel/gen.c` as well. If the header adds a field the JSON should carry, the decoder and the contract gain that one field.
+- **A different generator:** change `KERNEL_GEN_CMD`, a command template in which `{socket}` becomes the drone's socket path and `{rate}` the event rate. Any program that listens on the socket and writes `struct kernel_log` records works, with no code change. The control channel on stdin (error episodes, log storms) is our own extra: a generator without it still works, but the anomalous scenario's error bursts and the log-storm drill need it.
 
 ## Work on the Go code
 
