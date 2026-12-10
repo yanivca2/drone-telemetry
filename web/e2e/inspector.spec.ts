@@ -1,5 +1,6 @@
-import AxeBuilder from "@axe-core/playwright";
 import { type APIRequestContext, type Page, expect, test } from "@playwright/test";
+
+import { axeScan } from "./axe";
 
 // Needs the whole stack (make up). Anomalous drones (FLEET_MIX) overheat in
 // episodes every 2 to 4 minutes: the motor temperature climbs to about 95 °C
@@ -83,7 +84,7 @@ for (const theme of ["dark", "light"] as const) {
     await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${theme}\\b`));
     await expect(page.getByRole("figure", { name: "Temperature over the last 15 min" })).toBeVisible({ timeout: 15_000 });
     await expect(page.getByRole("list", { name: "Log lines" }).getByRole("listitem").first()).toBeVisible({ timeout: 30_000 });
-    const results = await new AxeBuilder({ page }).analyze();
+    const results = await axeScan(page).analyze();
     expect(results.violations).toEqual([]);
   });
 }

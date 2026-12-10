@@ -1,5 +1,6 @@
-import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
+
+import { axeScan } from "./axe";
 
 // The app is dark by default, with a light theme behind the top bar's toggle.
 // Each run sets the theme the way a user does, checks it applied, then scans
@@ -23,7 +24,7 @@ for (const theme of ["dark", "light"] as const) {
       timeout: 30_000,
     });
 
-    const results = await new AxeBuilder({ page }).analyze();
+    const results = await axeScan(page).analyze();
     expect(results.violations).toEqual([]);
   });
 }
