@@ -578,7 +578,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   At start-up the simulator fast-forwards the same model with the same seed, so each drone's first live frame continues its seeded history instead of jumping. `WARNING_AT_START` makes the listed drones start in the middle of an anomalous episode, so live data agrees with the seeded alerts.
 
   *Done when:* after `make up` the three seeded Active alerts keep updating rather than resolving at once, and a test finds no jump between each drone's last seeded frame and its first live frame beyond one tick's normal change. *Commit:* `feat(simulator): continue the seeded history live`
-- [ ] **E12.4 Event retention**
+- [x] **E12.4 Event retention**
 
   A daily job deletes alerts and commands older than `EVENT_RETENTION` (30 days).
 

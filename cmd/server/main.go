@@ -55,6 +55,8 @@ type Config struct {
 	RollupInterval    time.Duration   // ROLLUP_INTERVAL: how often telemetry_1m is recomputed
 	RollupWindow      time.Duration   // ROLLUP_WINDOW: how far back each rollup pass recomputes; at least ROLLUP_INTERVAL + 1m
 	RollupRetention   time.Duration   // ROLLUP_RETENTION: how long telemetry_1m rows are kept
+	EventRetention    time.Duration   // EVENT_RETENTION: how long Resolved alerts and finished commands are kept
+	EventInterval     time.Duration   // EVENT_RETENTION_INTERVAL: how often old events are deleted
 	ShardCount        int             // SHARD_COUNT: workers that own drone state
 	ShardInbox        int             // SHARD_INBOX: batches each worker queues
 	StaleAfter        time.Duration   // STALE_AFTER: frames older than this skip alerts; logs are marked late
@@ -120,6 +122,8 @@ func loadConfig(env *config.Env) (Config, error) {
 		RollupInterval:    env.Duration("ROLLUP_INTERVAL", store.DefaultRollupInterval),
 		RollupWindow:      env.Duration("ROLLUP_WINDOW", store.DefaultRollupWindow),
 		RollupRetention:   env.Duration("ROLLUP_RETENTION", store.DefaultRollupRetention),
+		EventRetention:    env.Duration("EVENT_RETENTION", store.DefaultEventRetention),
+		EventInterval:     env.Duration("EVENT_RETENTION_INTERVAL", store.DefaultEventInterval),
 		ShardCount:        env.Int("SHARD_COUNT", 32, 1),
 		ShardInbox:        env.Int("SHARD_INBOX", 256, 1),
 		StaleAfter:        env.Duration("STALE_AFTER", 30*time.Second),
@@ -320,6 +324,13 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	rollupDone := make(chan struct{})
 	go func() { rollup.Run(rollupCtx); close(rollupDone) }()
 	defer func() { stopRollup(); <-rollupDone }()
+
+	// Alerts and commands are kept EVENT_RETENTION after they end.
+	events := &store.EventRetention{Pool: pool, Retention: cfg.EventRetention, Interval: cfg.EventInterval, Clock: clock.Real(), Logger: logger}
+	eventsCtx, stopEvents := context.WithCancel(ctx)
+	eventsDone := make(chan struct{})
+	go func() { events.Run(eventsCtx); close(eventsDone) }()
+	defer func() { stopEvents(); <-eventsDone }()
 
 	writerCfg := cfg.Writer
 	writerCfg.Retention = cfg.Retention

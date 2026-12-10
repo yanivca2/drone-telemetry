@@ -244,6 +244,7 @@ Four containers start with one command, `docker compose up --build`. Health chec
 | `TELEMETRY_INTERVAL` | simulator | `1s` | Default reporting interval |
 | `OFFLINE_AFTER` | server | `10s` | Silence after which a drone is Offline |
 | `ROLLUP_INTERVAL` / `ROLLUP_WINDOW` / `ROLLUP_RETENTION` | server | `60s` / `3m` / `168h` | How often per-minute chart rollups are recomputed, how far back each pass reaches (late frames within it are folded in; later ones are marked by the writer and recomputed by the next pass), and how long rollups are kept |
+| `EVENT_RETENTION` / `EVENT_RETENTION_INTERVAL` | server | `720h` / `24h` | How long Resolved alerts and finished commands are kept, and how often older ones are deleted |
 | `COMMAND_TIMEOUT` | server | `30s` | Deadline for a command to reach a final state |
 | `COMMAND_SWEEP_INTERVAL` | server | `1s` | How often open commands past their deadline become Timed Out |
 | `COMMAND_DEDUP_IDS` / `COMMAND_DEDUP_TTL` | simulator | `1000` / `10m` | The recent command IDs each agent remembers, so a command delivered again runs once |

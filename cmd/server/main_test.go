@@ -215,6 +215,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.CommandTimeout != 30*time.Second || cfg.CommandPollWait != 25*time.Second || cfg.CommandPollMax != time.Minute ||
 		cfg.CommandSweep != time.Second ||
 		cfg.RollupInterval != time.Minute || cfg.RollupWindow != 3*time.Minute || cfg.RollupRetention != 7*24*time.Hour ||
+		cfg.EventRetention != 30*24*time.Hour || cfg.EventInterval != 24*time.Hour ||
 		!cfg.Seed || cfg.SimSeed != 42 || cfg.DroneCount != 1000 || cfg.DroneIDOffset != 0 || cfg.KernelLogRate != 1 ||
 		strings.Join(cfg.WarningAtStart, ",") != "drn-0007,drn-0013,drn-0021" {
 		t.Fatalf("defaults = %+v", cfg)
