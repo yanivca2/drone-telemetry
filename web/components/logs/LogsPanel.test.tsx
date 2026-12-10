@@ -214,7 +214,7 @@ describe("LogsPanel", () => {
       live.line(logLine("before", { level: "WARN" }));
       await screen.findByText("before");
 
-      expect(within(levelGroup()).queryByRole("radio", { name: "All" })).not.toBeInTheDocument(); // Info+ is the lowest level
+      expect(within(levelGroup()).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Debug+", "Info+", "Warn+", "Error+"]);
       await user.click(level("Info+"));
       expect(router.replace).toHaveBeenLastCalledWith("/?severity=info", { scroll: false });
       followUrl(rerender);
@@ -228,6 +228,14 @@ describe("LogsPanel", () => {
       expect(router.replace).toHaveBeenLastCalledWith("/?severity=err", { scroll: false });
       followUrl(rerender);
       await waitFor(() => expect(live.filter).toEqual({ severity: ["ERROR", "CRITICAL"] }));
+      // Debug+ is everything: no severity goes to the server, and DEBUG lines show.
+      await user.click(level("Debug+"));
+      expect(router.replace).toHaveBeenLastCalledWith("/?severity=debug", { scroll: false });
+      followUrl(rerender);
+      await waitFor(() => expect(live.filter).toBeUndefined());
+      await waitFor(() => expect(asked.at(-1)).toEqual({ limit: "200" }));
+      live.line(logLine("trace", { level: "DEBUG" }));
+      await screen.findByText("trace");
       // Back to the default: out of the URL. Pressing the chosen level again changes nothing.
       await user.click(level("Warn+"));
       expect(router.replace).toHaveBeenLastCalledWith("/", { scroll: false });
@@ -246,7 +254,7 @@ describe("LogsPanel", () => {
       expect(router.replace).toHaveBeenLastCalledWith("/?severity=warn", { scroll: false });
     });
 
-    test("defaultLevel sets where a view starts; without it, one drone's view starts at Info+; the old \"all\" in a link reads as Info+", async () => {
+    test("defaultLevel sets where a view starts; without it, one drone's view starts at Info+; the old \"all\" in a link reads as Debug+", async () => {
       const { live, rerender } = await renderLive(<LogsPanel droneIds={[]} defaultLevel="err" />);
       expect(level("Error+")).toHaveAttribute("aria-checked", "true");
       expect(live.filter).toEqual({ severity: ["ERROR", "CRITICAL"] });
@@ -255,7 +263,7 @@ describe("LogsPanel", () => {
       expect(level("Info+")).toHaveAttribute("aria-checked", "true");
       location.searchParams = new URLSearchParams("severity=all");
       rerender(view(<LogsPanel droneIds={[]} />));
-      await waitFor(() => expect(level("Info+")).toHaveAttribute("aria-checked", "true"));
+      await waitFor(() => expect(level("Debug+")).toHaveAttribute("aria-checked", "true"));
     });
 
     test("source goes to the server", async () => {

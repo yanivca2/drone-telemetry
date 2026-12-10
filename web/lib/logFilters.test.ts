@@ -36,7 +36,7 @@ describe("a view's default level", () => {
   test("applies when the URL names none, and stays out of the URL", () => {
     expect(parseLogFilters(new URLSearchParams(), "warn").level).toBe("warn");
     expect(parseLogFilters(new URLSearchParams("severity=info"), "warn").level).toBe("info");
-    expect(parseLogFilters(new URLSearchParams("severity=all"), "warn").level).toBe("info"); // the old name of the lowest level
+    expect(parseLogFilters(new URLSearchParams("severity=all"), "warn").level).toBe("debug"); // the old name of Debug+
     expect(parseLogFilters(new URLSearchParams("severity=loud"), "warn").level).toBe("warn");
     expect(writeLogFilters(new URLSearchParams(), { ...all, level: "warn" }, "warn").toString()).toBe("");
     expect(writeLogFilters(new URLSearchParams(), all, "warn").toString()).toBe("severity=info");
@@ -44,8 +44,10 @@ describe("a view's default level", () => {
 });
 
 describe("serverFilter", () => {
-  test("the lowest level, Info+, still sends a filter: DEBUG lines never show", () => {
+  test("Info+ sends INFO and up; Debug+ sends no filter, so every line comes", () => {
     expect(serverFilter(all, undefined)).toEqual({ severity: ["INFO", "WARN", "ERROR", "CRITICAL"] });
+    expect(serverFilter({ ...all, level: "debug" }, undefined)).toEqual({});
+    expect(serverFilter({ ...all, level: "debug", source: "agent" }, "drn-0001")).toEqual({ drone_id: "drn-0001", source: "agent" });
   });
 
   test.each([
