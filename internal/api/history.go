@@ -81,8 +81,8 @@ func ceilDiv(d time.Duration, n int64) time.Duration {
 
 func roundUp(d, unit time.Duration) time.Duration { return ceilDiv(d, int64(unit)) * unit }
 
-// historyPoint is one bucket on the wire: min for battery and signal, max
-// for temperature (store.Metric.Peak).
+// historyPoint is one bucket on the wire; min and max are left out for a
+// bucket of old rollup minutes that lack them.
 type historyPoint struct {
 	T       contract.Timestamp `json:"t"`
 	Avg     float32            `json:"avg"`
@@ -134,12 +134,7 @@ func (a *api) telemetryHistory(w http.ResponseWriter, r *http.Request) {
 		answer.Source = "rollup"
 	}
 	for _, p := range points {
-		hp := historyPoint{T: contract.NewTimestamp(p.At), Avg: p.Avg, Samples: p.Samples}
-		if q.Metric.Peak() == "max" {
-			hp.Max = &p.Peak
-		} else {
-			hp.Min = &p.Peak
-		}
+		hp := historyPoint{T: contract.NewTimestamp(p.At), Avg: p.Avg, Min: p.Min, Max: p.Max, Samples: p.Samples}
 		answer.Points = append(answer.Points, hp)
 	}
 	writeJSON(w, answer)

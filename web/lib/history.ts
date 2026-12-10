@@ -19,8 +19,13 @@ export const rangeMs: Record<ChartRange, number> = { "15m": 15 * minute, "1h": 6
 /** Ranges that take live frames; longer ones reload their history every CHART_RELOAD_MS instead. */
 export const isLiveRange = (r: ChartRange) => r === "15m" || r === "1h";
 
-/** One point of the line: a bucket's start and average; null breaks the line. */
-export type ChartPoint = { t: number; value: number | null };
+/**
+ * One point of the line: a bucket's start and average, null to break the
+ * line; the bucket's minimum and maximum, each null where unknown (rollup
+ * minutes stored before the rollup kept both) or at a break; and the band
+ * between them, null unless both are known.
+ */
+export type ChartPoint = { t: number; value: number | null; min: number | null; max: number | null; band: [number, number] | null };
 
 /** A live frame and the client time it arrived. */
 export type LiveFrame = { frame: TelemetryFrame; at: number };
@@ -48,9 +53,9 @@ export function gapAfter(bucketMs: number, minGapMs: number = CHART_GAP_MIN_MS):
  * going to the end. Only frames that arrived after the history was read
  * (fetchedAt, client time) are added, as the history counts the earlier
  * ones; each bucket's average weighs the history's samples and the frames
- * alike. The line keeps the history's at most 500 points, plus the live
- * edge. A null point breaks it wherever two buckets are further apart than
- * gapAfter.
+ * alike, and widen its minimum and maximum. The line keeps the history's at
+ * most 500 points, plus the live edge. A null point breaks it wherever two
+ * buckets are further apart than gapAfter.
  */
 export function mergeSeries(
   history: TelemetryHistory | undefined,
@@ -61,22 +66,31 @@ export function mergeSeries(
   minGapMs: number = CHART_GAP_MIN_MS,
 ): ChartPoint[] {
   const bucketMs = history?.bucket_ms ?? defaultBucketMs;
-  const buckets = new Map<number, { sum: number; n: number }>();
-  for (const p of history?.points ?? []) buckets.set(Date.parse(p.t), { sum: p.avg * p.samples, n: p.samples });
+  // lo and hi are undefined while unknown, and later frames leave them so:
+  // a bound from those frames alone could be too narrow.
+  const buckets = new Map<number, { sum: number; n: number; lo?: number; hi?: number }>();
+  for (const p of history?.points ?? []) buckets.set(Date.parse(p.t), { sum: p.avg * p.samples, n: p.samples, lo: p.min, hi: p.max });
   for (const { frame, at } of live) {
     if (history && at <= fetchedAt) continue;
     const b = bucketOf(Date.parse(frame.timestamp), bucketMs);
+    const v = frame[metric];
     const have = buckets.get(b);
-    buckets.set(b, { sum: (have?.sum ?? 0) + frame[metric], n: (have?.n ?? 0) + 1 });
+    buckets.set(
+      b,
+      have
+        ? { sum: have.sum + v, n: have.n + 1, lo: have.lo === undefined ? undefined : Math.min(have.lo, v), hi: have.hi === undefined ? undefined : Math.max(have.hi, v) }
+        : { sum: v, n: 1, lo: v, hi: v },
+    );
   }
   const starts = [...buckets.keys()].filter((t) => t + bucketMs > from).sort((a, b) => a - b);
   const gap = gapAfter(bucketMs, minGapMs);
   const out: ChartPoint[] = [];
   for (const t of starts) {
     const prev = out.at(-1);
-    if (prev && t - prev.t > gap) out.push({ t: (prev.t + t) / 2, value: null });
-    const { sum, n } = buckets.get(t)!;
-    out.push({ t, value: sum / n });
+    if (prev && t - prev.t > gap) out.push({ t: (prev.t + t) / 2, value: null, min: null, max: null, band: null });
+    const { sum, n, lo, hi } = buckets.get(t)!;
+    const known = lo !== undefined && hi !== undefined;
+    out.push({ t, value: sum / n, min: lo ?? null, max: hi ?? null, band: known ? [lo, hi] : null });
   }
   return out;
 }

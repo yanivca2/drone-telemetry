@@ -200,3 +200,81 @@ test("the chart waits for its history with a skeleton", async () => {
   expect(await screen.findByLabelText("Loading the history")).toHaveAttribute("aria-busy", "true");
   expect(screen.queryByRole("figure")).not.toBeInTheDocument();
 });
+
+/** The y coordinates of every point of an SVG path, top of the chart first. */
+const ys = (d: string | null | undefined) => [...(d ?? "").matchAll(/(-?[\d.]+),(-?[\d.]+)/g)].map((m) => Number(m[2]));
+
+test("a 60-second peak above the threshold shows on the 24 h chart as the band, with average, minimum and maximum", async () => {
+  // 5-minute rollup buckets around 45 °C; in the 09:55 one a minute at 95 °C
+  // lifts the average only to 55.
+  msw.use(
+    http.get(`${API_URL}/api/drones/drn-0001/telemetry`, ({ request }) => {
+      const q = new URL(request.url).searchParams;
+      const long = Date.parse(q.get("to")!) - Date.parse(q.get("from")!) > 6 * 3_600_000;
+      const body: TelemetryHistory = {
+        drone_id: "drn-0001", metric: "motor_temp_c", source: long ? "rollup" : "raw", from: q.get("from")!, to: q.get("to")!, bucket_ms: long ? 300_000 : 10_000,
+        points: ["09:40", "09:45", "09:50", "09:55", "10:00", "10:05", "10:10"].map((hm) =>
+          hm === "09:55"
+            ? { t: `2026-12-09T${hm}:00Z`, avg: 55, min: 40, max: 95, samples: 300 }
+            : { t: `2026-12-09T${hm}:00Z`, avg: 45, min: 40, max: 50, samples: 300 },
+        ),
+      };
+      return HttpResponse.json(body);
+    }),
+  );
+  await renderChart();
+  await waitFor(() => expect(segments()[0]?.length).toBeGreaterThan(0));
+  // The short ranges draw the line alone.
+  expect(document.querySelector(".recharts-area")).toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: "24 h" }));
+  await waitFor(() => expect(document.querySelector(".recharts-area-area")).not.toBeNull());
+  await waitFor(() => expect(segments()[0]).toHaveLength(7));
+  const threshold = Number(document.querySelector(".recharts-reference-line line")!.getAttribute("y1"));
+  // SVG y grows downwards: the band reaches above the threshold line, the
+  // average stays below it.
+  expect(Math.min(...ys(document.querySelector(".recharts-area-area")!.getAttribute("d")))).toBeLessThan(threshold);
+  expect(Math.min(...segments()[0].map(([, y]) => y))).toBeGreaterThan(threshold);
+  expect(screen.getByText("Line: average. Shaded: minimum to maximum.")).toBeInTheDocument();
+  expect(await axe(document.body)).toHaveNoViolations();
+
+  const peak = segments()[0][3];
+  fireEvent.mouseMove(document.querySelector(".recharts-wrapper")!, { clientX: peak[0], clientY: peak[1] });
+  const tip = () => document.querySelector(".recharts-tooltip-wrapper")!;
+  await waitFor(() => expect(tip()).toHaveTextContent("09:55"));
+  expect(tip()).toHaveTextContent("Average55 °C");
+  expect(tip()).toHaveTextContent("Minimum40 °C");
+  expect(tip()).toHaveTextContent("Maximum95 °C");
+});
+
+test("on 24 h a lone bucket shows as a dot with its band as a whisker; a bucket of old rollup minutes shows the extreme it knows", async () => {
+  msw.use(
+    http.get(`${API_URL}/api/drones/drn-0001/telemetry`, ({ request }) => {
+      const q = new URL(request.url).searchParams;
+      const p = (hm: string, avg: number, min: number | undefined, max: number) => ({ t: `2026-12-09T${hm}:00Z`, avg, ...(min === undefined ? {} : { min }), max, samples: 300 });
+      const body: TelemetryHistory = {
+        drone_id: "drn-0001", metric: "motor_temp_c", source: "rollup", from: q.get("from")!, to: q.get("to")!, bucket_ms: 300_000,
+        // 09:05's minutes were stored before the rollup kept temp_min. Then
+        // the drone is silent until 10:10, its one bucket peaking at 95 °C.
+        points: [p("09:00", 45, 40, 50), p("09:05", 46, undefined, 52), p("09:10", 45, 40, 50), p("10:10", 55, 40, 95)],
+      };
+      return HttpResponse.json(body);
+    }),
+  );
+  await renderChart();
+  await userEvent.click(screen.getByRole("button", { name: "24 h" }));
+  await waitFor(() => expect(segments()).toHaveLength(2));
+  expect(segments()[1]).toHaveLength(1); // the lone bucket: no line of its own
+  expect(document.querySelectorAll(".recharts-line-dots circle")).toHaveLength(1);
+  const threshold = Number(document.querySelector(".recharts-reference-line line")!.getAttribute("y1"));
+  const whisker = [...document.querySelectorAll(".recharts-errorBar line")].flatMap((l) => [Number(l.getAttribute("y1")), Number(l.getAttribute("y2"))]);
+  expect(Math.min(...whisker)).toBeLessThan(threshold);
+
+  const old = segments()[0][1];
+  fireEvent.mouseMove(document.querySelector(".recharts-wrapper")!, { clientX: old[0], clientY: old[1] });
+  const tip = () => document.querySelector(".recharts-tooltip-wrapper")!;
+  await waitFor(() => expect(tip()).toHaveTextContent("09:05"));
+  expect(tip()).toHaveTextContent("Average46 °C");
+  expect(tip()).toHaveTextContent("Maximum52 °C");
+  expect(tip()).not.toHaveTextContent("Minimum");
+});

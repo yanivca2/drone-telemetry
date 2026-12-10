@@ -483,15 +483,15 @@
         "additionalProperties": false
       },
       "HistoryPoint": {
-        "description": "One bucket: its start, the average, and the extreme on the metric's alert side: min for battery_pct and signal_dbm, max for motor_temp_c",
+        "description": "One bucket: its start, the average, minimum and maximum, and how many frames it holds. min or max is left out for a bucket of rollup minutes stored before the rollup kept that extreme",
         "type": "object",
         "required": ["t", "avg", "samples"],
         "properties": {
           "t": { "type": "string", "format": "date-time" },
           "avg": { "type": "number" },
           "samples": { "type": "integer", "minimum": 1, "description": "Frames the bucket averages, so a chart can fold later frames into it" },
-          "min": { "type": "number" },
-          "max": { "type": "number" }
+          "min": { "type": "number", "description": "The bucket's lowest value" },
+          "max": { "type": "number", "description": "The bucket's highest value" }
         },
         "additionalProperties": false
       },

@@ -101,6 +101,9 @@ func TestRollupFoldsInLateFrames(t *testing.T) {
 	if got, want := mustMinute(t, pool, "drn-a", atSec(10, 1, 0)), (minute{70, 30, 53.75, 90, -65, -90, 4}); got != want {
 		t.Errorf("drn-a 10:01 after late frames = %+v, want %+v", got, want)
 	}
+	if got := otherExtremes(t, pool, "drn-a", atSec(10, 1, 0)); got != [3]float32{100, 35, -40} {
+		t.Errorf("drn-a 10:01 battery max, temperature min, signal max = %v, want [100 35 -40]", got)
+	}
 	if got, want := mustMinute(t, pool, "drn-a", atSec(10, 2, 0)), (minute{60, 60, 55, 55, -80, -80, 1}); got != want {
 		t.Errorf("drn-a 10:02 = %+v, want %+v", got, want)
 	}
@@ -114,6 +117,18 @@ func TestRollupFoldsInLateFrames(t *testing.T) {
 	if n := count(t, pool, `SELECT count(*) FROM telemetry_1m`); n != 3 {
 		t.Errorf("rollup rows after a repeat = %d, want 3", n)
 	}
+}
+
+// otherExtremes reads a minute's battery maximum, temperature minimum and
+// signal maximum.
+func otherExtremes(t *testing.T, pool *pgxpool.Pool, drone string, bucket time.Time) [3]float32 {
+	t.Helper()
+	var e [3]float32
+	if err := pool.QueryRow(t.Context(), `SELECT battery_max, temp_min, signal_max FROM telemetry_1m WHERE drone_id = $1 AND bucket = $2`,
+		drone, bucket).Scan(&e[0], &e[1], &e[2]); err != nil {
+		t.Fatal(err)
+	}
+	return e
 }
 
 func mustMinute(t *testing.T, pool *pgxpool.Pool, drone string, bucket time.Time) minute {
@@ -455,6 +470,9 @@ func TestRollupFoldsInABacklogTenMinutesLate(t *testing.T) {
 	}
 	if got := mustMinute(t, pool, "drn-a", atSec(10, 9, 0)); got.samples != 3 || got.tempMax != 95 || got.tempAvg != 65 {
 		t.Errorf("10:09 after the backlog = %+v, want 3 samples, max 95, avg 65", got)
+	}
+	if got := otherExtremes(t, pool, "drn-a", atSec(10, 9, 0)); got[1] != 40 {
+		t.Errorf("10:09 temperature min after the backlog = %v, want 40", got[1])
 	}
 	if got := mustMinute(t, pool, "drn-a", atSec(10, 10, 0)); got.samples != 1 || got.tempMax != 50 {
 		t.Errorf("10:10 after the backlog = %+v, want 1 sample, max 50", got)

@@ -77,23 +77,23 @@ const catchUpSlice = time.Hour
 // be written just before its drones row (another writer); the next pass,
 // whose window still covers them, rolls them up.
 const rollupSQL = `
-INSERT INTO telemetry_1m (drone_id, bucket, battery_avg, battery_min, temp_avg, temp_max, signal_avg, signal_min, samples)
-SELECT d.drone_id, m.bucket, m.battery_avg, m.battery_min, m.temp_avg, m.temp_max, m.signal_avg, m.signal_min, m.samples
+INSERT INTO telemetry_1m (drone_id, bucket, battery_avg, battery_min, battery_max, temp_avg, temp_min, temp_max, signal_avg, signal_min, signal_max, samples)
+SELECT d.drone_id, m.bucket, m.battery_avg, m.battery_min, m.battery_max, m.temp_avg, m.temp_min, m.temp_max, m.signal_avg, m.signal_min, m.signal_max, m.samples
   FROM drones d
   CROSS JOIN LATERAL (
     SELECT date_bin('1 minute', t.timestamp, TIMESTAMPTZ '2000-01-01 00:00:00Z') AS bucket,
-           avg(t.battery_pct)::real AS battery_avg, min(t.battery_pct) AS battery_min,
-           avg(t.motor_temp_c)::real AS temp_avg, max(t.motor_temp_c) AS temp_max,
-           avg(t.signal_dbm)::real AS signal_avg, min(t.signal_dbm) AS signal_min,
+           avg(t.battery_pct)::real AS battery_avg, min(t.battery_pct) AS battery_min, max(t.battery_pct) AS battery_max,
+           avg(t.motor_temp_c)::real AS temp_avg, min(t.motor_temp_c) AS temp_min, max(t.motor_temp_c) AS temp_max,
+           avg(t.signal_dbm)::real AS signal_avg, min(t.signal_dbm) AS signal_min, max(t.signal_dbm) AS signal_max,
            count(*)::int AS samples
       FROM telemetry t
      WHERE t.drone_id = d.drone_id AND t.timestamp >= $1 AND t.timestamp < $2
      GROUP BY 1
   ) m
 ON CONFLICT (drone_id, bucket) DO UPDATE SET
-  battery_avg = EXCLUDED.battery_avg, battery_min = EXCLUDED.battery_min,
-  temp_avg = EXCLUDED.temp_avg, temp_max = EXCLUDED.temp_max,
-  signal_avg = EXCLUDED.signal_avg, signal_min = EXCLUDED.signal_min,
+  battery_avg = EXCLUDED.battery_avg, battery_min = EXCLUDED.battery_min, battery_max = EXCLUDED.battery_max,
+  temp_avg = EXCLUDED.temp_avg, temp_min = EXCLUDED.temp_min, temp_max = EXCLUDED.temp_max,
+  signal_avg = EXCLUDED.signal_avg, signal_min = EXCLUDED.signal_min, signal_max = EXCLUDED.signal_max,
   samples = EXCLUDED.samples`
 
 // Pass recomputes the minutes from the start of the one Window before now
@@ -146,22 +146,22 @@ func (r *Rollup) Pass(ctx context.Context, now time.Time) (written, deleted int6
 // markedSQL recomputes the minute buckets $2 of drones $1 (parallel arrays).
 // A minute with no frames left, its raw partition dropped, is left as it is.
 const markedSQL = `
-INSERT INTO telemetry_1m (drone_id, bucket, battery_avg, battery_min, temp_avg, temp_max, signal_avg, signal_min, samples)
-SELECT h.drone_id, h.bucket, m.battery_avg, m.battery_min, m.temp_avg, m.temp_max, m.signal_avg, m.signal_min, m.samples
+INSERT INTO telemetry_1m (drone_id, bucket, battery_avg, battery_min, battery_max, temp_avg, temp_min, temp_max, signal_avg, signal_min, signal_max, samples)
+SELECT h.drone_id, h.bucket, m.battery_avg, m.battery_min, m.battery_max, m.temp_avg, m.temp_min, m.temp_max, m.signal_avg, m.signal_min, m.signal_max, m.samples
   FROM unnest($1::text[], $2::timestamptz[]) AS h(drone_id, bucket)
   CROSS JOIN LATERAL (
-    SELECT avg(t.battery_pct)::real AS battery_avg, min(t.battery_pct) AS battery_min,
-           avg(t.motor_temp_c)::real AS temp_avg, max(t.motor_temp_c) AS temp_max,
-           avg(t.signal_dbm)::real AS signal_avg, min(t.signal_dbm) AS signal_min,
+    SELECT avg(t.battery_pct)::real AS battery_avg, min(t.battery_pct) AS battery_min, max(t.battery_pct) AS battery_max,
+           avg(t.motor_temp_c)::real AS temp_avg, min(t.motor_temp_c) AS temp_min, max(t.motor_temp_c) AS temp_max,
+           avg(t.signal_dbm)::real AS signal_avg, min(t.signal_dbm) AS signal_min, max(t.signal_dbm) AS signal_max,
            count(*)::int AS samples
       FROM telemetry t
      WHERE t.drone_id = h.drone_id AND t.timestamp >= h.bucket AND t.timestamp < h.bucket + INTERVAL '1 minute'
     HAVING count(*) > 0
   ) m
 ON CONFLICT (drone_id, bucket) DO UPDATE SET
-  battery_avg = EXCLUDED.battery_avg, battery_min = EXCLUDED.battery_min,
-  temp_avg = EXCLUDED.temp_avg, temp_max = EXCLUDED.temp_max,
-  signal_avg = EXCLUDED.signal_avg, signal_min = EXCLUDED.signal_min,
+  battery_avg = EXCLUDED.battery_avg, battery_min = EXCLUDED.battery_min, battery_max = EXCLUDED.battery_max,
+  temp_avg = EXCLUDED.temp_avg, temp_min = EXCLUDED.temp_min, temp_max = EXCLUDED.temp_max,
+  signal_avg = EXCLUDED.signal_avg, signal_min = EXCLUDED.signal_min, signal_max = EXCLUDED.signal_max,
   samples = EXCLUDED.samples`
 
 // unmarkSQL deletes the marks $1, $2 whose number is still $3: one marked

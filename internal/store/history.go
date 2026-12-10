@@ -23,23 +23,12 @@ const (
 // Metrics lists the chartable metrics.
 var Metrics = []Metric{MetricBattery, MetricTemp, MetricSignal}
 
-// Peak names the extreme a metric's points carry: the side its alert
-// breaches on, which is the one telemetry_1m keeps (battery_min, temp_max,
-// signal_min). Raw history reports the same side, so a chart reads both
-// sources alike.
-func (m Metric) Peak() string {
-	if m == MetricTemp {
-		return "max"
-	}
-	return "min"
-}
-
 // historyColumns maps a metric to its columns: in telemetry, then the
-// average and extreme in telemetry_1m.
-var historyColumns = map[Metric][3]string{
-	MetricBattery: {"battery_pct", "battery_avg", "battery_min"},
-	MetricTemp:    {"motor_temp_c", "temp_avg", "temp_max"},
-	MetricSignal:  {"signal_dbm", "signal_avg", "signal_min"},
+// average, minimum and maximum in telemetry_1m.
+var historyColumns = map[Metric][4]string{
+	MetricBattery: {"battery_pct", "battery_avg", "battery_min", "battery_max"},
+	MetricTemp:    {"motor_temp_c", "temp_avg", "temp_min", "temp_max"},
+	MetricSignal:  {"signal_dbm", "signal_avg", "signal_min", "signal_max"},
 }
 
 // HistoryQuery asks for one drone's metric over [From, To), averaged into
@@ -53,14 +42,15 @@ type HistoryQuery struct {
 	Rollup   bool
 }
 
-// HistoryPoint is one bucket: its start, the average, the extreme on the
-// metric's alert side (Metric.Peak), and how many frames it averages, so a
-// chart can fold later frames into it.
+// HistoryPoint is one bucket: its start, the average, the minimum and
+// maximum, and how many frames it averages, so a chart can fold later
+// frames into it. Min and Max are nil for rollup minutes stored before
+// telemetry_1m kept both extremes (migration 000006).
 type HistoryPoint struct {
-	At      time.Time
-	Avg     float32
-	Peak    float32
-	Samples int
+	At       time.Time
+	Avg      float32
+	Min, Max *float32
+	Samples  int
 }
 
 // bucketOrigin aligns buckets, as the rollup aligns minutes.
@@ -77,26 +67,29 @@ func ReadHistory(ctx context.Context, db *pgxpool.Pool, q HistoryQuery) ([]Histo
 	if !ok {
 		return nil, fmt.Errorf("store: history of unknown metric %q", q.Metric)
 	}
-	peak := q.Metric.Peak()
 	var sql string
 	if q.Rollup {
-		// A minute partly before From still belongs to the range.
+		// A minute partly before From still belongs to the range. A bucket
+		// with an older minute lacking an extreme has none: a band over
+		// part of it would understate it.
 		sql = fmt.Sprintf(`SELECT date_bin($4, bucket, $5) AS b,
-			(sum(%[1]s * samples) / sum(samples))::real, %[3]s(%[2]s), sum(samples)::int
+			(sum(%[1]s * samples) / sum(samples))::real,
+			CASE WHEN count(%[2]s) = count(*) THEN min(%[2]s) END, CASE WHEN count(%[3]s) = count(*) THEN max(%[3]s) END,
+			sum(samples)::int
 			  FROM telemetry_1m
 			 WHERE drone_id = $1 AND bucket >= date_bin('1 minute', $2::timestamptz, $5) AND bucket < $3 AND %[1]s IS NOT NULL
-			 GROUP BY b ORDER BY b`, cols[1], cols[2], peak)
+			 GROUP BY b ORDER BY b`, cols[1], cols[2], cols[3])
 	} else {
-		sql = fmt.Sprintf(`SELECT date_bin($4, timestamp, $5) AS b, avg(%[1]s)::real, %[2]s(%[1]s), count(*)::int
+		sql = fmt.Sprintf(`SELECT date_bin($4, timestamp, $5) AS b, avg(%[1]s)::real, min(%[1]s), max(%[1]s), count(*)::int
 			  FROM telemetry
 			 WHERE drone_id = $1 AND timestamp >= $2 AND timestamp < $3 AND %[1]s IS NOT NULL
-			 GROUP BY b ORDER BY b`, cols[0], peak)
+			 GROUP BY b ORDER BY b`, cols[0])
 	}
 	// Query errors surface from CollectRows.
 	rows, _ := db.Query(ctx, sql, q.DroneID, q.From, q.To, q.Bucket, bucketOrigin)
 	points, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (HistoryPoint, error) {
 		var p HistoryPoint
-		err := row.Scan(&p.At, &p.Avg, &p.Peak, &p.Samples)
+		err := row.Scan(&p.At, &p.Avg, &p.Min, &p.Max, &p.Samples)
 		return p, err
 	})
 	if err != nil {

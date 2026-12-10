@@ -27,17 +27,17 @@ describe("mergeSeries", () => {
   test("a late frame lands in its own bucket, not at the end", () => {
     const live = arrived(frame(10, "10:14:00", 40), frame(12, "10:14:20", 60), frame(11, "10:14:10", 50, { class: "history" }));
     expect(mergeSeries(undefined, 0, live, "battery_pct", at("10:00:00"))).toEqual([
-      { t: at("10:14:00"), value: 40 },
-      { t: at("10:14:10"), value: 50 },
-      { t: at("10:14:20"), value: 60 },
+      { t: at("10:14:00"), value: 40, min: 40, max: 40, band: [40, 40] },
+      { t: at("10:14:10"), value: 50, min: 50, max: 50, band: [50, 50] },
+      { t: at("10:14:20"), value: 60, min: 60, max: 60, band: [60, 60] },
     ]);
   });
 
   test("frames are averaged per bucket: the chart never draws more points than buckets", () => {
     const live = arrived(frame(1, "10:14:01", 40), frame(2, "10:14:02", 42), frame(3, "10:14:09.999", 44), frame(4, "10:14:10", 50));
     expect(mergeSeries(undefined, 0, live, "battery_pct", at("10:00:00"))).toEqual([
-      { t: at("10:14:00"), value: 42 },
-      { t: at("10:14:10"), value: 50 },
+      { t: at("10:14:00"), value: 42, min: 40, max: 44, band: [40, 44] },
+      { t: at("10:14:10"), value: 50, min: 50, max: 50, band: [50, 50] },
     ]);
   });
 
@@ -50,19 +50,38 @@ describe("mergeSeries", () => {
       { frame: frame(4, "10:01:25", 10), at: 800 }, // a new bucket
     ];
     expect(mergeSeries(h, 500, live, "battery_pct", at("10:00:00"))).toEqual([
-      { t: at("10:01:00"), value: (80 * 9 + 90) / 10 },
-      { t: at("10:01:10"), value: (70 * 4 + 20) / 5 },
-      { t: at("10:01:20"), value: 10 },
+      // The history knows only these buckets' minimum: no band.
+      { t: at("10:01:00"), value: (80 * 9 + 90) / 10, min: 80, max: null, band: null },
+      { t: at("10:01:10"), value: (70 * 4 + 20) / 5, min: 20, max: null, band: null },
+      { t: at("10:01:20"), value: 10, min: 10, max: 10, band: [10, 10] },
+    ]);
+  });
+
+  test("each bucket's band runs from its minimum to its maximum, widened by later frames", () => {
+    const h: TelemetryHistory = {
+      ...history([]),
+      points: [
+        { t: "2026-12-09T10:01:00Z", avg: 50, min: 45, max: 95, samples: 6 },
+        { t: "2026-12-09T10:01:10Z", avg: 50, min: 48, max: 52, samples: 6 },
+      ],
+    };
+    const live: LiveFrame[] = [
+      { frame: frame(1, "10:01:12", 20), at: 600 },
+      { frame: frame(2, "10:01:13", 60), at: 600 },
+    ];
+    expect(mergeSeries(h, 500, live, "battery_pct", at("10:00:00")).map((p) => p.band)).toEqual([
+      [45, 95],
+      [20, 60],
     ]);
   });
 
   test("buckets further apart than gapAfter are split by a null", () => {
     const h = history([["10:01:00", 80, 1], ["10:01:10", 79, 1], ["10:05:00", 70, 1]]);
     expect(mergeSeries(h, 0, [], "battery_pct", at("10:00:00"))).toEqual([
-      { t: at("10:01:00"), value: 80 },
-      { t: at("10:01:10"), value: 79 },
-      { t: (at("10:01:10") + at("10:05:00")) / 2, value: null },
-      { t: at("10:05:00"), value: 70 },
+      { t: at("10:01:00"), value: 80, min: 80, max: null, band: null },
+      { t: at("10:01:10"), value: 79, min: 79, max: null, band: null },
+      { t: (at("10:01:10") + at("10:05:00")) / 2, value: null, min: null, max: null, band: null },
+      { t: at("10:05:00"), value: 70, min: 70, max: null, band: null },
     ]);
     // A longer minimum gap joins them.
     expect(mergeSeries(h, 0, [], "battery_pct", at("10:00:00"), 300_000).every((p) => p.value !== null)).toBe(true);

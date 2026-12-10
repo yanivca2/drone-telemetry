@@ -77,9 +77,9 @@ CREATE INDEX ON telemetry (drone_id, timestamp DESC);
 CREATE TABLE telemetry_1m (
   drone_id     text        NOT NULL,
   bucket       timestamptz NOT NULL,
-  battery_avg  real, battery_min real,
-  temp_avg     real, temp_max    real,
-  signal_avg   real, signal_min  real,
+  battery_avg  real, battery_min real, battery_max real,
+  temp_avg     real, temp_min    real, temp_max    real,
+  signal_avg   real, signal_min  real, signal_max  real,
   samples      int NOT NULL,
   PRIMARY KEY (drone_id, bucket)
 );
