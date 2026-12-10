@@ -200,5 +200,15 @@ QUICK  ?=
 e2e-only: web-deps ## Run named drills and browser specs on the running stack: DRILLS="presence control" SPECS="fleet home" [QUICK=1]
 	@COMPOSE="$(COMPOSE)" QUICK="$(QUICK)" DRILLS="$(DRILLS)" SPECS="$(SPECS)" WEB="$(WEB)" scripts/e2e-only.sh
 
-load: ## Load test with 1,000 drones (E13.4)
-	@echo "load: no load test yet; E13.4 adds it."
+# Starts (or rebuilds) the stack and waits until the server has been up 35
+# minutes (its per-drone dedup memory fills for about 34, then holds), so a
+# fresh stack takes about 45 minutes in all; then for LOAD_DURATION it times
+# live frames from the telemetry of 60 drones to a
+# WebSocket client and samples the server's memory and goroutines. Writes
+# tests/load/RESULTS.md; fails if the p95 latency is 2 s or more, or memory
+# or goroutines grew. Run it on the default 1,000-drone fleet (no smaller
+# DRONE_COUNT in deploy/.env.local).
+LOAD_DURATION ?= 10m
+load: docker-check ## Load test: the 1,000-drone stack, once settled (35 min of uptime), for LOAD_DURATION (10m); latency, memory and goroutines into tests/load/RESULTS.md
+	$(COMPOSE) up --build --detach --wait
+	go run ./tests/load -duration $(LOAD_DURATION) -out tests/load/RESULTS.md

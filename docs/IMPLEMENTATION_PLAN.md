@@ -615,7 +615,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   A Playwright test (set up in E0.8) against the Compose stack: the counts appear, an alert is acknowledged, and Return to Base reaches Completed. CI runs it on every push to `main`.
 
   *Done when:* it passes locally and in CI. *Commit:* `test(web): Playwright end-to-end smoke test`
-- [ ] **E13.4 Load test**
+- [x] **E13.4 Load test**
 
   `make load` runs 1,000 drones for 10 minutes while a WebSocket client measures frame-to-dashboard latency, and samples memory and goroutine counts from `/metrics`. Write the results to `tests/load/RESULTS.md`.
 

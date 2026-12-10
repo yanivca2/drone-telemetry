@@ -34,6 +34,7 @@ make coverage     # all tests (as make test) with coverage; report in coverage/i
 make fuzz         # fuzz the kernel record decoder for 30 s (FUZZTIME=5m for longer)
 make doctor       # check the toolchain
 make images       # build the stack's Docker images
+make load         # load test: the 1,000-drone stack, once up 35 min, for 10 min; writes tests/load/RESULTS.md
 make -C kernel    # build the mock kernel generator into kernel/build/<OS>/mockgen
 ```
 
