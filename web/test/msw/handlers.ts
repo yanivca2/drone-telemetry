@@ -28,6 +28,7 @@ export const testAlerts: Alert[] = [];
  * `server.use(...)`.
  */
 export const handlers: RequestHandler[] = [
+  http.get(`${API_URL}/readyz`, () => HttpResponse.json({ status: "ready" })),
   http.get(`${API_URL}/api/drones`, () => HttpResponse.json({ drones: testDrones, next_cursor: null })),
   http.get(`${API_URL}/api/fleet/summary`, () => HttpResponse.json(testSummary)),
   http.get(`${API_URL}/api/logs`, () => HttpResponse.json({ lines: [], next_before: null })),

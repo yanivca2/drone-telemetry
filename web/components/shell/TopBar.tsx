@@ -4,9 +4,14 @@ import Link from "next/link";
 import { ConnectionBadge } from "@/components/common/ConnectionBadge";
 
 import { DroneSearch } from "./DroneSearch";
+import { HealthBanner } from "./HealthBanner";
 import { ThemeToggle } from "./ThemeToggle";
 
-/** The app shell's top bar: product name, drone ID search, connection state and theme toggle. */
+/**
+ * The app shell's top bar: product name, drone ID search, connection state
+ * and theme toggle, with the health banner under them, so it stays in view
+ * however far the page is scrolled.
+ */
 export function TopBar() {
   return (
     <header className="sticky top-0 z-10 border-b bg-background/95 backdrop-blur supports-backdrop-filter:bg-background/80">
@@ -24,6 +29,7 @@ export function TopBar() {
           <ThemeToggle />
         </div>
       </div>
+      <HealthBanner />
     </header>
   );
 }

@@ -134,39 +134,72 @@ func TestWriterTakesAtMostFlushRowsHighFirst(t *testing.T) {
 	}
 }
 
-func TestWriterPutBackShedsWhatNoLongerFits(t *testing.T) {
+// The rows of a flush in flight still count against QueueRows: while they
+// are out, the writer is full and sheds new rows (ingest answers 503), so a
+// failed flush always fits back, in order, and no row ingest was told it
+// took is shed for it.
+func TestWriterKeepsRoomForTheRowsInFlight(t *testing.T) {
 	t.Parallel()
 	w := queueWriter(4, 10)
 	for seq := range int64(4) {
 		w.AddLog(testLog(seq, []string{contract.LevelInfo, contract.LevelWarn}[seq%2]))
 	}
 	high, low := w.logs.take() // 2 WARN, 2 INFO in flight
+	if !w.Full() {
+		t.Fatal("not full with the whole queue in flight")
+	}
 	w.AddLog(testLog(10, contract.LevelError))
-	w.AddLog(testLog(11, contract.LevelError))
-	w.AddLog(testLog(12, contract.LevelError))
-	w.AddLog(testLog(13, contract.LevelInfo))
+	w.AddLog(testLog(11, contract.LevelInfo))
+	if st := w.Stats().Logs; st.Queued != 4 || st.Shed != 2 {
+		t.Fatalf("stats = %+v, want the 4 in flight and the 2 new rows shed", st)
+	}
 
-	// Back in: 5 high and 3 INFO rows for 4 places. The 3 INFO rows go, then
-	// the newest high row.
 	w.logs.mu.Lock()
 	w.logs.putBackLocked(high, low)
 	w.logs.mu.Unlock()
-	st := w.Stats().Logs
-	if st.Queued != 4 || st.Shed != 4 {
-		t.Fatalf("stats = %+v, want 4 queued and 4 shed", st)
+	if st := w.Stats().Logs; st.Queued != 4 || st.Shed != 2 {
+		t.Fatalf("stats = %+v, want the 4 back and nothing more shed", st)
 	}
 	high, low = w.logs.take()
-	if len(low) != 0 || len(high) != 4 || high[0][2] != int64(1) || high[3][2] != int64(11) {
-		t.Fatalf("queue after put back: %d high (first seq %v, last %v), %d INFO", len(high), high[0][2], high[len(high)-1][2], len(low))
+	if len(high) != 2 || len(low) != 2 || high[0][2] != int64(1) || low[0][2] != int64(0) {
+		t.Fatalf("after put back: %d high, %d INFO, want the same rows in order", len(high), len(low))
 	}
 
-	// With room to spare nothing is shed.
+	// With part of the queue in flight, new rows fill only what is left.
 	w.logs.mu.Lock()
 	w.logs.putBackLocked(high[:1], nil)
 	w.logs.mu.Unlock()
-	if st := w.Stats().Logs; st.Queued != 1 || st.Shed != 4 {
-		t.Fatalf("stats = %+v, want 1 queued and still 4 shed", st)
+	w.AddLog(testLog(20, contract.LevelError))
+	if st := w.Stats().Logs; st.Queued != 2 || w.Full() {
+		t.Fatalf("stats = %+v, full %v, want 2 queued and room left", st, w.Full())
 	}
+}
+
+// A writer whose failed rows have all left (expired while it retried) has
+// nothing left to fail on: it stops reporting failing at its next pass.
+func TestWriterWithNothingLeftIsNotFailing(t *testing.T) {
+	t.Parallel()
+	w := queueWriter(4, 10)
+	w.logs.mu.Lock()
+	w.logs.failing = true
+	w.logs.mu.Unlock()
+	if !w.Failing() {
+		t.Fatal("not failing")
+	}
+	if !w.logs.flushAll(t.Context()) || w.Failing() {
+		t.Fatal("still failing with nothing to write")
+	}
+}
+
+// A database that cannot be reached fails the ping, and leaves no
+// connection behind.
+func TestPingerFailsWhenTheDatabaseIsUnreachable(t *testing.T) {
+	t.Parallel()
+	p := NewPinger("postgres://u:p@127.0.0.1:1/db?sslmode=disable&connect_timeout=1")
+	if err := p.Ping(t.Context()); err == nil || p.conn != nil {
+		t.Fatalf("ping = %v, conn %v", err, p.conn)
+	}
+	p.Close(t.Context())
 }
 
 func TestRetryable(t *testing.T) {
@@ -239,6 +272,29 @@ func TestWriterKeepsRowsWhileTheDatabaseIsUnreachable(t *testing.T) {
 	if st := w.Stats(); st.Telemetry.Failed != 0 || st.Logs.Failed != 0 {
 		t.Fatalf("stats = %+v, want nothing dropped as failed", st)
 	}
+}
+
+// Failing holds while flushes fail, for /readyz (E11.3); a writer with
+// nothing to write is not failing.
+func TestWriterReportsFailingWhileTheDatabaseIsUnreachable(t *testing.T) {
+	t.Parallel()
+	pool, err := pgxpool.New(t.Context(), "postgres://u:p@127.0.0.1:1/db?sslmode=disable&connect_timeout=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	w := NewWriter(pool, WriterConfig{FlushInterval: 10 * time.Millisecond, FlushRows: 100, QueueRows: 100})
+	w.Start(t.Context())
+	defer func() {
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		defer cancel()
+		_ = w.Close(ctx)
+	}()
+	if w.Failing() {
+		t.Fatal("failing with nothing to write")
+	}
+	w.AddLog(testLog(0, contract.LevelInfo))
+	testutil.Eventually(t, 10*time.Second, w.Failing)
 }
 
 // While flushes fail, reaching FlushRows does not start one: retries wait for

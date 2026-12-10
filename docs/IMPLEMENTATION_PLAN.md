@@ -541,7 +541,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   When a drone's `boot_id` changes, the shard writes a WARN log with source `server`, both boot IDs and the "data buffered before the restart may be lost" message, keyed with `seq = -1`.
 
   *Done when:* reviving a drone shows the marker once in its log view, even if the server sees the new boot twice. *Commit:* `feat(shard): restart marker log`
-- [ ] **E11.3 Database outage handling**
+- [x] **E11.3 Database outage handling**
 
   While PostgreSQL is down, live state keeps working in memory, `/readyz` reports degraded, and ingest answers `503` once write buffers fill. The dashboard shows a "Live data may be delayed" banner while health is degraded.
 

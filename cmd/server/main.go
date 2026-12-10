@@ -74,6 +74,7 @@ type Config struct {
 	APIPageSize       int             // API_PAGE_SIZE: drones per page of GET /api/drones
 	APIDBTimeout      time.Duration   // API_DB_TIMEOUT: time allowed for a dashboard request's database query
 	APILogLimitMax    int             // API_LOG_LIMIT_MAX: the largest page GET /api/logs returns
+	HealthInterval    time.Duration   // HEALTH_CHECK_INTERVAL: how often /readyz's database check pings, and how long a ping may take
 	WSAllowedOrigins  []string        // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
 	AlertRulesFile    string          // ALERT_RULES_FILE: the alert rules (alerts.yaml)
 	AlertPublish      time.Duration   // ALERT_PUBLISH_INTERVAL: least time between two published updates of one open alert
@@ -128,6 +129,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		APIPageSize:       env.Int("API_PAGE_SIZE", api.DefaultPageSize, 1),
 		APIDBTimeout:      env.Duration("API_DB_TIMEOUT", api.DefaultDBTimeout),
 		APILogLimitMax:    env.Int("API_LOG_LIMIT_MAX", api.DefaultLogLimitMax, 1),
+		HealthInterval:    env.Duration("HEALTH_CHECK_INTERVAL", obs.DefaultHealthInterval),
 		WSAllowedOrigins:  env.List("WS_ALLOWED_ORIGINS", []string{"localhost:3000", "127.0.0.1:3000"}),
 		AlertRulesFile:    env.String("ALERT_RULES_FILE", "/config/alerts.yaml"),
 		AlertPublish:      env.Duration("ALERT_PUBLISH_INTERVAL", shard.DefaultAlertPublishInterval),
@@ -192,14 +194,21 @@ func runUntilSignal(logger *slog.Logger, cfg Config) error {
 	return run(ctx, logger, cfg)
 }
 
+// The reasons /readyz gives for degraded health, besides the database not
+// answering its ping.
+const (
+	ReasonWritesFailing  = "database writes failing"
+	ReasonWritesBackedUp = "database writes backed up"
+)
+
 // newHandler wires the server's routes: ingest hands batches to shards,
 // and writesBackedUp tells it when the database writer is full; the
 // dashboard API reads the shards' views and the alert rules, and asks the
 // database (db) for area searches, log backfill and alerts no longer open.
-// /readyz answers 200 while ready reports true: once the shards hold every
-// drone and open alert the database had, until shutdown begins.
+// readyz answers /readyz, for Compose and for the dashboard's health banner
+// (so it lets the dashboard's origins in, as the API does).
 func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *shard.Shards, rules []alerts.Rule, db apiDB,
-	writesBackedUp func() bool, ready func() bool,
+	writesBackedUp func() bool, readyz http.Handler,
 ) (http.Handler, *ingest.Handler) {
 	ingester := &ingest.Handler{
 		MaxBody: cfg.IngestMaxBody, MaxDecompressed: cfg.IngestMaxInflated, ReadTimeout: cfg.IngestReadTimeout,
@@ -223,15 +232,8 @@ func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"ok"}`))
 	})
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		if !ready() {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"status":"not ready"}`))
-			return
-		}
-		_, _ = w.Write([]byte(`{"status":"ready"}`))
-	})
+	// A plain GET: browsers send no preflight for it.
+	mux.Handle("GET /readyz", api.CORS(cfg.WSAllowedOrigins, readyz))
 	return mux, ingester
 }
 
@@ -395,10 +397,32 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	stopSweeper := sync.OnceFunc(func() { cancelSweeper(); <-sweeperDone })
 	defer stopSweeper()
 	// The shards loaded every drone and open alert before they were made:
-	// ready from the start of serving until shutdown begins.
+	// ready from the start of serving until shutdown begins. Meanwhile it is
+	// degraded while the database cannot be reached or its writes fail or
+	// back up: live state carries on in memory, and ingest answers 503 once
+	// the writer is full.
 	var ready atomic.Bool
 	ready.Store(true)
-	handler, ingester := newHandler(cfg, logger, broker, shards, rules, db, writer.Full, ready.Load)
+	// The health check's ping has a connection of its own: a busy pool is
+	// not a database that does not answer.
+	pinger := store.NewPinger(cfg.DatabaseURL)
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
+		defer cancel()
+		pinger.Close(closeCtx)
+	}()
+	health := obs.NewHealth(obs.HealthConfig{
+		Ping: pinger.Ping, Interval: cfg.HealthInterval, Ready: ready.Load, Logger: logger,
+		Checks: []obs.Check{
+			{Reason: ReasonWritesFailing, Failed: writer.Failing},
+			{Reason: ReasonWritesBackedUp, Failed: writer.Full},
+		},
+	})
+	healthCtx, stopHealth := context.WithCancel(ctx)
+	healthDone := make(chan struct{})
+	go func() { health.Run(healthCtx); close(healthDone) }()
+	defer func() { stopHealth(); <-healthDone }()
+	handler, ingester := newHandler(cfg, logger, broker, shards, rules, db, writer.Full, health)
 	// No ReadTimeout or WriteTimeout: they would cut off WebSockets. The ingest
 	// handler bounds its own body read instead.
 	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: cfg.IdleTimeout}

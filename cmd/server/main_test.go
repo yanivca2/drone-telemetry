@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/fleet"
+	"drone-telemetry/internal/obs"
 	"drone-telemetry/internal/shard"
 	"drone-telemetry/internal/stream"
 	"drone-telemetry/internal/testutil"
@@ -66,7 +68,7 @@ func testHandler(t *testing.T) (http.Handler, *stream.Broker) {
 	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins})
 	shards := shard.New(shard.Config{Count: 2, Inbox: 8, StaleAfter: cfg.StaleAfter, Sink: discardSink{}, Publisher: broker})
 	t.Cleanup(func() { _ = shards.Close(context.Background()) })
-	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil, apiDB{}, nil, func() bool { return true })
+	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil, apiDB{}, nil, alwaysReady)
 	return handler, broker
 }
 
@@ -281,25 +283,37 @@ func TestRunFailsWhenTheDatabaseIsUnreachable(t *testing.T) {
 	}
 }
 
-// /readyz answers 200 only while the server is ready.
+// alwaysReady is a /readyz that is always ready.
+var alwaysReady = obs.NewHealth(obs.HealthConfig{Ready: func() bool { return true }})
+
+// /readyz answers 200 only while the server is ready and its writes go
+// through, and lets the dashboard's origin read it.
 func TestReadyz(t *testing.T) {
 	cfg := testConfig()
 	broker := stream.New(stream.Config{ClientBuffer: cfg.WSClientBuffer})
 	shards := shard.New(shard.Config{Count: 1, Inbox: 1, Sink: discardSink{}, Publisher: broker})
 	t.Cleanup(func() { _ = shards.Close(context.Background()) })
-	var ready bool
-	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil, apiDB{}, nil, func() bool { return ready })
-	get := func() (int, string) {
+	var ready, failing atomic.Bool
+	health := obs.NewHealth(obs.HealthConfig{Ready: ready.Load, Checks: []obs.Check{{Reason: ReasonWritesFailing, Failed: failing.Load}}})
+	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil, apiDB{}, nil, health)
+	get := func() (int, string, http.Header) {
 		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
-		return rec.Code, rec.Body.String()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil)
+		req.Header.Set("Origin", "http://localhost:3000")
+		handler.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String(), rec.Header()
 	}
-	if code, body := get(); code != http.StatusServiceUnavailable || !strings.Contains(body, "not ready") {
+	if code, body, _ := get(); code != http.StatusServiceUnavailable || !strings.Contains(body, `"not ready"`) {
 		t.Fatalf("not ready: %d %s", code, body)
 	}
-	ready = true
-	if code, body := get(); code != http.StatusOK || !strings.Contains(body, `"ready"`) {
-		t.Fatalf("ready: %d %s", code, body)
+	ready.Store(true)
+	code, body, h := get()
+	if code != http.StatusOK || !strings.Contains(body, `"ready"`) || h.Get("Access-Control-Allow-Origin") != "http://localhost:3000" {
+		t.Fatalf("ready: %d %s %v", code, body, h)
+	}
+	failing.Store(true)
+	if code, body, _ := get(); code != http.StatusServiceUnavailable || !strings.Contains(body, `"degraded"`) || !strings.Contains(body, ReasonWritesFailing) {
+		t.Fatalf("degraded: %d %s", code, body)
 	}
 }
 
@@ -317,7 +331,7 @@ func TestAcknowledgeAgreesWithTheFeedAndTheSummary(t *testing.T) {
 		{DroneID: "drn-0002", OpenAlerts: []alerts.Alert{open("6f1c1f5e-0000-4000-8000-0000000000a2", "drn-0002", "weak_signal")}},
 	}})
 	t.Cleanup(func() { _ = shards.Close(context.Background()) })
-	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil, apiDB{}, nil, func() bool { return true })
+	handler, _ := newHandler(cfg, slog.New(slog.DiscardHandler), broker, shards, nil, apiDB{}, nil, alwaysReady)
 	do := func(method, path string, v any) {
 		t.Helper()
 		rec := httptest.NewRecorder()

@@ -21,6 +21,14 @@ export type TelemetryHistory = components["schemas"]["TelemetryHistory"];
 export type HistoryQuery = operations["getTelemetryHistory"]["parameters"]["query"];
 export type Metric = components["schemas"]["Metric"];
 
+/**
+ * The server's readiness, as /readyz answers it (outside the dashboard API,
+ * so not in its OpenAPI): ready, degraded with its reasons (the database
+ * cannot keep up, so stored data falls behind), or not ready (starting or
+ * shutting down).
+ */
+export type ServerHealth = { status: "ready" | "degraded" | "not ready"; reasons?: string[] };
+
 /** A request the server answered with an error: its RFC 9457 problem. */
 export class ApiError extends Error {
   constructor(
@@ -108,6 +116,21 @@ export class ApiClient {
   /** Stored log lines (INFO and up), newest first. */
   logs(query: LogQuery = {}, signal?: AbortSignal): Promise<LogPage> {
     return this.get("/api/logs", query, signal);
+  }
+
+  /**
+   * The server's readiness. Answered 200 or 503 alike, with its status in
+   * the body; anything else (no answer, another status, no such body) throws.
+   */
+  async health(signal?: AbortSignal): Promise<ServerHealth> {
+    const res = await fetch(new URL("/readyz", this.baseUrl), { signal, headers: { Accept: "application/json" }, cache: "no-store" });
+    if (res.status !== 200 && res.status !== 503) throw new ApiError(res.status, await problemOf(res));
+    const body = (await res.json()) as Partial<ServerHealth>;
+    if (body.status !== "ready" && body.status !== "degraded" && body.status !== "not ready") {
+      throw new Error(`/readyz answered an unknown status: ${String(body.status)}`);
+    }
+    const reasons = Array.isArray(body.reasons) ? body.reasons.filter((r): r is string => typeof r === "string") : undefined;
+    return { status: body.status, reasons };
   }
 
   private get<T>(path: string, query: Record<string, string | number | boolean | undefined>, signal?: AbortSignal): Promise<T> {

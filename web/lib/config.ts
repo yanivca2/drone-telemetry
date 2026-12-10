@@ -66,6 +66,12 @@ export const CHART_LIVE_FRAMES = intFrom(process.env.NEXT_PUBLIC_CHART_LIVE_FRAM
 export const LOG_RATE_WINDOW_S = intFrom(process.env.NEXT_PUBLIC_LOG_RATE_WINDOW_S, 5);
 export const LOG_RATE_SKIPPING_S = intFrom(process.env.NEXT_PUBLIC_LOG_RATE_SKIPPING_S, 3);
 
+/**
+ * How often the dashboard asks the server's /readyz, for its "Live data may
+ * be delayed" banner (NEXT_PUBLIC_HEALTH_POLL_MS; inlined at build time).
+ */
+export const HEALTH_POLL_MS = intFrom(process.env.NEXT_PUBLIC_HEALTH_POLL_MS, 5000);
+
 /** A positive whole number from value (milliseconds, lines), or def if it is not one. */
 export function intFrom(value: string | undefined, def: number): number {
   const n = Number(value?.trim() || NaN);

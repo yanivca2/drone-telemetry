@@ -232,11 +232,17 @@ func TestWriterRetriesAFailedFlushKeepingItsRows(t *testing.T) {
 	if st := w.Stats().Logs; st.Written != 0 || st.Queued != 30 || st.Failed != 0 {
 		t.Fatalf("while failing: %+v, want all 30 rows kept", st)
 	}
+	if !w.Failing() {
+		t.Fatal("not reported failing while flushes fail")
+	}
 	addBatch(w, 5, 0) // telemetry flushes on its own meanwhile
 	testutil.Eventually(t, 10*time.Second, func() bool { return w.Stats().Telemetry.Written == 5 })
 
 	unlock()
 	testutil.Eventually(t, 10*time.Second, func() bool { return w.Stats().Logs.Written == 30 })
+	if w.Failing() {
+		t.Error("still reported failing after the writes recovered")
+	}
 	if !strings.Contains(logs.String(), "writes recovered") {
 		t.Errorf("recovery not logged:\n%s", logs.String())
 	}

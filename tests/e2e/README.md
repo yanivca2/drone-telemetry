@@ -52,6 +52,7 @@ Pick by what the change touches:
 | --- | --- |
 | Agent shipping, batching or retries; server ingest or the batch writer | `DRILLS="smoke ingest backpressure"` |
 | A database migration, partition upkeep or the telemetry rollup | `DRILLS="smoke ingest"` |
+| Health (`/readyz`), the database writer's failure handling, or the health banner | `SPECS="home db-outage"` |
 | The simulator, its control API or the C generator | `DRILLS="control" SPECS="kernel-restart"` |
 | Presence, the offline sweep or fleet deltas | `DRILLS="presence" SPECS="presence fleet"` |
 | Alert rules, the alert engine or writer, the alert API, the simulator's scenarios | `DRILLS="alerts" SPECS="fleet"` |
@@ -74,8 +75,11 @@ Browser specs: `fleet` (counts, list, filters, layouts), `home` (shell,
 themes, drone search, accessibility), `live` (log lines and telemetry
 arriving), `inspector` (an overheating drone's chart crossing its threshold
 with its alert, accessibility, layout, not-found), and the drills `kernel-restart` (kill drn-0001's generator),
-`presence` (drn-0011 Offline and back) and `logstorm` (memory and frames
-under a storm). Regular specs run first, then the drill specs one at a time.
+`presence` (drn-0011 Offline and back), `logstorm` (memory and frames
+under a storm) and `db-outage` (PostgreSQL stopped for 30 s, `DB_OUTAGE_MS`:
+the "Live data may be delayed" banner and a degraded `/readyz` while live
+state carries on in memory, then recovery with no manual step and no server
+restart). Regular specs run first, then the drill specs one at a time.
 
 ## Backpressure drill
 

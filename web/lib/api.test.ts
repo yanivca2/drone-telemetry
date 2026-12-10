@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse, type JsonBodyType } from "msw";
 import { describe, expect, test, vi } from "vitest";
 
 import { server as msw } from "@/test/msw/server";
@@ -65,6 +65,24 @@ describe("ApiClient", () => {
     expect(Object.fromEntries(asked!)).toEqual({ drone_id: "drn-0001", severity: "WARN,ERROR", source: "kernel", limit: "200" });
     await client.logs();
     expect(Object.fromEntries(asked!)).toEqual({});
+  });
+
+  test("reads the server's readiness from /readyz, answered 200 or 503", async () => {
+    let answer: [number, JsonBodyType] = [200, { status: "ready" }];
+    msw.use(http.get(`${BASE}/readyz`, () => HttpResponse.json(answer[1], { status: answer[0] })));
+    expect(await client.health()).toEqual({ status: "ready", reasons: undefined });
+    answer = [503, { status: "degraded", reasons: ["database unreachable"] }];
+    expect(await client.health()).toEqual({ status: "degraded", reasons: ["database unreachable"] });
+    answer = [503, { status: "not ready" }];
+    expect((await client.health()).status).toBe("not ready");
+    answer = [503, { status: "degraded", reasons: ["database unreachable", 7, null] }];
+    expect((await client.health()).reasons).toEqual(["database unreachable"]);
+    answer = [503, { status: "degraded", reasons: "database unreachable" }];
+    expect((await client.health()).reasons).toBeUndefined();
+    answer = [502, { title: "Bad gateway" }];
+    await expect(client.health()).rejects.toBeInstanceOf(ApiError);
+    answer = [200, { status: "fine" }];
+    await expect(client.health()).rejects.toThrow("unknown status: fine");
   });
 
   test("turns an error into an ApiError with the server's problem", async () => {

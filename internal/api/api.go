@@ -171,7 +171,7 @@ func New(cfg Config) http.Handler {
 		}
 		problem(w, http.StatusNotFound, "not-found", "Not found", "no such endpoint: "+r.Method+" "+r.URL.Path)
 	})
-	return a.cors(mux)
+	return CORS(a.cfg.AllowedOrigins, mux)
 }
 
 // Problem types: stable, so the dashboard can tell errors apart.
@@ -559,15 +559,17 @@ func (a *api) drone(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, d)
 }
 
-// cors lets the allowed browser origins call the API, and answers their
-// preflight requests.
-func (a *api) cors(next http.Handler) http.Handler {
+// CORS lets the browser origins whose host matches one of the allowed
+// patterns (as the WebSocket's origin check does) call next, and answers
+// their preflight requests. The server's /readyz uses it too, for the
+// dashboard's health banner.
+func CORS(allowedOrigins []string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Every answer depends on the Origin, so a cache must not serve one
 		// origin's answer to another.
 		h := w.Header()
 		h.Add("Vary", "Origin")
-		if origin := r.Header.Get("Origin"); origin != "" && a.allowed(origin) {
+		if origin := r.Header.Get("Origin"); origin != "" && allowed(allowedOrigins, origin) {
 			h.Set("Access-Control-Allow-Origin", origin)
 			if r.Method == http.MethodOptions {
 				h.Add("Vary", "Access-Control-Request-Method")
@@ -583,14 +585,13 @@ func (a *api) cors(next http.Handler) http.Handler {
 	})
 }
 
-// allowed reports whether origin's host matches one of the allowed
-// patterns, as the WebSocket's origin check does.
-func (a *api) allowed(origin string) bool {
+// allowed reports whether origin's host matches one of the patterns.
+func allowed(patterns []string, origin string) bool {
 	u, err := url.Parse(origin)
 	if err != nil {
 		return false
 	}
-	for _, pattern := range a.cfg.AllowedOrigins {
+	for _, pattern := range patterns {
 		if ok, _ := path.Match(strings.ToLower(pattern), strings.ToLower(u.Host)); ok {
 			return true
 		}

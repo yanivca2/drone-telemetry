@@ -131,9 +131,25 @@ func (w *Writer) AddLog(r LogRow) {
 // rows can still be shed the writer absorbs the pressure itself.
 func (w *Writer) Full() bool { return w.telemetry.full.Load() || w.logs.full.Load() }
 
+// Failing reports whether a table's last flush failed for a reason worth
+// retrying, such as a database that cannot be reached: its rows wait.
+func (w *Writer) Failing() bool { return w.telemetry.isFailing() || w.logs.isFailing() }
+
+func (t *tableWriter) isFailing() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.failing
+}
+
+// held counts the rows the writer holds: queued, and taken by the flush in
+// progress, which a failed flush puts back. QueueRows bounds them all, so a
+// row accepted while a flush is in flight still has room if it fails.
+// t.mu must be held.
+func (t *tableWriter) held() int { return len(t.high) + len(t.low) + t.inFlight }
+
 // updateFullLocked refreshes full after the queue changed. t.mu must be held.
 func (t *tableWriter) updateFullLocked() {
-	t.full.Store(len(t.high)+len(t.low) >= t.cfg.QueueRows && len(t.low) == 0)
+	t.full.Store(t.held() >= t.cfg.QueueRows && len(t.low) == 0)
 }
 
 // Stats returns the writer's counts so far.
@@ -249,7 +265,7 @@ func (t *tableWriter) add(values []any, err error, low bool, ts time.Time) {
 	case t.closed:
 		t.st.Shed++
 		return
-	case len(t.high)+len(t.low) >= t.cfg.QueueRows:
+	case t.held() >= t.cfg.QueueRows:
 		if low || len(t.low) == 0 {
 			t.st.Shed++
 			return
@@ -306,21 +322,13 @@ func (t *tableWriter) dropExpiredLocked(rows [][]any) [][]any {
 }
 
 // putBackLocked returns rows a failed flush took to the front of the queue.
-// Rows added meanwhile may have filled it; then the newest INFO rows are shed
-// first, then the newest others. t.mu must be held.
+// They always fit: rows added meanwhile counted them against QueueRows.
+// t.mu must be held.
 func (t *tableWriter) putBackLocked(high, low [][]any) {
 	t.inFlight = 0
 	t.high = append(high, t.high...)
 	t.low = append(low, t.low...)
-	defer t.updateFullLocked()
-	excess := len(t.high) + len(t.low) - t.cfg.QueueRows
-	if excess <= 0 {
-		return
-	}
-	shedLow := min(excess, len(t.low))
-	t.low = t.low[:len(t.low)-shedLow]
-	t.high = t.high[:len(t.high)-(excess-shedLow)]
-	t.st.Shed += int64(excess)
+	t.updateFullLocked()
 }
 
 func (t *tableWriter) run(ctx context.Context) {
@@ -347,11 +355,16 @@ func (t *tableWriter) run(ctx context.Context) {
 }
 
 // flushAll flushes until the queue is empty and reports true, or until a
-// flush fails in a way worth retrying and reports false.
+// flush fails in a way worth retrying and reports false. Nothing left to
+// write (the rows a failed flush kept may all have expired) is no longer
+// failing.
 func (t *tableWriter) flushAll(ctx context.Context) bool {
 	for {
 		high, low := t.take()
 		if len(high)+len(low) == 0 {
+			t.mu.Lock()
+			t.failing = false
+			t.mu.Unlock()
 			return true
 		}
 		if !t.flush(ctx, high, low) {

@@ -309,6 +309,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `WS_PING_INTERVAL` / `WS_WRITE_TIMEOUT` | `15s` / `10s` | How often each dashboard client is pinged (two missed pongs close it), and how long one write to it may take |
 | `WS_MAX_SUBSCRIPTIONS` | `64` | Subscriptions one connection may hold |
 | `API_LOG_LIMIT_MAX` | `1000` | The most lines one page of `GET /api/logs` returns |
+| `HEALTH_CHECK_INTERVAL` | `2s` | How often `/readyz` pings the database, each ping allowed as long |
 | `API_PAGE_SIZE` / `API_DB_TIMEOUT` | `100` / `5s` | Drones per page of `GET /api/drones`, and the time a dashboard request's database query (an area search) may take before it answers `503` |
 | `FLEET_DELTA_INTERVAL` / `FLEET_SUMMARY_INTERVAL` | `250ms` / `1s` | How often the fleet stream carries each changed drone's newest state, and the fleet's counts |
 | `SEED` | `true` | Load demo data when the database is empty |
@@ -323,7 +324,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 - WebSocket: `ws_clients`, `ws_skipped_total{stream}`, `ws_resyncs_total`
 - Edge (reported in batches): `agent_logs_dropped_total{level}`
 
-**Health.** `/healthz` reports that the process is alive. `/readyz` checks the database, shard workers and writer lag, and drives the Compose health check. It is never ready before the shards hold every drone and open alert the database had at start-up, so the alert feed is never served empty after a restart, and it turns not ready when shutdown begins. Logs are structured JSON (`log/slog`). `pprof` runs on a separate debug port, `:6060`.
+**Health.** `/healthz` reports that the process is alive. `/readyz` checks the database, shard workers and writer lag, and drives the Compose health check. It answers `200 {"status": "ready"}`, or `503` with `"not ready"` (starting or shutting down) or `"degraded"` and its reasons: the database does not answer a ping (every `HEALTH_CHECK_INTERVAL`), or the writer's flushes are failing or backed up. While degraded, live state carries on in memory and ingest answers `503` once the writer's queue is full. It lets the dashboard's origins read it (as the API does), for the "Live data may be delayed" banner. It is never ready before the shards hold every drone and open alert the database had at start-up, so the alert feed is never served empty after a restart, and it turns not ready when shutdown begins. Logs are structured JSON (`log/slog`). `pprof` runs on a separate debug port, `:6060`.
 
 ## Testing
 
