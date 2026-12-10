@@ -29,6 +29,7 @@ export function ThemeToggle() {
       aria-label="Light theme"
       aria-pressed={light}
       onClick={() => setTheme(light ? "dark" : "light")}
+      className="size-11 md:size-9"
     >
       {light ? <Sun aria-hidden="true" /> : <Moon aria-hidden="true" />}
     </Button>

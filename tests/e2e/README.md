@@ -73,7 +73,7 @@ Pick by what the change touches:
 | Metrics (`/metrics`), or a count a metric reads | `DRILLS="metrics"` |
 | The REST API | `SPECS="fleet home"`, plus the drill for the feature behind the endpoint |
 | The Fleet Dashboard, the KPI cards, the drone table or its filters | `SPECS="fleet"` |
-| The app shell, top bar, themes or drone search | `SPECS="home"` |
+| The app shell, top bar, themes or the ⌘K search | `SPECS="home"` |
 | The drone page: header, reading cards, chart, alerts, commands, layout, not-found | `SPECS="inspector"` (plus `DRILLS="commands"` for the Commands card) |
 | The live log view | `SPECS="live logstorm kernel-restart"` |
 | The demo seed (its generator or writer), the simulator's fast-forward, `make demo` | `make reset up` first (a fresh seed), then `DRILLS="seed"` plus `SPECS="fleet inspector"` |
@@ -86,7 +86,7 @@ margin, rerun just that one with `make e2e-only`; a clean rerun stands for
 it.
 
 Browser specs: `smoke` (the end-to-end smoke test CI runs on every push to `main`, with a 200-drone fleet: the fleet counts appear, an Active alert is acknowledged from the alert feed, and Return to Base from the Inspector reaches Completed), `fleet` (counts, list, filters, layouts), `home` (shell,
-themes, drone search, accessibility), `live` (log lines and telemetry
+themes, the ⌘K search, accessibility), `live` (log lines and telemetry
 arriving), `inspector` (an overheating drone's chart crossing its threshold
 with its alert, accessibility, layout, not-found), and the drills `kernel-restart` (kill drn-0001's generator),
 `presence` (drn-0011 Offline and back), `logstorm` (memory and frames
@@ -137,7 +137,7 @@ dividers it shows one line, "Live rate ~N lines/s, showing 200/s", and the
 drill requires it at every check during the storm.
 
 The drill warms up for 30 s, storming, which fills the 5,000-line ring. Then it leaves
-for the not-found page in-app, through the top bar's search, and takes a
+for the not-found page in-app, through the top bar's ⌘K search, and takes a
 baseline there. It comes back, storms for `STORM_SECONDS` (300 by default,
 120 in `make e2e`, 30 in `make e2e-quick`), and takes `QUIET_SAMPLES`
 samples a minute apart (10 by default, 3 in `make e2e` and `make e2e-only`).

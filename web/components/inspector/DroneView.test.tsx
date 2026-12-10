@@ -400,10 +400,15 @@ describe("on a phone", () => {
     expect(shortBoot("37e503a2-3ddf-4ff8-bcdd-8e30a50a1966")).toBe("37e503a2…8e30a50a1966");
   });
 
-  test("the Details list shows dashes before the drone has reported", () => {
-    render(<DroneDetails firmware={undefined} frame={undefined} lastSeenAt={undefined} />);
+  test("the Details list shows dashes before the drone has reported, and copies the whole boot ID once it has", async () => {
+    const user = userEvent.setup(); // installs a clipboard
+    const { rerender } = render(<DroneDetails firmware={undefined} frame={undefined} lastSeenAt={undefined} />);
     expect(screen.getByRole("region", { name: "Details" })).toHaveTextContent("Firmware—Boot ID—Last seennever");
     expect(screen.queryByRole("button", { name: "Copy boot ID" })).not.toBeInTheDocument();
+    rerender(<DroneDetails firmware="2.1.0" frame={frame()} lastSeenAt="2026-12-09T10:00:00Z" />);
+    expect(screen.getByRole("region", { name: "Details" })).toHaveTextContent("Firmware2.1.0Boot ID6f1c1f5e…000000000001Last seen30 s ago");
+    await user.click(screen.getByRole("button", { name: "Copy boot ID" }));
+    expect(await navigator.clipboard.readText()).toBe(boot);
   });
 });
 

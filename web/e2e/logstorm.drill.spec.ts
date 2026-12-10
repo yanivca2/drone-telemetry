@@ -180,8 +180,9 @@ test("the live log view stays responsive with flat memory through a log storm", 
    * came in the 5 s after that.
    */
   const leave = async () => {
-    const search = page.getByRole("search", { name: "Drone" }).getByRole("searchbox");
-    await search.fill("no-such-drone");
+    await page.getByRole("button", { name: "Search drones…" }).click();
+    const search = page.getByRole("combobox", { name: "Search drones" });
+    await search.fill("no-such-drone"); // a well-formed ID no drone has: "Open" takes it to the not-found page
     await search.press("Enter");
     await expect(page).toHaveURL(new RegExp(`${awayPage}$`));
     await expect(page.getByRole("heading", { name: "Drone not found" })).toBeVisible({ timeout: 15_000 });

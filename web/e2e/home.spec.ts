@@ -37,9 +37,15 @@ test("the light theme survives a reload", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Light theme" })).toHaveAttribute("aria-pressed", "true");
 });
 
-test("drone ID search opens the drone's page", async ({ page }) => {
+test("the ⌘K search lists drones and opens the chosen one's page; its actions filter the dashboard", async ({ page }) => {
   await page.goto("/");
-  const search = page.getByRole("searchbox", { name: "Drone ID", exact: true });
+  await page.getByRole("button", { name: "Search drones…" }).click();
+  const search = page.getByRole("combobox", { name: "Search drones" });
+  await expect(search).toBeFocused();
+  await search.fill("drn-004");
+  const results = page.getByRole("listbox", { name: "Results" });
+  await expect(results.getByRole("option", { name: /^drn-0042/ })).toBeVisible({ timeout: 15_000 });
+  await expect(results.getByRole("option", { name: /^Show logs for/ })).toBeVisible();
   await search.fill("drn-0042");
   await search.press("Enter");
 
@@ -47,6 +53,13 @@ test("drone ID search opens the drone's page", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "drn-0042" })).toBeVisible();
   // The app's one live socket stays connected across pages.
   await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 15_000 });
+
+  // The keyboard opens it too, from any page.
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+  await search.fill("drn-00");
+  await results.getByRole("option", { name: /^Filter table to IDs containing/ }).click();
+  await expect(page).toHaveURL(/\/\?q=drn-00$/);
+  await expect(page.getByRole("searchbox", { name: "Filter by drone ID" })).toHaveValue("drn-00", { timeout: 15_000 });
 
   await page.goBack();
   await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 15_000 });
@@ -61,11 +74,12 @@ for (const width of [375, 768, 1440]) {
 
     for (const control of [
       page.getByRole("link", { name: "Drone Fleet" }),
-      page.getByRole("searchbox", { name: "Drone ID", exact: true }),
+      width < 768 ? page.getByRole("button", { name: "Search drones" }) : page.getByRole("button", { name: "Search drones…" }),
       page.getByRole("status", { name: "Connection" }),
       page.getByRole("button", { name: "Light theme" }),
     ]) {
       await expect(control).toBeInViewport();
+      if (width < 768) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(control === page.getByRole("status", { name: "Connection" }) ? 0 : 28);
     }
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(0);

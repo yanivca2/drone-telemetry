@@ -7,12 +7,13 @@ import { axe } from "vitest-axe";
 import { renderWithShell } from "@/test/renderWithShell";
 
 describe("AppShell", () => {
-  test("puts a top bar with the product name, search, connection badge and theme toggle above the page", () => {
+  test("puts a top bar with the product name, the search trigger, the live badge and the theme toggle above the page", () => {
     renderWithShell(<main>page content</main>);
 
     const bar = screen.getByRole("banner");
     expect(within(bar).getByRole("link", { name: "Drone Fleet" })).toHaveAttribute("href", "/");
-    expect(within(bar).getByRole("search", { name: "Drone" })).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "Search drones…" })).toHaveTextContent("Search drones…⌘K");
+    expect(within(bar).getByRole("button", { name: "Search drones" })).toHaveClass("md:hidden"); // the phone's icon button
     expect(within(bar).getByRole("status", { name: "Connection" })).toHaveTextContent("Connecting…");
     expect(within(bar).getByRole("button", { name: "Light theme" })).toBeInTheDocument();
     expect(screen.getByRole("main")).toHaveTextContent("page content");
@@ -26,7 +27,9 @@ describe("AppShell", () => {
     await user.tab();
     expect(screen.getByRole("link", { name: "Drone Fleet" })).toHaveFocus();
     await user.tab();
-    expect(screen.getByRole("searchbox", { name: "Drone ID" })).toHaveFocus();
+    expect(screen.getByRole("button", { name: "Search drones…" })).toHaveFocus();
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Search drones" })).toHaveFocus(); // hidden by CSS on a desktop, which jsdom does not apply
     await user.tab();
     expect(screen.getByRole("button", { name: "Light theme" })).toHaveFocus();
   });
