@@ -2,7 +2,7 @@
 
 `make e2e` runs these against the Docker Compose stack, in this order, then
 the browser tests in `web/e2e`. Each script expects the stack to be up;
-`smoke.sh` starts it with `make up`. `make e2e-quick` runs the same with a 20 s
+`seed.sh` starts it afresh with `make reset up`, and `smoke.sh` with `make up`. `make e2e-quick` runs the same with a 20 s
 outage in the backpressure drill (`QUICK=1`), a 1-minute flaky fleet and a
 30 s browser log storm, for local iteration: too short to fill the low ring at
 its default size, so DEBUG shedding is reported there but only required by
@@ -10,6 +10,7 @@ the full run.
 
 | Drill | What it shows |
 | --- | --- |
+| `seed.sh` | From an empty database (`make reset up`), within 5 s of the web app being healthy the dashboard API shows the demo seed: 1,010 drones (the simulator's, from its control API, plus the 10 Offline ones), each of `drn-9001` … `drn-9010` Offline, and the Warning drones' 3 Active `motor_overheat` and 3 Acknowledged `low_battery` alerts. With `make e2e-only` it does not reset: it checks the stack that is up, which must have been freshly seeded (`make reset up`) within the last ~15 min. Settings: `LIMIT` (5), `WARNING_AT_START`, `SERVER_URL`, `WEB_URL`, `CONTROL_URL` |
 | `smoke.sh` | The stack comes up and a kernel log line reaches a WebSocket client within 30 s |
 | `ingest.sh` | Every drone the simulator runs (1,000 by default) has telemetry in PostgreSQL within 120 s, and no telemetry frame or log line is stored twice (one row per `drone_id`, `boot_id`, `seq`). Settings: `DRONES` (default: the control API's drone count), `LIMIT` (120), `CONTROL_URL`, `COMPOSE` |
 | `control.sh` | Through the simulator's control API, a killed drone stops sending and a revived one sends again under a new `boot_id`, and the server stores exactly one WARN restart marker (`seq` −1) for the new boot. Settings: `DRONE` (`drn-0005`), `CONTROL_URL`, `SERVER_URL` |
@@ -69,6 +70,7 @@ Pick by what the change touches:
 | The app shell, top bar, themes or drone search | `SPECS="home"` |
 | The Drone Inspector: header, cards, chart, alerts, layout, not-found | `SPECS="inspector"` (plus `DRILLS="commands"` for the command panel) |
 | The live log view | `SPECS="live logstorm kernel-restart"` |
+| The demo seed (its generator or writer), the simulator's fast-forward, `make demo` | `make reset up` first (a fresh seed), then `DRILLS="seed"` plus `SPECS="fleet inspector"` |
 | A new or changed setting in `deploy/` (`.env`, a Compose `environment:` or build-arg line) | `DRILLS="smoke"` plus the row of the feature that reads the setting |
 | How a service builds or starts: Dockerfile steps, Compose services, volumes, health checks, dependencies | the full `make e2e`: every service may have changed |
 

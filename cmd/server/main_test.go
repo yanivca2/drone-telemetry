@@ -292,15 +292,15 @@ func TestRunFailsWhenTheDatabaseIsUnreachable(t *testing.T) {
 }
 
 // knownDrones hands the shards each stored drone with its latest frame and
-// the boots it had left, and its open alerts.
+// the boots it had left, its open alerts, and whether it starts Offline.
 func TestKnownDrones(t *testing.T) {
 	a := alerts.Alert{ID: "6f1c1f5e-0000-4000-8000-0000000000a1", DroneID: "drn-0001", Rule: "low_battery"}
 	latest := &store.LatestState{BootID: "b", TelemetryFrame: contract.TelemetryFrame{Seq: 3}, OldBoots: []string{"a"}}
 	got := knownDrones([]store.StoredDrone{
 		{DroneID: "drn-0001", FirmwareVer: "1.0", Latest: latest},
 		{DroneID: "drn-0002", FirmwareVer: "0.9"},
-	}, map[string][]alerts.Alert{"drn-0001": {a}})
-	if len(got) != 2 || got[0].Latest == nil || got[0].Latest.BootID != "b" || got[0].Latest.Seq != 3 ||
+	}, map[string][]alerts.Alert{"drn-0001": {a}}, map[string]bool{"drn-0002": true})
+	if len(got) != 2 || got[0].Offline || !got[1].Offline || got[0].Latest == nil || got[0].Latest.BootID != "b" || got[0].Latest.Seq != 3 ||
 		fmt.Sprint(got[0].OldBoots) != "[a]" || len(got[0].OpenAlerts) != 1 || got[1].Latest != nil || got[1].OldBoots != nil {
 		t.Fatalf("known = %+v", got)
 	}

@@ -26,7 +26,7 @@ ENV_FILES   := --env-file $(COMPOSE_DIR)/.env $(if $(wildcard $(COMPOSE_DIR)/.en
 COMPOSE     := docker compose --file $(COMPOSE_DIR)/docker-compose.yml $(ENV_FILES)
 
 .PHONY: help doctor check lint lint-go lint-web test test-unit test-go test-go-unit test-go-alloc fuzz test-c test-c-unit test-web \
-        docker-check ctest-image web-deps up down logs reset images coverage e2e e2e-quick e2e-only load
+        docker-check ctest-image web-deps up down logs reset demo images coverage e2e e2e-quick e2e-only load
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9][a-z0-9-]*:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -133,13 +133,17 @@ logs: ## Follow the stack's logs
 reset: ## Stop the stack and delete its data volumes
 	$(COMPOSE) down --volumes --remove-orphans
 
+demo: ## Start afresh with the demo seed, wait until ready, and print the URLs and a guided tour
+	@scripts/demo.sh
+
 images: ## Build the stack's Docker images without starting them
 	$(COMPOSE) build
 
 # ---- Placeholders --------------------------------------------------------
 
 # Every [E2E] task adds its drill here, so one command runs them all.
-e2e: web-deps ## End-to-end drills: start the stack, then the smoke, ingest, control, presence, alerts, commands, backpressure and flaky-fleet (2 min) drills and browser tests (a 2-minute log storm)
+e2e: web-deps ## End-to-end drills: start the stack afresh and check the seed, then the smoke, ingest, control, presence, alerts, commands, backpressure and flaky-fleet (2 min) drills and browser tests (a 2-minute log storm)
+	tests/e2e/seed.sh
 	tests/e2e/smoke.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/ingest.sh
 	tests/e2e/control.sh
@@ -156,6 +160,7 @@ e2e: web-deps ## End-to-end drills: start the stack, then the smoke, ingest, con
 # reported, not required. The browser's log storm runs 30 s. Use it while
 # iterating; make e2e is the real check.
 e2e-quick: web-deps ## The e2e drills with a short (20 s) server outage, a 1-minute flaky fleet and a 30 s log storm, for local iteration
+	tests/e2e/seed.sh
 	tests/e2e/smoke.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/ingest.sh
 	tests/e2e/control.sh

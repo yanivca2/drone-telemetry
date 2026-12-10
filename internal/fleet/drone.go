@@ -105,6 +105,9 @@ type Restored struct {
 	// late frames stay history too, whatever their timestamps.
 	OldBoots   []string
 	LastSeenAt time.Time // zero if never seen
+	// Offline starts the drone Offline rather than Unknown: a seeded Offline
+	// drone, on the start that wrote the seed.
+	Offline bool
 }
 
 // RestoreDroneState returns the state of a drone known from before the
@@ -117,6 +120,9 @@ func RestoreDroneState(id string, keys int, r Restored, watchFrom time.Time) *Dr
 		d.latest, d.hasLatest = *r.Latest, true
 	}
 	d.oldBoots = slices.Clone(r.OldBoots[:min(len(r.OldBoots), keptOldBoots)])
+	if r.Offline {
+		d.presence = Offline
+	}
 	return d
 }
 

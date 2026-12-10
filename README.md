@@ -46,8 +46,9 @@ GitHub Actions runs `make lint`, `make coverage`, `make fuzz` and `make images` 
 Docker Compose runs four containers from `deploy/docker-compose.yml`: PostgreSQL 16, the central server, the drone simulator (with the C mock kernel) and the web dashboard. Health checks order the start-up.
 
 ```sh
+make demo     # start afresh with the demo seed, wait until ready, and print the URLs and a guided tour
 make up       # build and start everything; returns once every service is healthy
-make e2e      # end-to-end drills: smoke, ingest (1,000 drones, no duplicates), control (kill/revive), backpressure (storm + 60 s server outage), flaky fleet (2 minutes of the chaos layer), browser tests (with a 2-minute log storm in the dashboard); see tests/e2e/README.md
+make e2e      # end-to-end drills: seed (from an empty database), smoke, ingest (1,000 drones, no duplicates), control (kill/revive), backpressure (storm + 60 s server outage), flaky fleet (2 minutes of the chaos layer), browser tests (with a 2-minute log storm in the dashboard); see tests/e2e/README.md
 make e2e-quick # the same with a 20 s outage, a 1-minute flaky fleet and a 30 s browser log storm, for local iteration (DEBUG shedding reported, not required)
 make e2e-only DRILLS="presence" SPECS="fleet"  # only the named drills and browser specs, against the stack already up (no make up)
 make logs     # follow the logs

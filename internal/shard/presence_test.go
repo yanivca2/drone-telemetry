@@ -220,6 +220,28 @@ func TestPresenceRestartStartsUnknown(t *testing.T) {
 	}
 }
 
+// A drone known as Offline (a seeded Offline drone, on the start that wrote
+// the seed) is Offline from the start, counted as such, and needs no sweep;
+// its first batch brings it back Online.
+func TestPresenceKnownOfflineDroneStartsOffline(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{}
+	s, clk := presenceShards(t, rec, KnownDrone{DroneID: "drn-9001", FirmwareVer: "0.1.0", LastSeenAt: t0.Add(-90 * time.Minute), Offline: true})
+	if got := presenceOf(t, s, "drn-9001"); got != fleet.Offline {
+		t.Fatalf("presence = %s, want OFFLINE", got)
+	}
+	if sum := s.Summary(); sum.Offline != 1 || sum.Unknown != 0 {
+		t.Fatalf("summary = %+v", sum)
+	}
+	advance(clk, 11*time.Second)
+	if got := statusRows(rec); len(got) != 0 {
+		t.Fatalf("status rows = %v, want none: it was Offline all along", got)
+	}
+	route(t, s, batchOf("drn-9001", bootA, 0, nil, []item{{0, 11 * time.Second}}))
+	drain(t, s, 1)
+	waitFor(t, "status rows", func() []string { return statusRows(rec) }, "drn-9001 firmware=1.0.0 latest=a/0 status=ONLINE seen=10:00:11")
+}
+
 // A known drone keeps the boots it had left (E11.4): a late batch of one,
 // stamped after the restored latest frame, is stored as history and moves
 // nothing; the drone's next write carries the old boots on.

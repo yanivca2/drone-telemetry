@@ -49,11 +49,11 @@ func (s storeSink) Drone(r shard.DroneRow) {
 }
 
 // knownDrones turns the drones' stored rows and open alerts into the shards'
-// starting state.
-func knownDrones(stored []store.StoredDrone, open map[string][]alerts.Alert) []shard.KnownDrone {
+// starting state. The drones in offline start Offline; the rest Unknown.
+func knownDrones(stored []store.StoredDrone, open map[string][]alerts.Alert, offline map[string]bool) []shard.KnownDrone {
 	known := make([]shard.KnownDrone, 0, len(stored))
 	for _, d := range stored {
-		k := shard.KnownDrone{DroneID: d.DroneID, FirmwareVer: d.FirmwareVer, LastSeenAt: d.LastSeenAt, OpenAlerts: open[d.DroneID]}
+		k := shard.KnownDrone{DroneID: d.DroneID, FirmwareVer: d.FirmwareVer, LastSeenAt: d.LastSeenAt, Offline: offline[d.DroneID], OpenAlerts: open[d.DroneID]}
 		if d.Latest != nil {
 			k.Latest = &fleet.Frame{BootID: d.Latest.BootID, TelemetryFrame: d.Latest.TelemetryFrame}
 			k.OldBoots = d.Latest.OldBoots

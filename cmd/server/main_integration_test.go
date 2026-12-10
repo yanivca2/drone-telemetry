@@ -181,36 +181,76 @@ func TestRunFailsWhenPartitionsCannotBeMade(t *testing.T) {
 	}
 }
 
-// With SEED on, the first start loads the demo data before the drones are
-// loaded, so the seeded ones are known at once: the Offline drones, and the
-// Warning drones with their open alerts.
-func TestRunSeedsAnEmptyDatabase(t *testing.T) {
-	cfg := dbConfig(t)
-	cfg.Seed, cfg.DroneCount = true, 21
+// startLogged runs the server on cfg until the test ends or stop is
+// called, and returns its address once it is ready, its logs, and stop.
+// Unlike startStoppable it shows the logs and allows for a seed.
+func startLogged(t *testing.T, cfg Config) (addr string, logs *testutil.SyncBuffer, stop func()) {
+	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
-	var logs testutil.SyncBuffer
+	logs = &testutil.SyncBuffer{}
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(&logs, nil)), cfg) }()
+	go func() { done <- run(ctx, slog.New(slog.NewJSONHandler(logs, nil)), cfg) }()
 	testutil.Eventually(t, 4*startTimeout, func() bool { return strings.Contains(logs.String(), `"msg":"ready"`) })
-	// The simulator asks where the seeded history starts.
-	addr := regexp.MustCompile(`"msg":"ready","addr":"([^"]+)"`).FindStringSubmatch(logs.String())
-	resp, err := http.Get("http://" + addr[1] + "/v1/seed") //nolint:noctx // a test against a local server
+	stopped := false
+	stop = func() {
+		if !stopped {
+			stopped = true
+			cancel()
+			if err := <-done; err != nil {
+				t.Errorf("run = %v", err)
+			}
+		}
+	}
+	t.Cleanup(stop)
+	m := regexp.MustCompile(`"msg":"ready","addr":"([^"]+)"`).FindStringSubmatch(logs.String())
+	return "http://" + m[1], logs, stop
+}
+
+// getJSON GETs url and decodes its JSON answer into v.
+func getJSON(t *testing.T, url string, v any) int {
+	t.Helper()
+	resp, err := http.Get(url) //nolint:noctx // a test against a local server
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), `"epoch"`) {
-		t.Errorf("GET /v1/seed: %d %s", resp.StatusCode, body)
+	if err := json.Unmarshal(body, v); err != nil {
+		t.Fatalf("%s: %v: %s", url, err, body)
 	}
-	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("run = %v", err)
+	return resp.StatusCode
+}
+
+// With SEED on, the first start loads the demo data before the drones are
+// loaded, so the seeded ones are known at once: the Warning drones with
+// their open alerts, and the Offline drones, which start Offline (on this
+// start only). The simulator can ask where the seeded history starts. A
+// later start seeds nothing and marks every drone Unknown, as any restart.
+func TestRunSeedsAnEmptyDatabase(t *testing.T) {
+	cfg := dbConfig(t)
+	cfg.Seed, cfg.DroneCount = true, 21
+	addr, logs, stop := startLogged(t, cfg)
+	var info map[string]any
+	if status := getJSON(t, addr+"/v1/seed", &info); status != http.StatusOK || info["epoch"] == nil {
+		t.Errorf("GET /v1/seed: %d %v", status, info)
 	}
+	var sum struct{ Total, Offline, Unknown int }
+	if getJSON(t, addr+"/api/fleet/summary", &sum); sum.Total != 31 || sum.Offline != 10 || sum.Unknown != 21 {
+		t.Errorf("summary after seeding = %+v, want 10 Offline at once", sum)
+	}
+	stop()
 	for _, want := range []string{`"msg":"seed loaded"`, `"drones":31`, `"msg":"drones loaded","drones":31,"open_alerts":6`} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("logs lack %s:\n%s", want, logs.String())
 		}
+	}
+
+	addr, logs, _ = startLogged(t, cfg)
+	if getJSON(t, addr+"/api/fleet/summary", &sum); sum.Total != 31 || sum.Offline != 0 || sum.Unknown != 31 {
+		t.Errorf("summary after a restart = %+v, want every drone Unknown", sum)
+	}
+	if !strings.Contains(logs.String(), "seed skipped") {
+		t.Errorf("the restart seeded again:\n%s", logs.String())
 	}
 }
 

@@ -257,6 +257,7 @@ type KnownDrone struct {
 	LastSeenAt  time.Time    // zero if never seen
 	Latest      *fleet.Frame // nil if no frame was ever applied
 	OldBoots    []string     // the boots it had left, newest first
+	Offline     bool         // it starts Offline: a seeded Offline drone, on the start that wrote the seed
 	// OpenAlerts are its open alerts as stored: the alert engine carries on
 	// from them.
 	OpenAlerts []alerts.Alert
@@ -439,7 +440,7 @@ func New(cfg Config) *Shards {
 	// exist, so they are never created again.
 	started := wallUTC(cfg.Clock.Now())
 	for _, k := range cfg.Known {
-		state := fleet.RestoreDroneState(k.DroneID, cfg.DedupKeys, fleet.Restored{Latest: k.Latest, OldBoots: k.OldBoots, LastSeenAt: k.LastSeenAt}, started)
+		state := fleet.RestoreDroneState(k.DroneID, cfg.DedupKeys, fleet.Restored{Latest: k.Latest, OldBoots: k.OldBoots, LastSeenAt: k.LastSeenAt, Offline: k.Offline}, started)
 		d := s.newDrone(k.DroneID, state)
 		d.firmware, d.version = k.FirmwareVer, started
 		for _, a := range k.OpenAlerts {

@@ -302,13 +302,25 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		}
 		logger.Warn("store: old partitions not dropped yet", "err", err)
 	}
+	// The seeded Offline drones start Offline on the start that seeds them,
+	// so the demo shows them at once; any later start marks every drone
+	// UNKNOWN until it reports or stays silent (central server design,
+	// "Server restart").
+	startOffline := map[string]bool{}
 	if cfg.Seed {
 		// Before the drones load: the seeded ones load with the rest.
-		if _, err = seed.Load(ctx, pool, seed.Config{Gen: gen.Config{
+		var seeded bool
+		seeded, err = seed.Load(ctx, pool, seed.Config{Gen: gen.Config{
 			Seed: cfg.SimSeed, DroneCount: cfg.DroneCount, IDOffset: cfg.DroneIDOffset, End: now, Rules: rules, CommandTimeout: cfg.CommandTimeout,
 			KernelRate: cfg.KernelLogRate, Warning: cfg.WarningAtStart,
-		}, Coverage: coverage, Logger: logger}); err != nil {
+		}, Coverage: coverage, Logger: logger})
+		if err != nil {
 			return err
+		}
+		if seeded {
+			for _, id := range gen.OfflineIDs() {
+				startOffline[id] = true
+			}
 		}
 	}
 	keeperCtx, stopKeeper := context.WithCancel(ctx)
@@ -381,7 +393,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	shards = shard.New(shard.Config{
 		Count: cfg.ShardCount, Inbox: cfg.ShardInbox, StaleAfter: cfg.StaleAfter, DedupKeys: cfg.DedupKeys,
 		RowInterval: cfg.DroneRowInterval, ClockSkewLogInterval: cfg.ClockSkewLog, OfflineAfter: cfg.OfflineAfter, SweepInterval: cfg.PresenceSweep,
-		Known: knownDrones(stored, open), Rules: rules, AlertPublishInterval: cfg.AlertPublish,
+		Known: knownDrones(stored, open, startOffline), Rules: rules, AlertPublishInterval: cfg.AlertPublish,
 		Sink: storeSink{rows: writer, drones: drones, alerts: alertWriter}, Publisher: feed,
 		Clock: clock.Real(), Logger: logger,
 	})

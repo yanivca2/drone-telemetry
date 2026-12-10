@@ -583,7 +583,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   A daily job deletes alerts and commands older than `EVENT_RETENTION` (30 days).
 
   *Done when:* a test with a fake clock removes only old rows. *Commit:* `feat(store): retention for alerts and commands`
-- [ ] **E12.5 Demo script \[E2E\]**
+- [x] **E12.5 Demo script \[E2E\]**
 
   `make demo` runs `make reset up`, waits for health, and prints the URLs plus copy-paste commands for a guided tour: storm a drone, make one flaky, kill and revive one, send a command. `tests/e2e/seed.sh` checks the dashboard API shows 1,010 drones, 10 Offline and 3 Active alerts within 5 s of the web app being healthy.
 

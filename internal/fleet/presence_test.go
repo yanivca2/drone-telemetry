@@ -119,3 +119,20 @@ func TestARestoredDroneThatReportsIsJudgedByItsBatches(t *testing.T) {
 		t.Fatal("not offline offlineAfter after its batch")
 	}
 }
+
+// A drone restored Offline (a seeded Offline drone, on the start that wrote
+// the seed) is Offline at once: the sweep has nothing to do, and its first
+// batch brings it back Online.
+func TestARestoredOfflineDroneStartsOffline(t *testing.T) {
+	d := RestoreDroneState("drn-9001", 8, Restored{LastSeenAt: t0, Offline: true}, t0.Add(time.Hour))
+	if v := d.View(); v.Presence != Offline || !v.LastSeenAt.Equal(t0) {
+		t.Fatalf("restored view = %+v", v)
+	}
+	if d.Sweep(t0.Add(2*time.Hour), offlineAfter) {
+		t.Fatal("the sweep changed an Offline drone")
+	}
+	d.AcceptBatch(bootA, 0, t0.Add(2*time.Hour))
+	if d.Presence() != Online {
+		t.Fatalf("presence %v after a batch", d.Presence())
+	}
+}
