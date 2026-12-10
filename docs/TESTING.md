@@ -9,8 +9,13 @@ How to run each kind of test, and the helpers to use when writing them. The impl
 | `make test` | Every test: Go (with the race detector, including integration tests), C (in a Linux container, with AddressSanitizer and UBSan) and web | Docker running |
 | `make test-unit` | The fast loop: Go without integration tests, C built natively, web | Nothing beyond the toolchain |
 | `make coverage` | Everything `make test` runs, with coverage; writes `coverage/index.html` and fails below the floor | Docker running |
-| `make e2e` | End-to-end drills: starts the stack with `make up`, runs `tests/e2e/smoke.sh`, then the Playwright browser tests | Docker running |
-| `make load` | The 1,000-drone load test (E13.4) | Docker running |
+| `make check` | `make lint` and `make coverage` side by side: what to run before every commit | Docker running |
+| `make e2e` | Every end-to-end drill against a fresh stack (`make reset up`), then every Playwright browser test; about 14 minutes | Docker running |
+| `make e2e-quick` | The same with shorter outages, flaky fleet and log storm, for iterating | Docker running |
+| `make e2e-only DRILLS="..." SPECS="..."` | Only the named drills and specs, against the stack that is up (`tests/e2e/README.md` says which to pick for a change) | The stack up |
+| `make e2e-nightly` | Every drill at full length (a 10-minute flaky fleet), no browser tests | Docker running |
+| `make load` | The 1,000-drone load test: latency, memory and goroutines into `tests/load/RESULTS.md` | Docker running; 10 minutes on a stack up 35 minutes, else up to 45 |
+| `make fuzz` | The kernel record decoder's fuzz target for `FUZZTIME` (30 s) | Nothing beyond Go |
 
 CI runs `make lint`, `make coverage` and `make images` on every push, and uploads the coverage report as the `coverage-report` artifact. A nightly workflow runs `make e2e-nightly`: every drill at full length (a 10-minute flaky fleet), with a 300-drone fleet, without the browser tests.
 
@@ -78,13 +83,22 @@ The tests for the kernel header and the mock generator live in `kernel/tests`. E
 
 ## End-to-end drills
 
-`make e2e` runs every drill against the stack from Docker Compose. Each task tagged [E2E] in the plan adds its drill to that target.
+`make e2e` runs every drill against the stack from Docker Compose. Each task tagged [E2E] in the plan adds its drill to that target. `tests/e2e/README.md` gives each drill's exact checks and settings; in short, what each proves:
 
-- `tests/e2e/smoke.sh` runs `make up`, checks `/healthz`, and waits until a WebSocket client receives a log line, all within 30 s. The client is `tests/e2e/wswait`, a small Go program you can also run on its own: `go run ./tests/e2e/wswait -stream telemetry`.
+| Drill | Proves |
+| --- | --- |
+| `seed.sh` | From an empty database the demo seed is there within 5 s of the web app being healthy: every drone, the 10 Offline ones, the Warning drones' alerts |
+| `smoke.sh` | The stack starts and a kernel log line reaches a WebSocket client within 30 s (`tests/e2e/wswait`, also usable alone: `go run ./tests/e2e/wswait -stream telemetry`) |
+| `ingest.sh` | Every drone's telemetry is stored, and no frame or log line is stored twice |
+| `control.sh` | A killed and revived drone comes back under a new boot, with exactly one restart marker |
+| `presence.sh` | A silent drone is Offline within `OFFLINE_AFTER` plus one sweep, and Online again once it reports |
+| `alerts.sh` | One alert per breach, acknowledgement is idempotent, a reboot mid-breach keeps the alert, and it resolves by itself |
+| `commands.sh` | Return to Base reaches Completed (and the drone returns), Failed (when charging) and Timed Out (to a dead drone, for good) |
+| `metrics.sh` | `/metrics` lists every metric the design names, and real traffic shows in them |
+| `backpressure.sh` | Under a log storm and a 60 s server outage, DEBUG is shed and counted, every ERROR and CRITICAL arrives, and the simulator's memory stays flat |
+| `flaky.sh` | Under drops, duplicates, reordering and silences: nothing stored twice, no duplicate alerts, Offline and back, some commands Timed Out and some Completed |
 
-- `tests/e2e/ingest.sh` waits until PostgreSQL holds telemetry from every drone the simulator runs (1,000 by default) and checks that no `(drone_id, boot_id, seq)` appears twice in `telemetry` or `logs`.
-
-- `web/e2e/kernel-restart.drill.spec.ts` kills drn-0001's C generator inside the simulator container (`pkill -KILL`, like a crash). The page must show the agent's WARN line ("kernel source disconnected"), then its "reconnected after …" line with an outage under 5 s, then new kernel lines, all within 5 s of the kill.
+Browser tests (`web/e2e`): `smoke` (the counts appear, an alert is acknowledged, Return to Base completes; CI runs it on every push to `main`), `fleet`, `home`, `live`, `inspector` and `visual` (screenshots and accessibility at three widths); and the drills `kernel-restart` (a crashed C generator is reported and reconnects within 5 s), `presence`, `logstorm` (the log view stays bounded and the page's memory returns to its baseline after a storm) and `db-outage` (the "Live data may be delayed" banner and a degraded `/readyz` while PostgreSQL is down, then recovery with no manual step).
 
 Browser drills that break part of the stack are named `*.drill.spec.ts`. Playwright runs them in their own `drills` project, after every other browser test and one at a time, so they never disturb the others.
 
@@ -94,6 +108,10 @@ Browser drills that break part of the stack are named `*.drill.spec.ts`. Playwri
 pnpm --dir web exec playwright install chromium   # once
 pnpm --dir web e2e                                # BASE_URL=http://host:port to target another server
 ```
+
+## Load test
+
+`make load` (`tests/load`) checks the high-level design's targets with the default 1,000-drone fleet. A WebSocket client subscribes to the telemetry of 60 drones spread over the fleet (flaky drones left out: their network delays batches on purpose) and times each live frame from its timestamp to its arrival, while the server's `/metrics` is read every 10 s. It passes when the p95 latency is under 2 s and the least-squares line through the server's heap, resident memory and goroutines rises by at most 10%, 10% and 5% of their means over the 10 minutes; a leak shows as steady growth, GC sawtooth averages out. It measures only once the server has been up 35 minutes: each drone's dedup memory (`DEDUP_KEYS` keys per stream, one a second) fills for about 34 minutes and then holds steady, which a younger server would show as growth. The report, with the drop and duplicate counts over the run, goes to `tests/load/RESULTS.md`; commit it when the code it measured changes.
 
 ## Coverage
 
@@ -105,4 +123,12 @@ pnpm --dir web e2e                                # BASE_URL=http://host:port to
 
 It prints one line, `Total line coverage: N% (covered of total lines)`. Excluded from the total: entry-point wiring (`cmd/` and the web's root layout, `web/app/layout.tsx`, whose `next/font` imports only Next's build can load), the shared test helpers (`internal/testutil/`), the end-to-end test tools (`tests/`), the shadcn/ui kit components copied into `web/components/ui/`, and generated code (`layout_gen.go`, `web/lib/types.ts`).
 
-**The floor.** `coverage/floor.txt` holds the lowest total that passes; `make coverage` and CI fail below it. It only ever goes up: when a change raises the total, raise the floor to the new total in the same commit. CI also fails if a commit lowers `floor.txt` compared with `main`. The aim is 100% of hand-written logic; any gaps left at the end are listed here with a reason (E13.6).
+**The floor.** `coverage/floor.txt` holds the lowest total that passes; `make coverage` and CI fail below it. It only ever goes up: when a change raises the total, raise the floor to the new total in the same commit. CI also fails if a commit lowers `floor.txt` compared with `main`. The aim is 100% of hand-written logic.
+
+**Where it stands.** Every line of hand-written logic is covered (100.0%, and the floor is 100.0): Go, C and web, the core packages included (agent rings and shipper, shard classification, the alert and command state machines, the stream broker, the seed generator, `logBuffer` and `LiveSocket`). What that leaves out, and why:
+
+- **The exclusions above** are tested, just not counted: `cmd/` by the integration tests that run the server and simulator in-process and as real processes, the test tools in `tests/` by their own unit tests and by the drills that use them, and generated code by the checks that it is current.
+- **Line coverage, not branch coverage.** Go's tool counts statements, so a condition joined with `&&` or `||` can be covered with one side never deciding it. The table tests aim at each side of such conditions; nothing measures it.
+- **Timing and resource behaviour** (latency, memory, a stalled worker under real load) is shown by the drills and `make load`, which do not count towards coverage.
+- **Browser tests in CI.** The push pipeline runs only the Playwright smoke test; the other browser tests, and the drills that need several minutes or break the stack, run locally with `make e2e`. The screenshot baselines (`web/e2e/visual.spec.ts-snapshots`) are macOS-only: fonts render differently on Linux.
+- **The nightly drills** run with 300 drones, as a hosted runner cannot carry 1,000; the full fleet is exercised locally by `make e2e` and `make load`.

@@ -625,7 +625,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   A nightly workflow runs the E2E drills (`backpressure`, `presence`, `alerts`, `commands`, `flaky`, `seed`), keeping the push pipeline fast; `make e2e` already runs the short versions locally.
 
   *Done when:* the nightly run is green. *Commit:* `ci: nightly end-to-end drills`
-- [ ] **E13.6 Close coverage gaps and document testing**
+- [x] **E13.6 Close coverage gaps and document testing**
 
   Run `make coverage` and add tests for uncovered branches, starting with the core packages: agent rings and shipper, shard classification, alert and command state machines, stream broker, seed generator, `logBuffer` and `LiveSocket`. Raise `coverage/floor.txt` to the new total. Finish `docs/TESTING.md`: how to run each kind of test, what each drill proves, and any remaining gaps with the reason they are left.
 
