@@ -10,6 +10,7 @@ import { testDrones, testSummary } from "@/test/msw/handlers";
 import { server as msw } from "@/test/msw/server";
 import { location, router } from "@/test/navigation";
 import { renderWithShell } from "@/test/renderWithShell";
+import { setViewportWidth } from "@/test/viewport";
 
 import { FleetDashboard } from "./FleetDashboard";
 
@@ -201,6 +202,37 @@ describe("FleetDashboard", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe("on a phone", () => {
+    beforeEach(() => setViewportWidth(390));
+
+    test("the alerts, the drones and the logs are tabs; the drones are cards; the KPI cards still filter", async () => {
+      const user = userEvent.setup();
+      msw.use(http.get(`${API_URL}/api/alerts`, () => HttpResponse.json({ alerts: [alert("a1")], next_cursor: null })));
+      renderWithShell(
+        <main>
+          <FleetDashboard />
+        </main>,
+      );
+      const tabs = await screen.findByRole("tablist", { name: "Sections" });
+      await waitFor(() => expect(within(tabs).getByRole("tab", { name: "Alerts: 1 open" })).toHaveAttribute("aria-selected", "true"));
+      expect(within(tabs).getByRole("tab", { name: "Alerts: 1 open" })).toHaveTextContent("Alerts1");
+      expect(await screen.findByRole("listitem", { name: "drn-0001 motor overheat" })).toBeInTheDocument();
+      expect(screen.queryByRole("table")).not.toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Logs" })).not.toBeInTheDocument(); // only the shown tab is mounted
+
+      await user.click(within(tabs).getByRole("tab", { name: "Drones" }));
+      const cards = within(await screen.findByRole("list", { name: "Drones" })).getAllByRole("link");
+      expect(cards.map((c) => c.textContent)).toEqual([expect.stringMatching(/^drn-0001Online/), expect.stringMatching(/^drn-0002/), expect.stringMatching(/^drn-0003/)]);
+      expect(screen.getByText("3 of 3")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: /^Offline/ })); // a KPI card
+      expect(router.replace).toHaveBeenLastCalledWith("/?status=offline", { scroll: false });
+
+      await user.click(within(tabs).getByRole("tab", { name: "Logs" }));
+      expect(await screen.findByRole("region", { name: "Logs" })).toBeInTheDocument();
+      expect(await axe(document.body)).toHaveNoViolations();
+    });
   });
 
   test("has no accessibility violations", async () => {

@@ -34,8 +34,8 @@ describe("intFrom", () => {
     expect([CHART_RELOAD_MS, CHART_GAP_MIN_MS, CHART_LIVE_FRAMES]).toEqual([60_000, 30_000, 4000]);
   });
 
-  test("the redesign's limits: stale after 10 s, alerts amber after 5 min, 50 rows a page, 5 alerts a group, a 5-minute log summary", () => {
-    expect([LIVE_STALE_MS, ALERT_AGE_WARN_MS, TABLE_PAGE_SIZE, ALERT_GROUP_ROWS, LOG_SUMMARY_WINDOW_MS]).toEqual([10_000, 300_000, 50, 5, 300_000]);
+  test("the redesign's limits: stale after 10 s, alerts amber after 5 min, 12 rows a page, 5 alerts a group, a 5-minute log summary", () => {
+    expect([LIVE_STALE_MS, ALERT_AGE_WARN_MS, TABLE_PAGE_SIZE, ALERT_GROUP_ROWS, LOG_SUMMARY_WINDOW_MS]).toEqual([10_000, 300_000, 12, 5, 300_000]);
   });
 });
 

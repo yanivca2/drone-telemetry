@@ -196,7 +196,7 @@ The team said visual polish is a lower priority than responsiveness and memory s
 - **Design tokens.** Colours, radii and spacing are CSS variables. Four status colours carry meaning everywhere: Nominal, Warning, Critical and Offline. Status is never shown by colour alone: pills also carry a label and an icon.
 - **Themes.** Dark by default, which suits a monitoring screen, with a light theme behind a toggle in the top bar.
 - **App shell.** A top bar with the product name, drone search, the `LiveBadge` and the theme toggle, above the page content.
-- **Responsive layout.** On desktop (1,440 px) the Fleet Dashboard shows tiles in one row, the drone table and the alert feed side by side. On tablet (768 px) the alert feed moves below the table. On phone (375 px) the tiles form a 2 × 2 grid and the table shows compact rows (ID, status, battery). The Drone Inspector stacks into one column on narrow screens.
+- **Responsive layout.** On desktop (1,440 px) the Fleet Dashboard shows the KPI cards in one row, the drone table and the alert panel side by side. On tablet (768 px) the alert panel moves below the table. On phone (under 768 px) the cards form a 2 × 2 grid and the alerts, drones and logs become tabs; the table becomes a list of tappable cards with "Load more". The drone page's readings form a 2 × 2 grid with the location as a full row, its sections become tabs (Overview, Commands with a Details list, Logs), and Return to base sits in a bar fixed to the bottom. Every tap target is at least 44 px.
 - **Accessibility.** Text meets WCAG AA contrast in both themes, every control is reachable by keyboard with a visible focus ring, and live regions announce new alerts.
 
 ## Testing

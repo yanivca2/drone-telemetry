@@ -132,8 +132,10 @@ for (const { name, width, height } of widths) {
       await page.goto("/");
       await expect(page).toHaveTitle("Fleet Dashboard · Drone Fleet");
       await expect(page.getByRole("region", { name: "Fleet summary" })).toContainText("1,010");
-      await expect(page.getByRole("link", { name: "drn-9002" })).toBeVisible();
       await expect(page.getByRole("list", { name: "Open alerts" }).getByRole("listitem", { name: /^drn-/ })).toHaveCount(3);
+      // On a phone the drones are a tab of cards; wider, the table is on the page.
+      if (width < 768) await expect(page.getByRole("tab", { name: "Drones" })).toBeVisible();
+      else await expect(page.getByRole("link", { name: "drn-9002" })).toBeVisible();
       await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live");
       expect((await axeScan(page).analyze()).violations).toEqual([]);
       await expect(page).toHaveScreenshot(`fleet-${name}.png`, {
@@ -149,8 +151,10 @@ for (const { name, width, height } of widths) {
       await expect(page).toHaveTitle("drn-0007 · Drone Fleet");
       await expect(page.getByRole("heading", { name: "drn-0007", level: 1 })).toBeVisible();
       await expect(page.getByRole("list", { name: "Open alerts" }).getByRole("listitem", { name: /^drn-/ })).toHaveCount(2);
-      await expect(page.getByText("already charging at base")).toBeVisible();
       await expect(page.locator("figure .recharts-surface")).toBeVisible();
+      // The command history sits in the Commands tab on a phone.
+      if (width < 768) await expect(page.getByRole("tab", { name: "Commands" })).toBeVisible();
+      else await expect(page.getByText("already charging at base")).toBeVisible();
       expect((await axeScan(page).analyze()).violations).toEqual([]);
       await expect(page).toHaveScreenshot(`inspector-${name}.png`, {
         fullPage: true,

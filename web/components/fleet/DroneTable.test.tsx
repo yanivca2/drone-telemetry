@@ -40,9 +40,16 @@ beforeEach(() => vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-09T
 afterEach(() => vi.useRealTimers());
 
 describe("DroneTable", () => {
-  test("shows a page of 50, the count of the fleet, and pages through the rest", async () => {
+  test("shows a page of 12 by default, the count of the fleet, and pages through the rest", async () => {
     const user = userEvent.setup();
-    table({ drones: fleet(120), total: 1010 });
+    const { rerender } = table({ drones: fleet(30), total: 1010 });
+    expect(dataRows()).toHaveLength(12);
+    expect(screen.getByText("1–12 of 30")).toBeInTheDocument();
+    rerender(
+      <TooltipProvider>
+        <DroneTable drones={fleet(120)} total={1010} alertsByDrone={new Map()} rules={testRules} filters={noFilters} onFilter={() => {}} idText="" onIdText={() => {}} pageSize={50} />
+      </TooltipProvider>,
+    );
     const grid = screen.getByRole("table", { name: "Drones" });
     expect(grid).toHaveAttribute("aria-rowcount", "121");
     expect(screen.getByText("120 of 1,010")).toBeInTheDocument();

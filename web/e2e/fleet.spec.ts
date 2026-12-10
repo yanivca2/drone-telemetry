@@ -14,7 +14,7 @@ const count = async (page: import("@playwright/test").Page, card: RegExp) => {
   return Number(/(\d[\d,]*)/.exec(text.replace(/^[^\d—]*/, ""))?.[1].replace(/,/g, "") ?? NaN);
 };
 
-test("the Fleet Dashboard counts the fleet and lists every drone, 50 a page", async ({ page }) => {
+test("the Fleet Dashboard counts the fleet and lists every drone, 12 a page", async ({ page }) => {
   await page.goto("/");
   const online = page.getByRole("region", { name: "Fleet summary" }).getByRole("button", { name: /^Online/ });
   await expect(online).toContainText("/", { timeout: 15_000 }); // "992 / 1,010"
@@ -24,13 +24,15 @@ test("the Fleet Dashboard counts the fleet and lists every drone, 50 a page", as
   await expect.poll(() => count(page, /^Online/), { timeout: 30_000 }).toBeGreaterThan(0);
   await expect(firstRow(page)).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(`${total.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`)).toBeVisible();
-  // A page of 50 rows, and the pager walks the rest: the last page ends at the total.
+  // A page of 12 rows, so the log panel shares the screen, and the pager walks the rest.
   expect(Number(await table(page).getAttribute("aria-rowcount")) - 1).toBe(total);
-  await expect(table(page).getByRole("row")).toHaveCount(51);
-  await expect(page.getByText(`1–50 of ${total.toLocaleString("en-US")}`)).toBeVisible();
+  await expect(table(page).getByRole("row")).toHaveCount(13);
+  await expect(page.getByText(`1–12 of ${total.toLocaleString("en-US")}`)).toBeVisible();
   await page.getByRole("button", { name: "Next" }).click();
-  await expect(page.getByText(`51–100 of ${total.toLocaleString("en-US")}`)).toBeVisible();
-  await expect(table(page).getByRole("row").nth(1)).toHaveAttribute("aria-rowindex", "52");
+  await expect(page.getByText(`13–24 of ${total.toLocaleString("en-US")}`)).toBeVisible();
+  await expect(table(page).getByRole("row").nth(1)).toHaveAttribute("aria-rowindex", "14");
+  // The table and the log panel are both on a desktop screen.
+  await expect(page.getByRole("region", { name: "Logs" })).toBeInViewport();
 });
 
 test("the KPI cards filter the table, the filter lives in the URL, and a row opens the drone", async ({ page }) => {
@@ -85,10 +87,35 @@ for (const width of [375, 768, 1440]) {
   test(`the dashboard fits a ${width} px screen without accessibility violations`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await page.goto("/");
-    await expect(firstRow(page)).toBeVisible({ timeout: 15_000 });
+    if (width < 768) {
+      // A phone: the table is a list of cards in the Drones tab.
+      await page.getByRole("tab", { name: "Drones" }).click();
+      await expect(page.getByRole("list", { name: "Drones" }).getByRole("link").first()).toBeVisible({ timeout: 15_000 });
+    } else {
+      await expect(firstRow(page)).toBeVisible({ timeout: 15_000 });
+    }
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(0);
     const results = await axeScan(page).analyze();
     expect(results.violations).toEqual([]);
   });
 }
+
+test("on a phone the dashboard has Alerts, Drones and Logs tabs; the cards sort and load more", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const tabs = page.getByRole("tablist", { name: "Sections" });
+  await expect(tabs.getByRole("tab", { name: /^Alerts/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("list", { name: "Open alerts" })).toBeVisible({ timeout: 30_000 });
+  await tabs.getByRole("tab", { name: "Drones" }).click();
+  const cards = page.getByRole("list", { name: "Drones" }).getByRole("link");
+  await expect(cards).toHaveCount(12, { timeout: 15_000 });
+  await page.getByRole("button", { name: /^Sort: Alerts/ }).click();
+  await expect(page.getByRole("button", { name: /^Sort: Temp/ })).toBeVisible();
+  await page.getByRole("button", { name: "Load more" }).click();
+  await expect(cards).toHaveCount(24);
+  // Every tap target is at least 44 px tall.
+  for (const box of await Promise.all((await cards.all()).slice(0, 5).map((c) => c.boundingBox()))) expect(box!.height).toBeGreaterThanOrEqual(44);
+  await tabs.getByRole("tab", { name: "Logs" }).click();
+  await expect(page.getByRole("list", { name: "Log lines" }).getByRole("listitem").first()).toBeVisible({ timeout: 30_000 });
+});

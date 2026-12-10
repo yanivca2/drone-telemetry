@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -12,8 +12,10 @@ import { alert, command } from "@/test/fixtures";
 import { testDrones, testRules } from "@/test/msw/handlers";
 import { server as msw } from "@/test/msw/server";
 import { renderWithShell } from "@/test/renderWithShell";
+import { setViewportWidth } from "@/test/viewport";
 
 import { describeAlert } from "./DroneAlerts";
+import { DroneDetails, shortBoot } from "./DroneDetails";
 import { worstOpen } from "./DroneHeader";
 import { DroneView } from "./DroneView";
 import { breaches, flightStatusLabel, newestFrame } from "./MetricCards";
@@ -342,6 +344,66 @@ describe("Drone Inspector metric cards", () => {
     await waitFor(() => expect(card("Battery")).toHaveTextContent("55.0%"));
     act(() => live.send({ type: "resync", sub, stream: "telemetry", seq: 11 }));
     await waitFor(() => expect(loads).toBe(3));
+  });
+});
+
+describe("on a phone", () => {
+  beforeEach(() => setViewportWidth(390));
+
+  test("the alerts and chart, the commands with a Details list, and the logs are tabs; Return to base sits in a bottom bar", async () => {
+    const user = userEvent.setup();
+    let sent = 0;
+    msw.use(
+      http.get(`${API_URL}/api/drones/drn-0001`, () =>
+        HttpResponse.json({ drone: testDrones[0], firmware_ver: "2.1.0", latest: { ...frame(), drone_id: undefined, class: undefined }, alerts: [] }),
+      ),
+      http.post(`${API_URL}/api/drones/drn-0001/commands`, async ({ request }) => {
+        sent++;
+        return HttpResponse.json({ ...command("c1"), idempotency_key: request.headers.get("Idempotency-Key") }, { status: 202 });
+      }),
+    );
+    serveAlerts([alert("a1")]);
+    await renderView();
+    const header = await screen.findByRole("group", { name: "Drone" });
+    await waitFor(() => expect(presence(header)).toHaveTextContent("Online · 30 s")); // the short age
+    expect(within(header).queryByText(/Firmware/)).not.toBeInTheDocument(); // in the Details list instead
+    await waitFor(() => expect(within(header).getByText(/^Critical · /)).toHaveTextContent(/^Critical · Motor overheat$/)); // no age in the badge
+    const tabs = screen.getByRole("tablist", { name: "Sections" });
+    expect(within(tabs).getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByRole("listitem", { name: "drn-0001 motor overheat" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Telemetry" })).toBeInTheDocument();
+    expect(screen.getByRole("tablist", { name: "Metric" })).toHaveClass("grid-cols-3");
+    expect(screen.queryByRole("heading", { name: "Commands" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Acknowledge drn-0001 motor overheat" })).toHaveClass("w-full");
+
+    // Return to base is always on screen.
+    const bar = screen.getByRole("button", { name: "Return to base" });
+    expect(bar.parentElement).toHaveClass("fixed");
+    await user.click(bar);
+    await waitFor(() => expect(sent).toBe(1));
+
+    await user.click(within(tabs).getByRole("tab", { name: "Commands" }));
+    expect(await screen.findByRole("heading", { name: "Commands" })).toBeInTheDocument();
+    expect(screen.getByText("s")).toBeInTheDocument(); // the unit, short
+    const details = screen.getByRole("region", { name: "Details" });
+    expect(details).toHaveTextContent("Firmware2.1.0Boot ID6f1c1f5e…000000000001Last seen30 s ago");
+    expect(within(details).getByRole("button", { name: "Copy boot ID" })).toBeInTheDocument();
+    expect(within(screen.getByRole("list", { name: "Commands" })).getByRole("listitem", { name: "Return to base" })).toBeInTheDocument();
+
+    await user.click(within(tabs).getByRole("tab", { name: "Logs" }));
+    expect(await screen.findByRole("region", { name: "Logs" })).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  test("shortBoot keeps a short ID whole and shortens a long one to its ends", () => {
+    expect(shortBoot("abc")).toBe("abc");
+    expect(shortBoot("37e503a2-3ddf-4ff8-bcdd-8e30a50a1966")).toBe("37e503a2…8e30a50a1966");
+  });
+
+  test("the Details list shows dashes before the drone has reported", () => {
+    render(<DroneDetails firmware={undefined} frame={undefined} lastSeenAt={undefined} />);
+    expect(screen.getByRole("region", { name: "Details" })).toHaveTextContent("Firmware—Boot ID—Last seennever");
+    expect(screen.queryByRole("button", { name: "Copy boot ID" })).not.toBeInTheDocument();
   });
 });
 

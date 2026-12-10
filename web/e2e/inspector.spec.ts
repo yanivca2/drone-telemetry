@@ -93,7 +93,7 @@ for (const theme of ["dark", "light"] as const) {
   });
 }
 
-test("on a wide screen the chart sits beside the alerts; on a phone they stack", async ({ page }) => {
+test("on a wide screen the chart sits beside the alerts; on a phone they stack in the Overview tab, with Return to base in a bottom bar", async ({ page }) => {
   await page.goto("/drones/drn-0001");
   const chart = page.getByRole("heading", { name: "Telemetry" });
   const alerts = page.getByRole("heading", { name: "Alerts" });
@@ -102,9 +102,20 @@ test("on a wide screen the chart sits beside the alerts; on a phone they stack",
   let [c, a] = await beside();
   expect(a.x).toBeGreaterThan(c.x + c.width);
   await page.setViewportSize({ width: 375, height: 800 });
-  await expect.poll(async () => ((await alerts.boundingBox())!.y > (await chart.boundingBox())!.y ? "stacked" : "beside")).toBe("stacked");
+  const tabs = page.getByRole("tablist", { name: "Sections" });
+  await expect(tabs.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true");
+  // The alerts come first, the chart under them, both the full width.
+  await expect.poll(async () => ((await chart.boundingBox())!.y > (await alerts.boundingBox())!.y ? "stacked" : "beside")).toBe("stacked");
   [c, a] = await beside();
   expect(Math.abs(a.x - c.x)).toBeLessThan(2);
+  const rtb = page.getByRole("button", { name: "Return to base" });
+  await expect(rtb).toBeInViewport();
+  expect((await rtb.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await tabs.getByRole("tab", { name: "Commands" }).click();
+  await expect(page.getByRole("heading", { name: "Details" })).toBeVisible();
+  await expect(page.getByLabel("Reporting interval")).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
 });
 
 test("an unknown drone gets the not-found page", async ({ page }) => {

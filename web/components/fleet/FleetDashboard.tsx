@@ -6,6 +6,7 @@ import { useMemo } from "react";
 import { LogsPanel } from "@/components/logs/LogsPanel";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { Alert } from "@/lib/api";
 import { ALERT_FADE_MS } from "@/lib/config";
 import { DEFAULT_LOW_BATTERY_PCT, type FleetFilters, parseFilters, visibleDrones, writeFilters } from "@/lib/fleetFilters";
@@ -13,21 +14,25 @@ import { thresholdsFor } from "@/lib/thresholds";
 import { compareAlerts, useAlerts } from "@/lib/useAlerts";
 import { useDebouncedText } from "@/lib/useDebouncedText";
 import { useFleet } from "@/lib/useFleet";
+import { useIsDesktop } from "@/lib/useMediaQuery";
 
 import { AlertFeedView } from "./AlertFeed";
+import { DroneCards } from "./DroneCards";
 import { DroneTable } from "./DroneTable";
 import { SummaryTiles } from "./SummaryTiles";
 
 /**
  * The Fleet Dashboard: four KPI cards that filter the drone table, the
- * table with the alert panel beside it (below it on narrower screens), then
- * the fleet's live logs. Filters live in the URL, so a view can be shared or
+ * table with the alert panel beside it, then the fleet's live logs. On a
+ * phone the three sit in tabs (Alerts, Drones, Logs) and the table is a
+ * list of cards. Filters live in the URL, so a view can be shared or
  * reloaded as it is. The alert feed is loaded once here and shared by the
  * cards (breakdown), the table (alert types) and the panel.
  */
 export function FleetDashboard() {
   const { drones, summary, error, summaryError, refetch } = useFleet();
   const feed = useAlerts(ALERT_FADE_MS);
+  const desktop = useIsDesktop();
   const retry = (
     <Button size="sm" variant="outline" onClick={refetch}>
       Retry
@@ -64,8 +69,40 @@ export function FleetDashboard() {
   // The ID filter's text follows the keyboard; the URL follows once typing pauses.
   const [text, type] = useDebouncedText(filters.q, (q) => update({ q }));
 
+  const dronesView =
+    error && !drones ? (
+      <div role="alert" className="flex flex-col items-start gap-2 rounded-lg border p-4 text-sm text-status-critical">
+        Could not load the drones: {error.message}
+        {retry}
+      </div>
+    ) : !drones ? (
+      <div role="status" aria-busy="true" aria-label="Loading drones" className="flex flex-col gap-2 rounded-xl border p-3">
+        {[0, 1, 2, 3, 4, 5].map((i) => (
+          <Skeleton key={i} className="h-8 w-full" />
+        ))}
+      </div>
+    ) : desktop ? (
+      <DroneTable drones={shown} total={drones.size} alertsByDrone={alertsByDrone} rules={feed.rules} filters={filters} onFilter={update} idText={text} onIdText={type} />
+    ) : (
+      <DroneCards drones={shown} total={drones.size} alertsByDrone={alertsByDrone} rules={feed.rules} filters={filters} onFilter={update} />
+    );
+  const alertsView = (
+    <AlertFeedView
+      alerts={feed.alerts}
+      rules={feed.rules}
+      error={feed.error}
+      onRetry={feed.refetch}
+      pending={feed.pending}
+      onAcknowledge={feed.acknowledge}
+      onAcknowledgeAll={feed.acknowledgeAll}
+      announcements={feed.announcements}
+      fadeMs={ALERT_FADE_MS}
+    />
+  );
+  const open = feed.alerts?.filter((a) => a.status !== "RESOLVED").length;
+
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-4 sm:gap-5">
       {summaryError && !summary && (
         <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border p-4 text-sm text-status-critical">
           Could not load the fleet counts: {summaryError.message}
@@ -74,35 +111,34 @@ export function FleetDashboard() {
       )}
       <SummaryTiles summary={summary} failed={summaryError !== null} drones={drones?.values()} alerts={feed.alerts} rules={feed.rules} filters={filters} onFilter={update} />
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(20rem,1fr)]">
-        {error && !drones ? (
-          <div role="alert" className="flex flex-col items-start gap-2 rounded-lg border p-4 text-sm text-status-critical">
-            Could not load the drones: {error.message}
-            {retry}
+      {desktop ? (
+        <>
+          <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(20rem,1fr)]">
+            {dronesView}
+            {alertsView}
           </div>
-        ) : !drones ? (
-          <div role="status" aria-busy="true" aria-label="Loading drones" className="flex flex-col gap-2 rounded-xl border p-3">
-            {[0, 1, 2, 3, 4, 5].map((i) => (
-              <Skeleton key={i} className="h-8 w-full" />
-            ))}
-          </div>
-        ) : (
-          <DroneTable drones={shown} total={drones.size} alertsByDrone={alertsByDrone} rules={feed.rules} filters={filters} onFilter={update} idText={text} onIdText={type} />
-        )}
-        <AlertFeedView
-          alerts={feed.alerts}
-          rules={feed.rules}
-          error={feed.error}
-          onRetry={feed.refetch}
-          pending={feed.pending}
-          onAcknowledge={feed.acknowledge}
-          onAcknowledgeAll={feed.acknowledgeAll}
-          announcements={feed.announcements}
-          fadeMs={ALERT_FADE_MS}
-        />
-      </div>
-
-      <LogsPanel droneIds={droneIds} />
+          <LogsPanel droneIds={droneIds} />
+        </>
+      ) : (
+        <Tabs defaultValue="alerts" className="gap-4">
+          <TabsList aria-label="Sections" className="grid h-auto w-full grid-cols-3 rounded-[10px] p-1">
+            <TabsTrigger value="alerts" className="h-[38px] text-sm" aria-label={open === undefined ? "Alerts" : `Alerts: ${open.toLocaleString("en-US")} open`}>
+              Alerts{open !== undefined && <span className="ml-1 tabular-nums">{open.toLocaleString("en-US")}</span>}
+            </TabsTrigger>
+            <TabsTrigger value="drones" className="h-[38px] text-sm">
+              Drones
+            </TabsTrigger>
+            <TabsTrigger value="logs" className="h-[38px] text-sm">
+              Logs
+            </TabsTrigger>
+          </TabsList>
+          <TabsContent value="alerts">{alertsView}</TabsContent>
+          <TabsContent value="drones">{dronesView}</TabsContent>
+          <TabsContent value="logs">
+            <LogsPanel droneIds={droneIds} />
+          </TabsContent>
+        </Tabs>
+      )}
     </div>
   );
 }

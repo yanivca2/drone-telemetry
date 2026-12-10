@@ -106,8 +106,12 @@ export const LIVE_STALE_MS = intFrom(process.env.NEXT_PUBLIC_LIVE_STALE_MS, 10_0
  */
 export const ALERT_AGE_WARN_MS = intFrom(process.env.NEXT_PUBLIC_ALERT_AGE_WARN_MS, 300_000);
 
-/** Drones per page of the drone table (NEXT_PUBLIC_TABLE_PAGE_SIZE; inlined at build time). */
-export const TABLE_PAGE_SIZE = intFrom(process.env.NEXT_PUBLIC_TABLE_PAGE_SIZE, 50);
+/**
+ * Drones per page of the drone table, and per "Load more" of the phone's
+ * cards (NEXT_PUBLIC_TABLE_PAGE_SIZE; inlined at build time): 12 rows, so
+ * the table and the log panel share a desktop screen.
+ */
+export const TABLE_PAGE_SIZE = intFrom(process.env.NEXT_PUBLIC_TABLE_PAGE_SIZE, 12);
 
 /** Alerts an alert group shows before "Show N more" (NEXT_PUBLIC_ALERT_GROUP_ROWS; inlined at build time). */
 export const ALERT_GROUP_ROWS = intFrom(process.env.NEXT_PUBLIC_ALERT_GROUP_ROWS, 5);
