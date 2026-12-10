@@ -93,6 +93,7 @@ type Config struct {
 	CommandPollMax    time.Duration   // COMMAND_POLL_MAX_WAIT: the longest wait an agent's long-poll may name
 	CommandSweep      time.Duration   // COMMAND_SWEEP_INTERVAL: how often open commands past their deadline time out
 	ShutdownTimeout   time.Duration   // SHUTDOWN_TIMEOUT: time allowed for a graceful stop
+	StartupTimeout    time.Duration   // STARTUP_TIMEOUT: time allowed for start-up (schema, partitions, seed, stored drones) before the server exits
 	LogLevel          string          // LOG_LEVEL: debug, info, warn or error; debug logs every batch
 
 	// The seed (data layer design, "Seed data"), loaded when the database
@@ -167,6 +168,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		CommandPollMax:    env.Duration("COMMAND_POLL_MAX_WAIT", commands.DefaultMaxPollWait),
 		CommandSweep:      env.Duration("COMMAND_SWEEP_INTERVAL", commands.DefaultSweep),
 		ShutdownTimeout:   env.Duration("SHUTDOWN_TIMEOUT", 10*time.Second),
+		StartupTimeout:    env.Duration("STARTUP_TIMEOUT", DefaultStartupTimeout),
 		LogLevel:          env.String("LOG_LEVEL", "info"),
 		Seed:              env.Bool("SEED", true),
 		SimSeed:           uint64(env.Int("SIM_SEED", 42, 0)), //nolint:gosec // G115: Int checks the minimum of 0.
@@ -257,6 +259,23 @@ func readyChecks(cfg Config, writer *store.Writer, shards *shard.Shards) []obs.C
 // interval (200 ms) and a write in the normal course of things.
 const DefaultWriteLagMax = 10 * time.Second
 
+// DefaultStartupTimeout is STARTUP_TIMEOUT's default: the seed takes about
+// 10 s for 1,000 drones and a migration lock is given up after 15 s, so a
+// start that takes minutes has a database that does not answer.
+const DefaultStartupTimeout = 2 * time.Minute
+
+// errStartupTimeout is why start-up gave up: STARTUP_TIMEOUT passed.
+var errStartupTimeout = errors.New("start-up took longer than STARTUP_TIMEOUT")
+
+// startErr returns err as it is, or with errStartupTimeout in front when the
+// start-up deadline is what cut it short.
+func startErr(startCtx context.Context, err error) error {
+	if cause := context.Cause(startCtx); errors.Is(cause, errStartupTimeout) {
+		return fmt.Errorf("%w: %w", cause, err)
+	}
+	return err
+}
+
 // newHandler wires the server's routes: ingest hands batches to shards,
 // and writesBackedUp tells it when the database writer is full; the
 // dashboard API reads the shards' views and the alert rules, and asks the
@@ -310,8 +329,14 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		return err
 	}
 	defer pool.Close()
-	if err = store.MigrateUp(ctx, cfg.DatabaseURL); err != nil {
-		return err
+	// Start-up (the schema, the partitions, the seed and the stored drones)
+	// must finish within StartupTimeout: a database that accepts connections
+	// but never answers would otherwise hold the server here for good,
+	// unhealthy to Compose but never restarted.
+	startCtx, endStart := context.WithTimeoutCause(ctx, cfg.StartupTimeout, errStartupTimeout)
+	defer endStart()
+	if err = store.MigrateUp(startCtx, cfg.DatabaseURL); err != nil {
+		return startErr(startCtx, err)
 	}
 	logger.Info("database schema up to date")
 	// Partitions for the whole retention window and the hours ahead exist
@@ -322,11 +347,11 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		Clock: clock.Real(), Logger: logger, Coverage: coverage,
 	}
 	now := time.Now()
-	if err = keeper.Upkeep(ctx, now); err != nil {
+	if err = keeper.Upkeep(startCtx, now); err != nil {
 		// Ingest needs the partitions made; old ones that could not be
 		// dropped (a lock held elsewhere) can wait for the next pass.
 		if !coverage.CoversAll(now) {
-			return err
+			return startErr(startCtx, err)
 		}
 		logger.Warn("store: old partitions not dropped yet", "err", err)
 	}
@@ -338,13 +363,13 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	if cfg.Seed {
 		// Before the drones load: the seeded ones load with the rest.
 		var seeded bool
-		seeded, err = seed.Load(ctx, pool, seed.Config{Gen: gen.Config{
+		seeded, err = seed.Load(startCtx, pool, seed.Config{Gen: gen.Config{
 			Seed: cfg.SimSeed, DroneCount: cfg.DroneCount, IDOffset: cfg.DroneIDOffset, End: now, Rules: rules, CommandTimeout: cfg.CommandTimeout,
 			KernelRate: cfg.KernelLogRate, Warning: cfg.WarningAtStart,
 			History: cfg.seedShape.History, Recent: cfg.seedShape.Recent, OfflineFor: cfg.seedShape.OfflineFor, Episodes: cfg.seedShape.Episodes,
 		}, Coverage: coverage, Logger: logger})
 		if err != nil {
-			return err
+			return startErr(startCtx, err)
 		}
 		if seeded {
 			for _, id := range gen.OfflineIDs() {
@@ -400,14 +425,15 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 
 	// Every drone the database knows starts UNKNOWN with its stored state
 	// and open alerts, before any batch can arrive.
-	stored, err := store.LoadDrones(ctx, pool)
+	stored, err := store.LoadDrones(startCtx, pool)
 	if err != nil {
-		return err
+		return startErr(startCtx, err)
 	}
-	open, err := store.LoadOpenAlerts(ctx, pool)
+	open, err := store.LoadOpenAlerts(startCtx, pool)
 	if err != nil {
-		return err
+		return startErr(startCtx, err)
 	}
+	endStart() // loaded: from here on everything runs on ctx
 	logger.Info("drones loaded", "drones", len(stored), "open_alerts", countAlerts(open))
 	broker := stream.New(stream.Config{
 		ClientBuffer: cfg.WSClientBuffer, AllowedOrigins: cfg.WSAllowedOrigins, PingInterval: cfg.WSPingInterval,

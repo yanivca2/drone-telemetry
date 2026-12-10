@@ -69,6 +69,7 @@ Defaults are from [../cmd/server/main.go](../cmd/server/main.go). The ones marke
 | `INGEST_READ_TIMEOUT` * | `10s` | Time to read an ingest body |
 | `HTTP_ADDR` * / `HTTP_IDLE_TIMEOUT` * | `:8080` / `60s` | Listen address and keep-alive timeout |
 | `SHUTDOWN_TIMEOUT` | `10s` | Graceful-stop budget |
+| `STARTUP_TIMEOUT` | `2m` | Start-up budget: the schema, partitions, seed and stored drones must load within it, or the server exits |
 | `ALERT_RULES_FILE` / `ALERT_PUBLISH_INTERVAL` | `/config/alerts.yaml` / `5s` | Alert rules, and the least time between published updates of one open alert |
 | `COMMAND_TIMEOUT` / `COMMAND_SWEEP_INTERVAL` | `30s` / `1s` | Command deadline, and the sweeper interval |
 | `COMMAND_POLL_WAIT` / `COMMAND_POLL_MAX_WAIT` | `25s` / `1m` | Default and longest long-poll wait |
@@ -127,7 +128,7 @@ Integration tests (`*_integration_test.go`, `//go:build integration`) each get t
 
 - **Packages beyond the design's module layout.** The server design lists the server's own packages. `contract`, `clock` and `config` are shared with the agent and simulator, `obs/metrics` holds the Prometheus collector, and `testutil` holds test helpers. The data design names the seed generator `server/seed/gen`; it is [seed/gen](seed/gen/).
 - **Drone rows and alerts are written by their own writers.** The data design says the shard worker writes them. The worker hands each change to a `DroneWriter` or `AlertWriter`, which merges changes per drone or alert and flushes every `DB_FLUSH_INTERVAL`, so a worker never waits on the database. An insert that meets an open alert already in the database hands that alert back to its shard, which adopts it (the `replaced` event).
-- **Settings beyond the design's table.** `INGEST_READ_TIMEOUT` (a slow body is cut off), `HTTP_IDLE_TIMEOUT`, `SHUTDOWN_TIMEOUT`, `WS_ALLOWED_ORIGINS` and `LOG_LEVEL` are settings too.
+- **Settings beyond the design's table.** `INGEST_READ_TIMEOUT` (a slow body is cut off), `HTTP_IDLE_TIMEOUT`, `SHUTDOWN_TIMEOUT`, `STARTUP_TIMEOUT` (a database that accepts connections but never answers would otherwise hold the server in start-up for good: unhealthy to Compose, which restarts only a container that exits), `WS_ALLOWED_ORIGINS` and `LOG_LEVEL` are settings too.
 - **Metrics are read at scrape time.** A collector reads each component's counters when `/metrics` is scraped, instead of updating Prometheus objects on the hot path. Only `shard_process_seconds` is a histogram. After a restart, each drone's restored boot takes its first drop totals as a baseline, so they are not counted twice.
 - **Dedup memory dominates the server's memory.** `DEDUP_KEYS` keys per stream per drone fill over about 34 minutes and then hold: about 770 MB resident at 1,000 drones. Drones are never evicted. Fine for a trusted fleet; see the root README's [scaling notes](../README.md#scaling-past-10000-drones).
 - **The seed and restarts.** Seeded Online drones get no boot or latest frame, so their first live frame writes no restart marker. Only the start that writes the seed starts its Offline drones (`drn-9001` …) Offline; every later start marks every drone Unknown, as the design says for restarts. `SIGTERM` during the 10-second seed exits with status 1, like a failed migration.

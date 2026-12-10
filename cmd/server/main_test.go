@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -201,7 +203,7 @@ func TestLoadConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.DatabaseURL != "postgres://fleet:fleet@postgres:5432/fleet?sslmode=disable" || cfg.HTTPAddr != ":8080" || cfg.IngestMaxBody != 1<<20 || cfg.IngestMaxInflated != 16<<20 || cfg.WSClientBuffer != 1024 ||
-		cfg.ShutdownTimeout != 10*time.Second || len(cfg.WSAllowedOrigins) != 2 ||
+		cfg.ShutdownTimeout != 10*time.Second || cfg.StartupTimeout != 2*time.Minute || len(cfg.WSAllowedOrigins) != 2 ||
 		cfg.IngestReadTimeout != 10*time.Second || cfg.IdleTimeout != time.Minute || cfg.DBMaxConns != 20 ||
 		cfg.Writer.FlushInterval != 200*time.Millisecond || cfg.Writer.FlushRows != 5000 || cfg.Writer.QueueRows != 50000 ||
 		cfg.Retention.Telemetry != 6*time.Hour || cfg.Retention.Logs != 2*time.Hour || cfg.Retention.Ahead != 3 ||
@@ -289,6 +291,51 @@ func TestRunFailsWhenTheDatabaseIsUnreachable(t *testing.T) {
 	cfg.DatabaseURL = "postgres://u:p@127.0.0.1:1/db?sslmode=disable"
 	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil || !strings.Contains(err.Error(), "connect to database") {
 		t.Fatalf("run = %v, want a database connect error", err)
+	}
+}
+
+// A database that accepts connections but never answers must not hold the
+// server in start-up for good (unhealthy to Compose, but never restarted):
+// STARTUP_TIMEOUT bounds the whole start-up.
+func TestRunFailsWhenStartUpExceedsItsTimeout(t *testing.T) {
+	var lc net.ListenConfig
+	ln, err := lc.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var held []net.Conn
+	t.Cleanup(func() {
+		_ = ln.Close()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, c := range held {
+			_ = c.Close()
+		}
+	})
+	go func() { // accept every connection and hold it, answering nothing
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			held = append(held, c)
+			mu.Unlock()
+		}
+	}()
+	cfg := testConfig()
+	cfg.DatabaseURL = "postgres://u:p@" + ln.Addr().String() + "/db?sslmode=disable"
+	cfg.StartupTimeout = 200 * time.Millisecond
+	done := make(chan error, 1)
+	go func() { done <- run(t.Context(), slog.New(slog.DiscardHandler), cfg) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), "STARTUP_TIMEOUT") {
+			t.Fatalf("run = %v, want the start-up timeout", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run did not give up on a database that never answers")
 	}
 }
 

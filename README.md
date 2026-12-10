@@ -205,6 +205,7 @@ Durations use Go syntax (`250ms`, `5s`, `1h`), sizes accept `KB` and `MB`, and r
 | `HTTP_ADDR` | `:8080` | Listen address; not in Compose |
 | `HTTP_IDLE_TIMEOUT` | `60s` | Keep-alive idle timeout; not in Compose |
 | `SHUTDOWN_TIMEOUT` | `10s` | Graceful-stop budget: stop ingest, drain shards, flush the writer |
+| `STARTUP_TIMEOUT` | `2m` | Time allowed for start-up (schema, partitions, seed, loading the stored drones); a database that never answers makes the server exit instead of hanging |
 | `ALERT_RULES_FILE` | `/config/alerts.yaml` | Alert rules ([deploy/alerts.yaml](deploy/alerts.yaml), mounted by Compose) |
 | `ALERT_PUBLISH_INTERVAL` | `5s` | An open alert's updates reach the dashboard at most this often |
 | `COMMAND_TIMEOUT` | `30s` | A command not finished by then is Timed Out |
