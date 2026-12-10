@@ -499,7 +499,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   A job every 60 s recomputes the last 3 minutes of `telemetry_1m` (averages, minimums, maximums) with `ON CONFLICT DO UPDATE`, so late frames are folded in. Rollups older than `ROLLUP_RETENTION` (7 days) are deleted.
 
   *Done when:* an integration test with late frames gets the correct averages. *Commit:* `feat(store): per-minute telemetry rollup`
-- [ ] **E10.2 Telemetry history API**
+- [x] **E10.2 Telemetry history API**
 
   `GET /api/drones/{id}/telemetry?metric=&from=&to=&bucket=`, bucketed with `date_bin` to at most 500 points. Ranges up to 6 h read raw telemetry; longer ranges read `telemetry_1m`.
 

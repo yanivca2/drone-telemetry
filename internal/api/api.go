@@ -92,6 +92,14 @@ type Config struct {
 	Rules []alerts.Rule
 	// Commands creates commands and reads them back.
 	Commands CommandService
+	// History reads a drone's bucketed telemetry for charts.
+	History HistorySearch
+	// RawRetention is how far back raw telemetry goes (TELEMETRY_RETENTION):
+	// a history range starting before the hour it reaches back to reads the
+	// per-minute rollup. Default 6 h.
+	RawRetention time.Duration
+	// Now is the server's clock. Default time.Now.
+	Now func() time.Time
 	// LogLimitMax is the largest limit GET /api/logs takes. Default 1000.
 	LogLimitMax int
 	// PageSize is how many drones a list page holds, and the most commands
@@ -120,6 +128,12 @@ func New(cfg Config) http.Handler {
 	if cfg.LogLimitMax <= 0 {
 		cfg.LogLimitMax = DefaultLogLimitMax
 	}
+	if cfg.RawRetention <= 0 {
+		cfg.RawRetention = DefaultRawRetention
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
 	if cfg.Logger == nil {
 		cfg.Logger = slog.New(slog.DiscardHandler)
 	}
@@ -138,6 +152,7 @@ func New(cfg Config) http.Handler {
 	mux.HandleFunc("POST /api/alerts/{id}/ack", a.acknowledge)
 	mux.HandleFunc("POST /api/drones/{id}/commands", a.sendCommand)
 	mux.HandleFunc("GET /api/drones/{id}/commands", a.droneCommands)
+	mux.HandleFunc("GET /api/drones/{id}/telemetry", a.telemetryHistory)
 	mux.HandleFunc("GET /api/commands/{id}", a.command)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		// A path a route serves with another method wants that method.

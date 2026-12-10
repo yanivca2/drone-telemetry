@@ -173,6 +173,29 @@
         }
       }
     },
+    "/api/drones/{id}/telemetry": {
+      "get": {
+        "operationId": "getTelemetryHistory",
+        "summary": "One metric of one drone over a time range, averaged into buckets server-side (at most 500 points)",
+        "description": "A range starting no earlier than the hour TELEMETRY_RETENTION (6 h) back reads raw telemetry; any other reads the per-minute rollup. Buckets without the metric (the drone silent or offline) are left out, so a chart shows a gap.",
+        "parameters": [
+          { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } },
+          { "name": "metric", "in": "query", "required": true, "schema": { "$ref": "#/components/schemas/Metric" } },
+          { "name": "from", "in": "query", "description": "Start of the range (RFC 3339); default an hour before to; at most 366 days before to", "schema": { "type": "string", "format": "date-time" } },
+          { "name": "to", "in": "query", "description": "End of the range, exclusive (RFC 3339); default now", "schema": { "type": "string", "format": "date-time" } },
+          { "name": "bucket", "in": "query", "description": "Bucket size as a duration such as 10s or 5m; default 10s for raw ranges and 1m for the rollup. Whole seconds, or whole minutes for the rollup; raised to a round size when the range would need more than 500 buckets", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "The history",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/TelemetryHistory" } } }
+          },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "404": { "$ref": "#/components/responses/Problem" },
+          "503": { "$ref": "#/components/responses/Problem" }
+        }
+      }
+    },
     "/api/commands/{id}": {
       "get": {
         "operationId": "getCommand",
@@ -437,6 +460,37 @@
         "required": ["commands"],
         "properties": {
           "commands": { "type": "array", "items": { "$ref": "#/components/schemas/Command" } }
+        },
+        "additionalProperties": false
+      },
+      "Metric": {
+        "description": "A chartable telemetry metric, named as the alert rules name it",
+        "type": "string",
+        "enum": ["battery_pct", "motor_temp_c", "signal_dbm"]
+      },
+      "TelemetryHistory": {
+        "type": "object",
+        "required": ["drone_id", "metric", "source", "from", "to", "bucket_ms", "points"],
+        "properties": {
+          "drone_id": { "type": "string" },
+          "metric": { "$ref": "#/components/schemas/Metric" },
+          "source": { "type": "string", "enum": ["raw", "rollup"], "description": "Raw telemetry, or the per-minute rollup" },
+          "from": { "type": "string", "format": "date-time" },
+          "to": { "type": "string", "format": "date-time" },
+          "bucket_ms": { "type": "integer", "minimum": 1000, "description": "The bucket size used" },
+          "points": { "type": "array", "maxItems": 500, "items": { "$ref": "#/components/schemas/HistoryPoint" }, "description": "Oldest first" }
+        },
+        "additionalProperties": false
+      },
+      "HistoryPoint": {
+        "description": "One bucket: its start, the average, and the extreme on the metric's alert side: min for battery_pct and signal_dbm, max for motor_temp_c",
+        "type": "object",
+        "required": ["t", "avg"],
+        "properties": {
+          "t": { "type": "string", "format": "date-time" },
+          "avg": { "type": "number" },
+          "min": { "type": "number" },
+          "max": { "type": "number" }
         },
         "additionalProperties": false
       },

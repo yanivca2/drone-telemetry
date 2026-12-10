@@ -36,6 +36,7 @@ type apiDB struct {
 	resolved api.ResolvedAlerts
 	status   api.AlertStatus
 	commands *commands.Service // also serves the agents' long-polls
+	history  api.HistorySearch
 }
 
 // Config holds the server's settings (central server design, "Configuration").
@@ -214,7 +215,8 @@ func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *
 	mux.Handle("/v1/agents/", commands.NewAgentHandler(db.commands, logger))
 	mux.Handle("GET /ws", broker)
 	mux.Handle("/api/", api.New(api.Config{
-		Fleet: shards, Rules: rules, Area: db.area, Resolved: db.resolved, Status: db.status, Logs: db.logs, Commands: db.commands, PageSize: cfg.APIPageSize, DBTimeout: cfg.APIDBTimeout, LogLimitMax: cfg.APILogLimitMax,
+		Fleet: shards, Rules: rules, Area: db.area, Resolved: db.resolved, Status: db.status, Logs: db.logs, Commands: db.commands, History: db.history,
+		RawRetention: cfg.Retention.Telemetry, PageSize: cfg.APIPageSize, DBTimeout: cfg.APIDBTimeout, LogLimitMax: cfg.APILogLimitMax,
 		AllowedOrigins: cfg.WSAllowedOrigins, Logger: logger,
 	}))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -368,6 +370,9 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		area: func(ctx context.Context, b store.Box) ([]string, error) { return store.DronesInBox(ctx, pool, b) },
 		logs: func(ctx context.Context, q store.LogQuery) ([]store.StoredLog, error) {
 			return store.ReadLogs(ctx, pool, q)
+		},
+		history: func(ctx context.Context, q store.HistoryQuery) ([]store.HistoryPoint, error) {
+			return store.ReadHistory(ctx, pool, q)
 		},
 		resolved: func(ctx context.Context, q store.AlertPage) ([]alerts.Alert, error) {
 			return store.ReadResolvedAlerts(ctx, pool, q)
