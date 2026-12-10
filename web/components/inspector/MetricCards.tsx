@@ -1,4 +1,5 @@
 import { TriangleAlert } from "lucide-react";
+import { useState } from "react";
 
 import type { Alert, AlertRule, DroneDetail } from "@/lib/api";
 import type { FrameClass } from "@/lib/live";
@@ -59,21 +60,31 @@ export function breaches(alerts: Alert[], rules: AlertRule[] | undefined): Map<M
 /**
  * The Drone Inspector's metric cards: battery, motor temperature, signal,
  * flight status and location. A card turns amber (WARN) or red (CRITICAL)
- * while its rule is breached; a value from a stale frame is dimmed, with
- * its age.
+ * while its rule is breached. A value from a stale frame is dimmed, with
+ * its age; so are an Offline drone's values, until a current frame arrives
+ * after it went Offline.
  */
 export function MetricCards({
   frame,
+  offline,
   alerts,
   rules,
 }: {
   frame: ShownFrame | undefined;
+  /** Whether the drone is Offline. */
+  offline: boolean;
   /** The drone's alerts. */
   alerts: Alert[];
   rules: AlertRule[] | undefined;
 }) {
   const breached = breaches(alerts, rules);
-  const stale = frame?.class === "stale";
+  // The frame shown when the drone last went Offline: until a newer current
+  // frame replaces it, the cards show old values.
+  const [went, setWent] = useState<{ offline: boolean; frame?: ShownFrame }>({ offline: false });
+  if (went.offline !== offline) setWent({ offline, frame });
+  const old = offline && !(frame?.class === "current" && frame !== went.frame);
+  const stale = frame?.class === "stale" || old;
+  const why = frame?.class === "stale" ? "Stale" : "Offline";
   return (
     <ul aria-label="Metrics" className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
       {cards.map((c) => {
@@ -108,7 +119,7 @@ export function MetricCards({
                 {severity === "CRITICAL" ? "Critical" : "Warning"}: {ruleLabel(alert.rule)}
               </span>
             )}
-            {stale && frame && <StaleAge timestamp={frame.timestamp} />}
+            {stale && frame && <StaleAge why={why} timestamp={frame.timestamp} />}
           </li>
         );
       })}
@@ -116,8 +127,12 @@ export function MetricCards({
   );
 }
 
-/** A stale value's age, ticking each second on its own. */
-function StaleAge({ timestamp }: { timestamp: string }) {
+/** An old value's age, and why it is old, ticking each second on its own. */
+function StaleAge({ why, timestamp }: { why: string; timestamp: string }) {
   const now = useNow();
-  return <span className="text-xs text-muted-foreground">Stale · {ago(timestamp, now)}</span>;
+  return (
+    <span className="text-xs text-muted-foreground">
+      {why} · {ago(timestamp, now)}
+    </span>
+  );
 }

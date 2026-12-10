@@ -164,6 +164,82 @@ describe("Drone Inspector metric cards", () => {
     expect(card("Battery")).not.toHaveTextContent("Stale");
   });
 
+  test("an Offline drone's stored values are dimmed, with their age, until a current frame", async () => {
+    msw.use(
+      http.get(`${API_URL}/api/drones/drn-0002`, () =>
+        HttpResponse.json({
+          drone: testDrones[1], firmware_ver: "1.0.0", alerts: [],
+          latest: { ...frame({ drone_id: "drn-0002", seq: 7, timestamp: "2026-12-09T08:00:30Z", battery_pct: 12 }), drone_id: undefined, class: undefined },
+        }),
+      ),
+    );
+    const { send } = await renderView("drn-0002");
+    await waitFor(() => expect(card("Battery")).toHaveTextContent("12.0 %"));
+    expect(card("Battery")).toHaveAttribute("data-stale", "true");
+    expect(card("Battery")).toHaveTextContent("Offline · 2 h ago");
+    expect(within(card("Battery")).getByText("12.0 %")).toHaveClass("opacity-60");
+    expect(await axe(document.body)).toHaveNoViolations();
+    // A stale frame keeps them dimmed, as stale.
+    send(frame({ drone_id: "drn-0002", seq: 8, timestamp: "2026-12-09T10:00:00Z", battery_pct: 13, class: "stale" }));
+    await waitFor(() => expect(card("Battery")).toHaveTextContent("Stale · 30 s ago"));
+    // A current frame shows plainly, before the drone is Online again.
+    send(frame({ drone_id: "drn-0002", seq: 9, battery_pct: 14 }));
+    await waitFor(() => expect(card("Battery")).toHaveTextContent("14.0 %"));
+    expect(card("Battery")).not.toHaveAttribute("data-stale");
+    expect(card("Battery")).not.toHaveTextContent("ago");
+  });
+
+  test("cards dim when the drone goes Offline, and recover on its next current frame", async () => {
+    const { live, send } = await renderView();
+    send(frame({ seq: 5, battery_pct: 80 }));
+    await waitFor(() => expect(card("Battery")).toHaveTextContent("80.0 %"));
+    expect(card("Battery")).not.toHaveAttribute("data-stale");
+    const fleet = await subscribed(live, "fleet");
+    const status = (seq: number, s: "ONLINE" | "OFFLINE") =>
+      act(() => live.send({ type: "event", sub: fleet, stream: "fleet", seq, data: { ...testDrones[0], status: s, version: `2026-12-09T10:00:3${seq}Z` } }));
+    status(1, "OFFLINE");
+    // The last frame, current when it came, is now an old value.
+    await waitFor(() => expect(card("Battery")).toHaveAttribute("data-stale", "true"));
+    expect(card("Battery")).toHaveTextContent("Offline · just now");
+    expect(within(card("Battery")).getByText("80.0 %")).toHaveClass("opacity-60");
+    expect(await axe(document.body)).toHaveNoViolations();
+    // Other updates while Offline keep it so: a fleet event of the same
+    // status, and an alert.
+    status(2, "OFFLINE");
+    const alerts = await subscribed(live, "alerts");
+    act(() => live.send({ type: "event", sub: alerts, stream: "alerts", seq: 1, data: { ...alert("a9", { rule: "weak_signal", severity: "WARN" }), kind: "alert", event: "opened" } }));
+    await waitFor(() => expect(card("Signal")).toHaveAttribute("data-severity", "WARN"));
+    expect(card("Battery")).toHaveAttribute("data-stale", "true");
+    send(frame({ seq: 6, battery_pct: 79 }));
+    await waitFor(() => expect(card("Battery")).not.toHaveAttribute("data-stale"));
+    expect(card("Battery")).toHaveTextContent("79.0 %");
+    status(5, "ONLINE");
+    const header = screen.getByRole("group", { name: "Drone" });
+    await waitFor(() => expect(within(header).getByText("Online")).toBeInTheDocument());
+    status(6, "OFFLINE");
+    await waitFor(() => expect(card("Battery")).toHaveAttribute("data-stale", "true"));
+  });
+
+  test("while Offline, a reloaded snapshot newer than the live frame is dimmed", async () => {
+    let loads = 0;
+    msw.use(
+      http.get(`${API_URL}/api/drones/drn-0002`, () => {
+        loads++;
+        const latest = loads === 1 ? null : { ...frame({ drone_id: "drn-0002", seq: 9, battery_pct: 55 }), drone_id: undefined, class: undefined };
+        return HttpResponse.json({ drone: testDrones[1], firmware_ver: "1.0.0", latest, alerts: [] });
+      }),
+    );
+    const { live, send } = await renderView("drn-0002");
+    send(frame({ drone_id: "drn-0002", seq: 5, battery_pct: 80 }));
+    await waitFor(() => expect(card("Battery")).toHaveTextContent("80.0 %"));
+    expect(card("Battery")).not.toHaveAttribute("data-stale");
+    const sub = await subscribed(live, "telemetry");
+    act(() => live.send({ type: "skipped", sub, stream: "telemetry", seq: 10, count: 3 }));
+    await waitFor(() => expect(card("Battery")).toHaveTextContent("55.0 %"));
+    expect(card("Battery")).toHaveAttribute("data-stale", "true");
+    expect(card("Battery")).toHaveTextContent("Offline · ");
+  });
+
   test("a history frame never changes a card or the header", async () => {
     const { live, send } = await renderView();
     const header = await screen.findByRole("group", { name: "Drone" });

@@ -62,7 +62,7 @@ export function DroneView({ droneId }: { droneId: string }) {
           </Button>
         </p>
       )}
-      <MetricCards frame={frame} alerts={alerts ?? []} rules={feed.rules} />
+      <MetricCards frame={frame} offline={drone.data?.status === "OFFLINE"} alerts={alerts ?? []} rules={feed.rules} />
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <div className="min-w-0 lg:col-span-2">
           <TelemetryChart droneId={droneId} rules={feed.rules} />
