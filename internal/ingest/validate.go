@@ -137,6 +137,7 @@ func validateItems(b *contract.DecodedBatch, w timeWindow) {
 	// error message on every item would allocate on the hot path.
 	b.Logs = keep(b.Logs, func(l contract.LogEntry) bool {
 		if err := validateLog(&l); err != nil {
+			b.InvalidLogs++
 			invalid(fmt.Errorf("log seq %d: %w", l.Seq, err))
 			return false
 		}
@@ -144,6 +145,7 @@ func validateItems(b *contract.DecodedBatch, w timeWindow) {
 	})
 	b.Telemetry = keep(b.Telemetry, func(f contract.TelemetryFrame) bool {
 		if err := validateFrame(&f); err != nil {
+			b.InvalidFrames++
 			invalid(fmt.Errorf("telemetry seq %d: %w", f.Seq, err))
 			return false
 		}
@@ -152,6 +154,7 @@ func validateItems(b *contract.DecodedBatch, w timeWindow) {
 	b.CommandReports = keep(b.CommandReports, func(r contract.CommandReport) bool {
 		err := validateReport(&r)
 		if err != nil {
+			b.InvalidReports++
 			invalid(fmt.Errorf("command report %q: %w", r.CommandID, err))
 		}
 		return err == nil

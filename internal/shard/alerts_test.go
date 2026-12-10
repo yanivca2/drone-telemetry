@@ -114,6 +114,18 @@ func lastDelta(t *testing.T, rec *recorder, drone string) DroneDelta {
 	return DroneDelta{}
 }
 
+// moves lists the alert transitions counted so far as "from>to n", leaving
+// out those not made.
+func moves(s *Shards) []string {
+	var out []string
+	for _, t := range Transitions() {
+		if n := s.Stats().AlertTransitions[t]; n > 0 {
+			out = append(out, fmt.Sprintf("%s>%s %d", t.From, t.To, n))
+		}
+	}
+	return out
+}
+
 // counts returns the summary's alert counts as "open/unacknowledged".
 func counts(s *Shards) string {
 	sum := s.Summary()
@@ -172,6 +184,10 @@ func TestAlertEngineInTheShards(t *testing.T) {
 	clk.Advance(10 * time.Second)
 	waitFor(t, "published", func() []string { return publishedAlerts(rec)[3:] },
 		"opened a2 low_battery 10/10/1", "resolved a2 low_battery 9/9/2")
+	// Updates move no alert between states.
+	if got := moves(s); !slices.Equal(got, []string{">ACTIVE 2", "ACTIVE>RESOLVED 2"}) {
+		t.Fatalf("transitions = %v", got)
+	}
 }
 
 // Stale frames (a backlog) never open an alert, and a stale frame breaks a
@@ -348,6 +364,10 @@ func TestAcknowledgeThroughTheWorker(t *testing.T) {
 		if _, err := s.Acknowledge(t.Context(), c[0], c[1]); !errors.Is(err, alerts.ErrNotOpen) {
 			t.Errorf("%v: %v, want ErrNotOpen", c, err)
 		}
+	}
+	// The known alert was open already: only a1's moves count.
+	if got := moves(s); !slices.Equal(got, []string{">ACTIVE 1", "ACTIVE>ACKNOWLEDGED 1", "ACKNOWLEDGED>RESOLVED 1"}) {
+		t.Fatalf("transitions = %v", got)
 	}
 }
 

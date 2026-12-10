@@ -600,7 +600,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As a reviewer, I can see the design targets measured instead of claimed: latency, memory, drops and duplicates, from metrics and repeatable tests.
 
-- [ ] **E13.1 Metrics**
+- [x] **E13.1 Metrics**
 
   Prometheus metrics at `/metrics` with the full list from the server design (ingest, shards, writer, presence, alerts, commands, WebSocket), plus the agents' reported drop counts.
 

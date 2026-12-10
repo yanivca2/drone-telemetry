@@ -142,7 +142,7 @@ images: ## Build the stack's Docker images without starting them
 # ---- Placeholders --------------------------------------------------------
 
 # Every [E2E] task adds its drill here, so one command runs them all.
-e2e: web-deps ## End-to-end drills: start the stack afresh and check the seed, then the smoke, ingest, control, presence, alerts, commands, backpressure and flaky-fleet (2 min) drills and browser tests (a 2-minute log storm)
+e2e: web-deps ## End-to-end drills: start the stack afresh and check the seed, then the smoke, ingest, control, presence, alerts, commands, metrics, backpressure and flaky-fleet (2 min) drills and browser tests (a 2-minute log storm)
 	tests/e2e/seed.sh
 	tests/e2e/smoke.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/ingest.sh
@@ -150,6 +150,7 @@ e2e: web-deps ## End-to-end drills: start the stack afresh and check the seed, t
 	tests/e2e/presence.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/alerts.sh
 	tests/e2e/commands.sh
+	tests/e2e/metrics.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/backpressure.sh
 	COMPOSE="$(COMPOSE)" FLAKY_MINUTES=2 tests/e2e/flaky.sh
 	pnpm --dir $(WEB) exec playwright install chromium
@@ -167,6 +168,7 @@ e2e-quick: web-deps ## The e2e drills with a short (20 s) server outage, a 1-min
 	tests/e2e/presence.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/alerts.sh
 	tests/e2e/commands.sh
+	tests/e2e/metrics.sh
 	COMPOSE="$(COMPOSE)" QUICK=1 tests/e2e/backpressure.sh
 	COMPOSE="$(COMPOSE)" QUICK=1 tests/e2e/flaky.sh
 	pnpm --dir $(WEB) exec playwright install chromium

@@ -53,14 +53,28 @@ const (
 // batches otherwise accepted: as invalid, or for a timestamp outside what
 // the server takes (clock skew), by reason.
 type Stats struct {
-	Batches          map[string]int64
-	InvalidItems     int64
+	Batches      map[string]int64
+	InvalidItems int64
+	// InvalidByKind splits InvalidItems by kind: ItemLog, ItemTelemetry,
+	// ItemCommandReport or ItemDropCount.
+	InvalidByKind    map[string]int64
 	ClockSkewedItems map[string]int64 // by SkewFuture or SkewTooOld
 	// CommandReports counts the command reports batches carried, by
 	// outcome (applied, repeat, late), and "unknown" for those on a
 	// command their drone does not have.
 	CommandReports map[string]int64
 }
+
+// Item kinds, as Stats.InvalidByKind counts them.
+const (
+	ItemLog           = "log"
+	ItemTelemetry     = "telemetry"
+	ItemCommandReport = "command_report"
+	ItemDropCount     = "drop_count" // an entry of a batch's dropped counts
+)
+
+// itemOrder indexes Handler.invalid.
+var itemOrder = [...]string{ItemLog, ItemTelemetry, ItemCommandReport, ItemDropCount}
 
 // ReportUnknown counts, in Stats.CommandReports, a report on a command its
 // drone does not have.
@@ -103,12 +117,12 @@ type Handler struct {
 	Clock         clock.Clock // defaults to the real clock
 	Logger        *slog.Logger
 
-	draining     atomic.Bool
-	batches      [len(resultOrder)]atomic.Int64 // by result, in resultOrder
-	invalidItems atomic.Int64
-	skewFuture   atomic.Int64
-	skewTooOld   atomic.Int64
-	reports      [len(reportOrder)]atomic.Int64 // by outcome, in reportOrder
+	draining   atomic.Bool
+	batches    [len(resultOrder)]atomic.Int64 // by result, in resultOrder
+	invalid    [len(itemOrder)]atomic.Int64   // by kind, in itemOrder
+	skewFuture atomic.Int64
+	skewTooOld atomic.Int64
+	reports    [len(reportOrder)]atomic.Int64 // by outcome, in reportOrder
 }
 
 // reportOrder indexes Handler.reports.
@@ -138,8 +152,12 @@ func (h *Handler) Drain() { h.draining.Store(true) }
 
 // Stats returns the handler's counts so far.
 func (h *Handler) Stats() Stats {
-	st := Stats{Batches: make(map[string]int64, len(resultOrder)), InvalidItems: h.invalidItems.Load(),
+	st := Stats{Batches: make(map[string]int64, len(resultOrder)), InvalidByKind: make(map[string]int64, len(itemOrder)),
 		ClockSkewedItems: map[string]int64{SkewFuture: h.skewFuture.Load(), SkewTooOld: h.skewTooOld.Load()}}
+	for i, k := range itemOrder {
+		st.InvalidByKind[k] = h.invalid[i].Load()
+		st.InvalidItems += st.InvalidByKind[k]
+	}
 	for i, r := range resultOrder {
 		st.Batches[r] = h.batches[i].Load()
 	}
@@ -233,7 +251,10 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	// Counted once accepted: a batch turned away comes back unchanged.
 	if batch.InvalidItems > 0 {
-		h.invalidItems.Add(int64(batch.InvalidItems))
+		logs, frames, reports := batch.InvalidLogs, batch.InvalidFrames, batch.InvalidReports
+		for i, n := range [...]int{logs, frames, reports, batch.InvalidItems - logs - frames - reports} {
+			h.invalid[i].Add(int64(n))
+		}
 		h.logger().Warn("ingest: invalid items dropped", "drone_id", batch.DroneID,
 			"count", batch.InvalidItems, "errors", errors.Join(batch.ItemErrors...))
 	}

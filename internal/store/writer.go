@@ -152,6 +152,19 @@ func (t *tableWriter) updateFullLocked() {
 	t.full.Store(t.held() >= t.cfg.QueueRows && len(t.low) == 0)
 }
 
+// Lags returns, per table, how long the oldest row held (queued, or in the
+// flush under way) has waited since the server received it; zero when none
+// is. Apart from Stats, which leaves the clock alone.
+func (w *Writer) Lags() (telemetry, logs time.Duration) {
+	now := w.telemetry.cfg.Clock.Now()
+	return w.telemetry.lag(now), w.logs.lag(now)
+}
+
+// Lag returns the larger of the two tables' Lags.
+func (w *Writer) Lag() time.Duration {
+	return max(w.Lags())
+}
+
 // Stats returns the writer's counts so far.
 func (w *Writer) Stats() WriterStats {
 	return WriterStats{Telemetry: w.telemetry.stats(), Logs: w.logs.stats()}
@@ -184,11 +197,14 @@ type tableWriter struct {
 	done    chan struct{} // closed when run returns
 
 	mu        sync.Mutex
-	high, low [][]any     // queued rows; low holds INFO log rows
-	inFlight  int         // rows taken by the flush in progress
-	full      atomic.Bool // see Writer.Full; read without the lock on every ingest request
-	closed    bool
-	failing   bool // the last flush failed and will be retried
+	high, low [][]any // queued rows; low holds INFO log rows
+	inFlight  int     // rows taken by the flush in progress
+	// inFlightSince is when the server received the oldest row inFlight
+	// counts; zero when it counts none.
+	inFlightSince time.Time
+	full          atomic.Bool // see Writer.Full; read without the lock on every ingest request
+	closed        bool
+	failing       bool // the last flush failed and will be retried
 	// cancelFlush cancels the database calls of run's context; set by Start
 	// (nil until then), called by close once its ctx ends.
 	cancelFlush context.CancelFunc
@@ -237,6 +253,40 @@ func (t *tableWriter) stats() TableStats {
 	st := t.st
 	st.Queued = len(t.high) + len(t.low) + t.inFlight
 	return st
+}
+
+// lag returns the age at now of the oldest row held: each queue holds its
+// rows in the order they came, so it is the oldest of the queues' first rows
+// and the flush under way.
+func (t *tableWriter) lag(now time.Time) time.Duration {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	oldest := t.inFlightSince
+	for _, q := range [][][]any{t.high, t.low} {
+		if len(q) > 0 {
+			oldest = earliest(oldest, receivedAt(q[0]))
+		}
+	}
+	if oldest.IsZero() {
+		return 0
+	}
+	return max(now.Sub(oldest), 0)
+}
+
+// receivedAtColumn is the index of received_at in TelemetryColumns and
+// LogColumns.
+const receivedAtColumn = 4
+
+// earliest returns the earlier of a and b, ignoring a zero a.
+func earliest(a, b time.Time) time.Time {
+	if a.IsZero() || b.Before(a) {
+		return b
+	}
+	return a
+}
+
+func receivedAt(row []any) time.Time {
+	return row[receivedAtColumn].(time.Time) //nolint:forcetypeassert // set by Values()
 }
 
 // inWindow reports whether a row at ts has a partition to go to.
@@ -300,6 +350,12 @@ func (t *tableWriter) take() (high, low [][]any) {
 	// partition may be gone by now.
 	high, low = t.dropExpiredLocked(high), t.dropExpiredLocked(low)
 	t.inFlight = len(high) + len(low)
+	t.inFlightSince = time.Time{}
+	for _, q := range [][][]any{high, low} {
+		if len(q) > 0 {
+			t.inFlightSince = earliest(t.inFlightSince, receivedAt(q[0]))
+		}
+	}
 	t.updateFullLocked()
 	return high, low
 }
@@ -325,7 +381,7 @@ func (t *tableWriter) dropExpiredLocked(rows [][]any) [][]any {
 // They always fit: rows added meanwhile counted them against QueueRows.
 // t.mu must be held.
 func (t *tableWriter) putBackLocked(high, low [][]any) {
-	t.inFlight = 0
+	t.inFlight, t.inFlightSince = 0, time.Time{}
 	t.high = append(high, t.high...)
 	t.low = append(low, t.low...)
 	t.updateFullLocked()
@@ -379,7 +435,7 @@ func (t *tableWriter) flush(ctx context.Context, high, low [][]any) bool {
 	res.write(ctx, t, append(high, low...))
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.inFlight = 0
+	t.inFlight, t.inFlightSince = 0, time.Time{}
 	t.st.Written += res.inserted
 	t.st.Failed += res.refused
 	t.st.Duplicates += int64(res.done) - res.inserted - res.refused

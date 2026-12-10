@@ -244,10 +244,13 @@ type Config struct {
 	// of one open alert (ALERT_PUBLISH_INTERVAL); opening, acknowledging and
 	// resolving are published at once. Default 5 s.
 	AlertPublishInterval time.Duration
-	Sink                 Sink
-	Publisher            Publisher
-	Clock                clock.Clock
-	Logger               *slog.Logger
+	// ProcessTime, if set, is told how long each batch took its worker to
+	// apply (shard_process_seconds).
+	ProcessTime func(time.Duration)
+	Sink        Sink
+	Publisher   Publisher
+	Clock       clock.Clock
+	Logger      *slog.Logger
 }
 
 // KnownDrone is a drone's row as stored before the server started.
@@ -310,7 +313,35 @@ type Stats struct {
 	DuplicateBatches int64 // exact repeats skipped whole
 	Logs             map[string]int64
 	Telemetry        map[string]int64
+	// AlertTransitions counts the alerts that moved between states.
+	AlertTransitions map[Transition]int64
+	// AgentDrops counts, by level, the logs the agents reported dropping:
+	// what their totals grew by (see fleet.DroneState.NoteDropped).
+	AgentDrops map[string]int64
 }
+
+// Transition is an alert's move from one state to another; From is empty
+// for an alert opening.
+type Transition struct {
+	From, To alerts.Status
+}
+
+// transitions are the moves an alert can make, as counted in Stats.
+var transitions = [...]Transition{
+	{"", alerts.StatusActive},
+	{alerts.StatusActive, alerts.StatusAcknowledged},
+	{alerts.StatusActive, alerts.StatusResolved},
+	{alerts.StatusAcknowledged, alerts.StatusResolved},
+}
+
+// Transitions lists the moves an alert can make.
+func Transitions() []Transition { return slices.Clone(transitions[:]) }
+
+// dropLevels are the levels agents report drops for, as counted in Stats.
+var dropLevels = [...]string{contract.LevelDebug, contract.LevelInfo, contract.LevelWarn, contract.LevelError, contract.LevelCritical, contract.LevelUnknown}
+
+// DropLevels lists the levels of the agents' drop counts.
+func DropLevels() []string { return slices.Clone(dropLevels[:]) }
 
 // message is a batch for a worker, or (with do set) an operation on one of
 // its drones, such as adopting an alert.
@@ -333,6 +364,8 @@ type Shards struct {
 	batches, dupBatches         atomic.Int64
 	logsAccepted, logsDuplicate atomic.Int64
 	frames                      [4]atomic.Int64 // by fleet.Class
+	moves                       [len(transitions)]atomic.Int64
+	drops                       [len(dropLevels)]atomic.Int64
 }
 
 type worker struct {
@@ -657,7 +690,52 @@ func (s *Shards) Stats() Stats {
 	for c, name := range []string{ResultDuplicate, ResultHistory, ResultStale, ResultCurrent} {
 		st.Telemetry[name] = s.frames[c].Load()
 	}
+	st.AlertTransitions = make(map[Transition]int64, len(transitions))
+	for i, t := range transitions {
+		st.AlertTransitions[t] = s.moves[i].Load()
+	}
+	st.AgentDrops = make(map[string]int64, len(dropLevels))
+	for i, l := range dropLevels {
+		st.AgentDrops[l] = s.drops[i].Load()
+	}
 	return st
+}
+
+// InboxDepths returns how many messages each worker has queued, in worker
+// order (shard_inbox_depth).
+func (s *Shards) InboxDepths() []int {
+	depths := make([]int, len(s.workers))
+	for i, w := range s.workers {
+		depths[i] = len(w.inbox)
+	}
+	return depths
+}
+
+// countDrops counts a level's growth in the agents' drop totals; levels
+// ingest does not let through are never reported.
+func (s *Shards) countDrops(level string, by int64) {
+	if i := slices.Index(dropLevels[:], level); i >= 0 {
+		s.drops[i].Add(by)
+	}
+}
+
+// countMove counts the state change an alert change made, if any.
+func (s *Shards) countMove(c *alerts.Change) {
+	var t Transition
+	switch c.Event {
+	case alerts.Opened:
+		t = Transition{"", alerts.StatusActive}
+	case alerts.Acknowledged:
+		t = Transition{alerts.StatusActive, alerts.StatusAcknowledged}
+	case alerts.Resolved:
+		t = Transition{alerts.StatusActive, alerts.StatusResolved}
+		if !c.Alert.AcknowledgedAt.IsZero() {
+			t.From = alerts.StatusAcknowledged
+		}
+	default: // Updated: its values only
+		return
+	}
+	s.moves[slices.Index(transitions[:], t)].Add(1)
 }
 
 // Close stops taking batches, lets the workers finish what is queued and
@@ -698,7 +776,11 @@ func (w *worker) run() {
 			if m.do != nil {
 				m.do(w)
 			} else {
+				start := time.Now()
 				w.process(m)
+				if w.s.cfg.ProcessTime != nil {
+					w.s.cfg.ProcessTime(time.Since(start))
+				}
 			}
 			w.refreshOpen()
 		case <-ticker.C():
@@ -770,7 +852,7 @@ func (w *worker) process(m message) {
 		s.cfg.Publisher.Publish(StreamFleet, DeltaOf(v)) // its last seen time moved
 		return
 	}
-	d.state.NoteDropped(b.BootID, b.Dropped)
+	d.state.NoteDropped(b.BootID, b.Dropped, s.countDrops)
 	if b.ClockSkewed() > 0 && (d.skewAt.IsZero() || now.Sub(d.skewAt) >= s.cfg.ClockSkewLogInterval) {
 		d.skewAt = now
 		w.logClockSkew(b, m.receivedAt)
@@ -850,6 +932,7 @@ func alertKind(c fleet.Class) alerts.Kind {
 // worker's ticker once due).
 func (w *worker) alertChanged(d *drone, c alerts.Change, now time.Time) {
 	w.alertsChanged = true
+	w.s.countMove(&c)
 	w.s.cfg.Sink.Alert(c)
 	h := d.held[c.Alert.ID]
 	if c.Event == alerts.Updated && h != nil && now.Sub(h.publishedAt) < w.s.cfg.AlertPublishInterval {

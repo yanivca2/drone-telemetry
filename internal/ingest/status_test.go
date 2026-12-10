@@ -160,8 +160,9 @@ func TestIngestDropsAndCountsInvalidItems(t *testing.T) {
 				t.Fatalf("routed %d logs, %d frames, %d reports with %d invalid; want the valid one of each and 1 invalid",
 					len(got.Logs), len(got.Telemetry), len(got.CommandReports), got.InvalidItems)
 			}
-			if h.Stats().InvalidItems != 1 {
-				t.Fatalf("invalid items counted = %d, want 1", h.Stats().InvalidItems)
+			kind := map[bool]string{tt.log != "": ItemLog, tt.tel != "": ItemTelemetry, tt.rep != "": ItemCommandReport}[true]
+			if st := h.Stats(); st.InvalidItems != 1 || st.InvalidByKind[kind] != 1 {
+				t.Fatalf("invalid items counted = %d (%v), want 1 %s", st.InvalidItems, st.InvalidByKind, kind)
 			}
 		})
 	}
@@ -224,7 +225,7 @@ func TestIngestDropsBadDropCounts(t *testing.T) {
 	if rec := post(h, envelope(`,"dropped":{"DEBUG":4,"TRACE":1,"INFO":-1}`)); rec.Code != http.StatusAccepted {
 		t.Fatalf("status %d: %s", rec.Code, rec.Body)
 	}
-	if len(got.Dropped) != 1 || got.Dropped["DEBUG"] != 4 || got.InvalidItems != 2 || h.Stats().InvalidItems != 2 {
+	if len(got.Dropped) != 1 || got.Dropped["DEBUG"] != 4 || got.InvalidItems != 2 || h.Stats().InvalidByKind[ItemDropCount] != 2 {
 		t.Fatalf("dropped = %v with %d invalid; want DEBUG only and 2 invalid", got.Dropped, got.InvalidItems)
 	}
 }

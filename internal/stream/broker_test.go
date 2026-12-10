@@ -836,6 +836,12 @@ func TestFloodedClientIsToldAboutEveryDrop(t *testing.T) {
 			t.Errorf("%s: %d dropped but skipped markers report %d", s, drops, reported[s])
 		}
 	}
+	// The broker counts the same drops, and every resync it sent.
+	st := b.Stats()
+	if st.Clients != 1 || st.Skipped[StreamLogs] != int64(reported[StreamLogs]) ||
+		st.Skipped[StreamTelemetry] != int64(reported[StreamTelemetry]) || st.Resyncs != int64(len(resyncs)) {
+		t.Errorf("stats = %+v, want 1 client, skipped %v and %d resyncs", st, reported, len(resyncs))
+	}
 
 	// Each fleet gap needs a resync sent after the drop and before the next
 	// fleet event. A resync jumps the queue, so it may come ahead of older

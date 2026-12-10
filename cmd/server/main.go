@@ -24,6 +24,7 @@ import (
 	"drone-telemetry/internal/config"
 	"drone-telemetry/internal/ingest"
 	"drone-telemetry/internal/obs"
+	obsmetrics "drone-telemetry/internal/obs/metrics"
 	"drone-telemetry/internal/seed"
 	"drone-telemetry/internal/seed/gen"
 	"drone-telemetry/internal/shard"
@@ -237,7 +238,7 @@ const (
 // (so it lets the dashboard's origins in, as the API does).
 func newHandler(cfg Config, logger *slog.Logger, broker *stream.Broker, shards *shard.Shards, rules []alerts.Rule, db apiDB,
 	writesBackedUp func() bool, readyz http.Handler,
-) (http.Handler, *ingest.Handler) {
+) (*http.ServeMux, *ingest.Handler) {
 	ingester := &ingest.Handler{
 		MaxBody: cfg.IngestMaxBody, MaxDecompressed: cfg.IngestMaxInflated, ReadTimeout: cfg.IngestReadTimeout,
 		Router: shards, WritesBackedUp: writesBackedUp, Logger: logger,
@@ -385,8 +386,21 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		WriteTimeout: cfg.WSWriteTimeout, MaxSubscriptions: cfg.WSMaxSubs, LogRate: cfg.WSLogRate, Logger: logger,
 	})
 	// The fleet feed coalesces the shards' drone deltas and adds the
-	// summary, which it reads from the shards it feeds.
+	// summary, which it reads from the shards it feeds. The metrics read
+	// the components when scraped, once serving has begun: all are made by then.
 	var shards *shard.Shards
+	var ingester *ingest.Handler
+	var db apiDB
+	ruleIDs := make([]string, len(rules))
+	for i, r := range rules {
+		ruleIDs[i] = r.ID
+	}
+	metrics := obsmetrics.New(obsmetrics.Sources{
+		Ingest: func() ingest.Stats { return ingester.Stats() }, Shards: func() shard.Stats { return shards.Stats() },
+		InboxDepths: func() []int { return shards.InboxDepths() }, Summary: func() shard.FleetSummary { return shards.Summary() },
+		OpenAlerts: func() []alerts.Alert { return shards.OpenAlerts() }, Writer: writer.Stats, WriterLags: writer.Lags,
+		Commands: func() commands.Stats { return db.commands.Stats() }, Stream: broker.Stats, Rules: ruleIDs,
+	})
 	feed := stream.NewFleetFeed(broker, stream.FleetConfig{
 		DeltaInterval: cfg.FleetDeltas, SummaryInterval: cfg.FleetSummary, Summary: func() any { return shards.Summary() },
 	})
@@ -395,7 +409,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		RowInterval: cfg.DroneRowInterval, ClockSkewLogInterval: cfg.ClockSkewLog, OfflineAfter: cfg.OfflineAfter, SweepInterval: cfg.PresenceSweep,
 		Known: knownDrones(stored, open, startOffline), Rules: rules, AlertPublishInterval: cfg.AlertPublish,
 		Sink: storeSink{rows: writer, drones: drones, alerts: alertWriter}, Publisher: feed,
-		Clock: clock.Real(), Logger: logger,
+		ProcessTime: metrics.ObserveShardProcess, Clock: clock.Real(), Logger: logger,
 	})
 	// An alert insert that meets another open alert hands that one to the
 	// shards to adopt. Started after the shards; stopped after them, so it
@@ -428,7 +442,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
 	}
-	db := apiDB{
+	db = apiDB{
 		area: func(ctx context.Context, b store.Box) ([]string, error) { return store.DronesInBox(ctx, pool, b) },
 		seedInfo: func(ctx context.Context) (store.SeedInfo, bool, error) {
 			return store.LoadSeedInfo(ctx, pool)
@@ -484,10 +498,12 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	healthDone := make(chan struct{})
 	go func() { health.Run(healthCtx); close(healthDone) }()
 	defer func() { stopHealth(); <-healthDone }()
-	handler, ingester := newHandler(cfg, logger, broker, shards, rules, db, writer.Full, health)
+	var mux *http.ServeMux
+	mux, ingester = newHandler(cfg, logger, broker, shards, rules, db, writer.Full, health)
+	mux.Handle("GET /metrics", metrics.Handler())
 	// No ReadTimeout or WriteTimeout: they would cut off WebSockets. The ingest
 	// handler bounds its own body read instead.
-	srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: cfg.IdleTimeout}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: cfg.IdleTimeout}
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()

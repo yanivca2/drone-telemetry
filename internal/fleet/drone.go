@@ -76,7 +76,11 @@ type DroneState struct {
 	hasBatch   bool
 	lastSeenAt time.Time
 	drops      []BootDrops // newest by arrival first
-	presence   Presence
+	// baseline is the restored latest frame's boot until its first batch:
+	// that batch's drop totals were counted before the restart, so they set
+	// where its growth counts from rather than counting as growth.
+	baseline string
+	presence Presence
 	// watchFrom is when the server began listening for this drone: a drone
 	// not heard from since goes Offline that long after it, not at once.
 	watchFrom time.Time
@@ -118,6 +122,7 @@ func RestoreDroneState(id string, keys int, r Restored, watchFrom time.Time) *Dr
 	d.lastSeenAt, d.watchFrom = r.LastSeenAt, watchFrom
 	if r.Latest != nil {
 		d.latest, d.hasLatest = *r.Latest, true
+		d.baseline = r.Latest.BootID
 	}
 	d.oldBoots = slices.Clone(r.OldBoots[:min(len(r.OldBoots), keptOldBoots)])
 	if r.Offline {
@@ -216,14 +221,21 @@ func (d *DroneState) AcceptLog(bootID string, seq int64) bool {
 // have left are ignored. The current boot's totals are never let go; when
 // more boots arrive, the oldest others by arrival are. A boot let go and
 // heard from again starts over from its batch's totals, which, being totals,
-// still end at the right values.
-func (d *DroneState) NoteDropped(bootID string, dropped map[string]int64) {
+// still end at the right values. grew, if set, is told how much each level's
+// total grew (agent_logs_dropped_total). The first totals of the boot the
+// drone was restored with are not growth: they were counted before the
+// server restarted. A boot let go and heard from again grows from zero, so
+// its drops count twice there.
+func (d *DroneState) NoteDropped(bootID string, dropped map[string]int64, grew func(level string, by int64)) {
 	i := slices.IndexFunc(d.drops, func(b BootDrops) bool { return b.BootID == bootID })
 	if i < 0 {
 		if slices.Contains(d.oldBoots, bootID) {
 			return
 		}
 		d.drops = slices.Insert(d.drops, 0, BootDrops{BootID: bootID, Levels: map[string]int64{}})
+		if bootID == d.baseline {
+			grew, d.baseline = nil, ""
+		}
 		if len(d.drops) > keptDropBoots {
 			// Let go of the oldest arrival that is not the current boot.
 			last := len(d.drops) - 1
@@ -235,7 +247,12 @@ func (d *DroneState) NoteDropped(bootID string, dropped map[string]int64) {
 		i = 0
 	}
 	for level, n := range dropped {
-		d.drops[i].Levels[level] = max(d.drops[i].Levels[level], n)
+		if was := d.drops[i].Levels[level]; n > was {
+			d.drops[i].Levels[level] = n
+			if grew != nil {
+				grew(level, n-was)
+			}
+		}
 	}
 }
 

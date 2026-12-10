@@ -240,6 +240,10 @@ func TestCreateWithARepeatedKeyReturnsTheFirstCommand(t *testing.T) {
 	if len(st.cmds) != 4 || len(pub.got) != 5 || pub.got[1].data.(State).CommandID != first.ID {
 		t.Fatalf("stored %d, published %d; want 4 and 5, the repeat second", len(st.cmds), len(pub.got))
 	}
+	// Only the commands created count (commands_total{state="pending"}).
+	if n := s.Stats().Moved[StatusPending]; n != 4 {
+		t.Fatalf("created = %d, want 4", n)
+	}
 }
 
 func TestCreateFailsWithTheStore(t *testing.T) {

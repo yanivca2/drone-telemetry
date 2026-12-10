@@ -192,6 +192,41 @@ type Broker struct {
 	// take every drone), so a publish touches only matching subscribers.
 	index  map[string]map[string]map[*subscription]struct{}
 	closed bool
+
+	counts counters
+}
+
+// counters are what the broker's clients missed, for Stats.
+type counters struct {
+	skipped [2]atomic.Int64 // events dropped on StreamLogs, StreamTelemetry
+	resyncs atomic.Int64    // resync messages sent
+}
+
+// Stats counts what the broker's clients missed.
+type Stats struct {
+	Clients int
+	// Skipped counts the events dropped on the streams that report drops
+	// with skipped markers (logs, telemetry), by stream.
+	Skipped map[string]int64
+	// Resyncs counts the resync messages sent for drops on the state
+	// streams.
+	Resyncs int64
+}
+
+// skippedIndex indexes counters.skipped by stream: StreamLogs or
+// StreamTelemetry, the streams that are not state streams.
+func skippedIndex(stream string) int {
+	if stream == StreamTelemetry {
+		return 1
+	}
+	return 0
+}
+
+// Stats returns the broker's counts so far.
+func (b *Broker) Stats() Stats {
+	return Stats{Clients: b.Clients(), Resyncs: b.counts.resyncs.Load(), Skipped: map[string]int64{
+		StreamLogs: b.counts.skipped[0].Load(), StreamTelemetry: b.counts.skipped[1].Load(),
+	}}
 }
 
 type subscription struct {
@@ -251,6 +286,7 @@ type client struct {
 	skipped map[*subscription]int64 // drops whose skipped marker is not queued yet
 	resync  map[*subscription]bool  // a resync is owed
 	refused []Message               // error messages for refused subscribes, to send at once
+	counts  *counters               // the broker's; nil for none
 
 	// subs is touched only by the client's reader goroutine, and by remove
 	// once that goroutine has stopped.
@@ -388,6 +424,9 @@ func (c *client) drop(s *subscription) {
 	c.dropped++
 	if !stateStreams[s.stream] {
 		c.skipped[s]++
+		if c.counts != nil {
+			c.counts.skipped[skippedIndex(s.stream)].Add(1)
+		}
 		return
 	}
 	c.resync[s] = true
@@ -434,6 +473,9 @@ func (c *client) takeResyncs() []Message {
 		if s.active.Load() {
 			resyncs = append(resyncs, Message{Type: TypeResync, Sub: s.id, Stream: s.stream})
 		}
+	}
+	if c.counts != nil {
+		c.counts.resyncs.Add(int64(len(resyncs) - errs))
 	}
 	clear(c.resync)
 	slices.SortFunc(resyncs[errs:], func(a, b Message) int { return cmp.Compare(a.Sub, b.Sub) })
@@ -491,6 +533,7 @@ func (b *Broker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return // Accept has already written the error response
 	}
 	c := newClient(conn, b.cfg.ClientBuffer)
+	c.counts = &b.counts
 	if !b.add(c) {
 		_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
 		return

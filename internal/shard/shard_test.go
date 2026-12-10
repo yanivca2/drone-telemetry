@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -302,6 +304,47 @@ func TestDropTotalsReachTheView(t *testing.T) {
 	if v, _ := s.View("drn-0001"); v.Dropped == nil || v.Dropped.Levels["DEBUG"] != 7 {
 		t.Fatalf("view drops = %+v", v.Dropped)
 	}
+	// The agents' drops count what the totals grew by; a level no agent
+	// reports (ingest turns it away) is not counted.
+	b = batchOf("drn-0001", bootA, 1, nil, nil)
+	b.Dropped = map[string]int64{"DEBUG": 9, "ERROR": 1, "TRACE": 5}
+	route(t, s, b)
+	drain(t, s, 2)
+	want := map[string]int64{"DEBUG": 9, "INFO": 0, "WARN": 0, "ERROR": 1, "CRITICAL": 0, "UNKNOWN": 0}
+	if got := s.Stats().AgentDrops; !maps.Equal(got, want) {
+		t.Fatalf("agent drops = %v, want %v", got, want)
+	}
+	if got := DropLevels(); !slices.Equal(got, []string{"DEBUG", "INFO", "WARN", "ERROR", "CRITICAL", "UNKNOWN"}) {
+		t.Fatalf("drop levels = %v", got)
+	}
+}
+
+// Each batch's processing time is reported, and each worker's inbox depth
+// can be read.
+func TestProcessTimesAndInboxDepths(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{gate: make(chan struct{})}
+	var times atomic.Int64
+	s := New(Config{Count: 2, Inbox: 4, StaleAfter: 30 * time.Second, Sink: rec, Publisher: rec, Clock: testutil.NewFakeClock(t0),
+		ProcessTime: func(time.Duration) { times.Add(1) }})
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	if got := s.InboxDepths(); !slices.Equal(got, []int{0, 0}) {
+		t.Fatalf("depths = %v", got)
+	}
+	// The worker takes the first batch and waits in the sink; two more queue.
+	w := shardOf("drn-0001", 2)
+	for i := range int64(3) {
+		route(t, s, batchOf("drn-0001", bootA, i, []item{{i, 0}}, nil))
+		if i == 0 {
+			testutil.Eventually(t, 5*time.Second, func() bool { return len(s.workers[w].inbox) == 0 })
+		}
+	}
+	if got := s.InboxDepths(); got[w] != 2 || got[1-w] != 0 {
+		t.Fatalf("depths = %v, want 2 in worker %d", got, w)
+	}
+	close(rec.gate)
+	drain(t, s, 3)
+	testutil.Eventually(t, 5*time.Second, func() bool { return times.Load() == 3 })
 }
 
 func TestEachDroneBelongsToOneWorker(t *testing.T) {

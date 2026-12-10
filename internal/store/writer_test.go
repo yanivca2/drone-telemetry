@@ -336,3 +336,50 @@ func TestWriterCloseWithoutStart(t *testing.T) {
 		t.Fatalf("Close = %v, want the queued row reported", err)
 	}
 }
+
+// Lag is the age of the oldest row held, by its receive time: queued, or in
+// the flush under way, and zero once none is (db_write_lag_seconds; /readyz).
+func TestWriterLagIsTheOldestHeldRowsAge(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 9, 10, 31, 0, 0, time.UTC)
+	clk := testutil.NewFakeClock(now)
+	w := NewWriter(nil, WriterConfig{FlushInterval: time.Hour, FlushRows: 100, QueueRows: 100, Clock: clk})
+	if tl, ll := w.Lags(); w.Lag() != 0 || tl != 0 || ll != 0 {
+		t.Fatal("an empty writer lags")
+	}
+	received := func(seq int64, level string, ago time.Duration) LogRow {
+		r := testLog(seq, level)
+		r.ReceivedAt = now.Add(-ago)
+		return r
+	}
+	w.AddLog(received(0, contract.LevelInfo, 3*time.Second))
+	w.AddLog(received(1, contract.LevelWarn, 2*time.Second))
+	f := testFrame(0)
+	f.ReceivedAt = now.Add(-time.Second)
+	w.AddTelemetry(f)
+	if tl, ll := w.Lags(); ll != 3*time.Second || tl != time.Second || w.Lag() != 3*time.Second {
+		t.Fatalf("lags = %v / %v, Lag %v, want 3s / 1s, 3s", ll, tl, w.Lag())
+	}
+
+	// Taken by a flush, the rows still count; a newer row queued meanwhile
+	// does not make the lag smaller.
+	high, low := w.logs.take()
+	w.AddLog(received(2, contract.LevelError, 0))
+	clk.Advance(time.Second)
+	if _, lag := w.Lags(); lag != 4*time.Second {
+		t.Fatalf("lag with the rows in flight = %v, want 4s", lag)
+	}
+	w.logs.mu.Lock()
+	w.logs.putBackLocked(high, low)
+	w.logs.mu.Unlock()
+	if _, lag := w.Lags(); lag != 4*time.Second {
+		t.Fatalf("lag with the rows put back = %v, want 4s", lag)
+	}
+
+	// A row whose receive time is ahead of the writer's clock lags by nothing.
+	ahead := NewWriter(nil, WriterConfig{FlushInterval: time.Hour, FlushRows: 100, QueueRows: 100, Clock: clk})
+	ahead.AddLog(received(0, contract.LevelInfo, -time.Minute))
+	if lag := ahead.Lag(); lag != 0 {
+		t.Fatalf("lag of a row from the future = %v, want 0", lag)
+	}
+}

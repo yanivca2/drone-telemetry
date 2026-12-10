@@ -13,6 +13,9 @@ type DecodedBatch struct {
 	// InvalidItems counts logs, telemetry frames and command reports that were
 	// dropped because they were malformed or lacked a required field.
 	InvalidItems int
+	// InvalidLogs, InvalidFrames and InvalidReports count the invalid items
+	// of each kind among InvalidItems; the rest are invalid drop counts.
+	InvalidLogs, InvalidFrames, InvalidReports int
 	// ItemErrors describes the first few invalid items, for logging.
 	ItemErrors []error
 	// ClockAhead and ClockTooOld count the logs and telemetry frames the
@@ -102,6 +105,7 @@ func DecodeBatch(data []byte) (DecodedBatch, error) {
 	}
 	for i, raw := range wire.Logs {
 		if l, err := decodeLog(raw); err != nil {
+			out.InvalidLogs++
 			invalid("logs", i, err)
 		} else {
 			out.Logs = append(out.Logs, l)
@@ -109,6 +113,7 @@ func DecodeBatch(data []byte) (DecodedBatch, error) {
 	}
 	for i, raw := range wire.Telemetry {
 		if f, err := decodeFrame(raw); err != nil {
+			out.InvalidFrames++
 			invalid("telemetry", i, err)
 		} else {
 			out.Telemetry = append(out.Telemetry, f)
@@ -116,6 +121,7 @@ func DecodeBatch(data []byte) (DecodedBatch, error) {
 	}
 	for i, raw := range wire.CommandReports {
 		if r, err := decodeReport(raw); err != nil {
+			out.InvalidReports++
 			invalid("command_reports", i, err)
 		} else {
 			out.CommandReports = append(out.CommandReports, r)

@@ -98,6 +98,9 @@ func TestDecodeBatchDropsInvalidItemsAndKeepsTheRest(t *testing.T) {
 			if got.InvalidItems != 1 || len(got.ItemErrors) != 1 || !strings.Contains(got.ItemErrors[0].Error(), tt.wantErr) {
 				t.Fatalf("invalid=%d errors=%v, want 1 error containing %q", got.InvalidItems, got.ItemErrors, tt.wantErr)
 			}
+			if byKind := [3]int{got.InvalidLogs, got.InvalidFrames, got.InvalidReports}; byKind != [3]int{len(tt.logs), len(tt.frames), len(tt.reports)} {
+				t.Fatalf("invalid logs, frames, reports = %v", byKind)
+			}
 			if len(got.Logs) != 1 || len(got.Telemetry) != 1 || len(got.CommandReports) != 1 {
 				t.Fatalf("kept %d logs, %d frames, %d reports; want the valid one of each",
 					len(got.Logs), len(got.Telemetry), len(got.CommandReports))

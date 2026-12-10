@@ -115,11 +115,12 @@ type Service struct {
 }
 
 // statusOrder indexes Service.moved.
-var statusOrder = [...]Status{StatusDelivered, StatusCompleted, StatusFailed, StatusTimedOut}
+var statusOrder = [...]Status{StatusPending, StatusDelivered, StatusCompleted, StatusFailed, StatusTimedOut}
 
 // Stats counts what the service did to commands since it started.
 type Stats struct {
-	// Moved counts transitions by the status reached.
+	// Moved counts transitions by the status reached, and the commands
+	// created (StatusPending); a repeated create is not counted again.
 	Moved map[Status]int64
 	// LateResults counts reports that came after their command ended
 	// (command_late_results_total); Repeats those that repeated what had
@@ -188,9 +189,12 @@ func newID() string { return uuid.Must(uuid.NewV7()).String() }
 // repeated state harmlessly.
 func (s *Service) Create(ctx context.Context, droneID string, t Type, p Params, key string) (Command, error) {
 	c := Command{ID: s.newID(), DroneID: droneID, Type: t, Params: p, Status: StatusPending, IdempotencyKey: key}
-	stored, _, err := s.cfg.Store.Create(ctx, c, s.cfg.Timeout)
+	stored, created, err := s.cfg.Store.Create(ctx, c, s.cfg.Timeout)
 	if err != nil {
 		return Command{}, err
+	}
+	if created {
+		s.count(StatusPending)
 	}
 	s.wake(droneID)
 	s.publish(&stored)
