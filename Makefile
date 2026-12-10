@@ -139,10 +139,14 @@ demo: ## Start afresh with the demo seed, wait until ready, and print the URLs a
 images: ## Build the stack's Docker images without starting them
 	$(COMPOSE) build
 
-# ---- Placeholders --------------------------------------------------------
+# ---- End-to-end ----------------------------------------------------------
 
-# Every [E2E] task adds its drill here, so one command runs them all.
-e2e: web-deps ## End-to-end drills: start the stack afresh and check the seed, then the smoke, ingest, control, presence, alerts, commands, metrics, backpressure and flaky-fleet (2 min) drills and browser tests (a 2-minute log storm)
+# The end-to-end drills, in order: every [E2E] task adds its drill here, so one
+# command runs them all. seed.sh starts the stack afresh (make reset up) and
+# smoke.sh checks it; the rest run against it. $(1) is QUICK (1 shortens the
+# backpressure outage to 20 s and the flaky fleet to 1 minute) and $(2) the
+# flaky drill's own settings, such as FLAKY_MINUTES.
+define RUN_DRILLS
 	tests/e2e/seed.sh
 	tests/e2e/smoke.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/ingest.sh
@@ -151,43 +155,32 @@ e2e: web-deps ## End-to-end drills: start the stack afresh and check the seed, t
 	COMPOSE="$(COMPOSE)" tests/e2e/alerts.sh
 	tests/e2e/commands.sh
 	tests/e2e/metrics.sh
-	COMPOSE="$(COMPOSE)" tests/e2e/backpressure.sh
-	COMPOSE="$(COMPOSE)" FLAKY_MINUTES=2 tests/e2e/flaky.sh
+	COMPOSE="$(COMPOSE)" QUICK="$(1)" tests/e2e/backpressure.sh
+	COMPOSE="$(COMPOSE)" QUICK="$(1)" $(2) tests/e2e/flaky.sh
+endef
+
+# The browser tests, after the drills: STORM_SECONDS is the log storm's length.
+define RUN_BROWSER
 	pnpm --dir $(WEB) exec playwright install chromium
-	STORM_SECONDS=120 QUIET_SAMPLES=3 pnpm --dir $(WEB) e2e
+	STORM_SECONDS=$(1) QUIET_SAMPLES=3 pnpm --dir $(WEB) e2e
+endef
+
+e2e: web-deps ## End-to-end drills: start the stack afresh and check the seed, then the smoke, ingest, control, presence, alerts, commands, metrics, backpressure and flaky-fleet (2 min) drills and browser tests (a 2-minute log storm)
+	$(call RUN_DRILLS,,FLAKY_MINUTES=2)
+	$(call RUN_BROWSER,120)
 
 # The drills alone, at full length (the flaky fleet runs 10 minutes), for the
-# nightly CI run (.github/workflows/nightly.yml). Like make e2e it starts afresh
-# with the seed drill (make reset up). No browser tests.
+# nightly CI run (.github/workflows/nightly.yml). No browser tests.
 e2e-nightly: ## The end-to-end drills at full length (a 10-minute flaky fleet), without the browser tests, as the nightly CI runs them
-	tests/e2e/seed.sh
-	tests/e2e/smoke.sh
-	COMPOSE="$(COMPOSE)" tests/e2e/ingest.sh
-	tests/e2e/control.sh
-	tests/e2e/presence.sh
-	COMPOSE="$(COMPOSE)" tests/e2e/alerts.sh
-	tests/e2e/commands.sh
-	tests/e2e/metrics.sh
-	COMPOSE="$(COMPOSE)" tests/e2e/backpressure.sh
-	COMPOSE="$(COMPOSE)" FLAKY_MINUTES=10 tests/e2e/flaky.sh
+	$(call RUN_DRILLS,,FLAKY_MINUTES=10)
 
 # The same drills, with a 20 s outage in the backpressure drill: quicker, but
 # too short to fill the low ring at its default size, so DEBUG shedding is
 # reported, not required. The browser's log storm runs 30 s. Use it while
 # iterating; make e2e is the real check.
 e2e-quick: web-deps ## The e2e drills with a short (20 s) server outage, a 1-minute flaky fleet and a 30 s log storm, for local iteration
-	tests/e2e/seed.sh
-	tests/e2e/smoke.sh
-	COMPOSE="$(COMPOSE)" tests/e2e/ingest.sh
-	tests/e2e/control.sh
-	tests/e2e/presence.sh
-	COMPOSE="$(COMPOSE)" tests/e2e/alerts.sh
-	tests/e2e/commands.sh
-	tests/e2e/metrics.sh
-	COMPOSE="$(COMPOSE)" QUICK=1 tests/e2e/backpressure.sh
-	COMPOSE="$(COMPOSE)" QUICK=1 tests/e2e/flaky.sh
-	pnpm --dir $(WEB) exec playwright install chromium
-	STORM_SECONDS=30 QUIET_SAMPLES=3 pnpm --dir $(WEB) e2e
+	$(call RUN_DRILLS,1)
+	$(call RUN_BROWSER,30)
 
 # Only the named drills and browser specs, against the stack that is already
 # up (it does not run make up): for changes that touch part of the running
