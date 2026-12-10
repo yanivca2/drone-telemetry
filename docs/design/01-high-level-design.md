@@ -263,7 +263,9 @@ Four containers start with one command, `docker compose up --build`. Health chec
 | `NEXT_PUBLIC_FLEET_RECONCILE_MS` | web | `5000` | How long the drone list may hold a different number of drones than the fleet summary's total before it reloads |
 | `NEXT_PUBLIC_ALERT_FADE_MS` | web | `5000` | How long a resolved alert stays in the alert feed, fading out |
 | `NEXT_PUBLIC_CHART_RELOAD_MS` / `NEXT_PUBLIC_CHART_GAP_MIN_MS` / `NEXT_PUBLIC_CHART_LIVE_FRAMES` | web | `60000` / `30000` / `4000` | The Inspector chart: how often the 6 h and 24 h ranges reload their history; the shortest silence drawn as a gap (a gap is also at least three buckets); the live frames kept for the 15 min and 1 h ranges |
-| `HEALTH_CHECK_INTERVAL` | server | `2s` | How often `/readyz` pings the database, each ping allowed as long; no answer, or the writer's flushes failing or backed up, reports degraded |
+| `HEALTH_CHECK_INTERVAL` | server | `2s` | How often `/readyz` pings the database, each ping allowed as long; no answer, the writer's flushes failing or backed up, or a shard worker on one message for longer than this, reports degraded |
+| `DB_WRITE_LAG_MAX` | server | `10s` | How long the oldest row the database writer holds may have waited before `/readyz` reports degraded |
+| `PPROF_ADDR` | server | `:6060` | The debug port serving `pprof`, not published outside Docker; empty for none |
 | `NEXT_PUBLIC_HEALTH_POLL_MS` | web | `5000` | How often the dashboard asks `/readyz`, for its "Live data may be delayed" banner |
 | `NEXT_PUBLIC_LOG_RATE_WINDOW_S` / `NEXT_PUBLIC_LOG_RATE_SKIPPING_S` | web | `5` / `3` | The live log view: skipping is continuous when skipped markers came in at least this many of the last window's seconds; the view then shows one rate line instead of "lines skipped" dividers |
 

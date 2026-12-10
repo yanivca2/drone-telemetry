@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 var shippedRules = filepath.Join("..", "..", "deploy", "alerts.yaml")
 
 func testConfig() Config {
-	cfg, err := loadConfig(config.FromMap(map[string]string{"HTTP_ADDR": "127.0.0.1:0", "ALERT_RULES_FILE": shippedRules, "SEED": "false"}))
+	cfg, err := loadConfig(config.FromMap(map[string]string{"HTTP_ADDR": "127.0.0.1:0", "PPROF_ADDR": "127.0.0.1:0", "ALERT_RULES_FILE": shippedRules, "SEED": "false"}))
 	if err != nil {
 		panic(err)
 	}
@@ -216,6 +216,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.CommandSweep != time.Second ||
 		cfg.RollupInterval != time.Minute || cfg.RollupWindow != 3*time.Minute || cfg.RollupRetention != 7*24*time.Hour ||
 		cfg.EventRetention != 30*24*time.Hour || cfg.EventInterval != 24*time.Hour ||
+		cfg.HealthInterval != 2*time.Second || cfg.WriteLagMax != 10*time.Second || cfg.PprofAddr != ":6060" ||
 		!cfg.Seed || cfg.SimSeed != 42 || cfg.DroneCount != 1000 || cfg.DroneIDOffset != 0 || cfg.KernelLogRate != 1 ||
 		strings.Join(cfg.WarningAtStart, ",") != "drn-0007,drn-0013,drn-0021" {
 		t.Fatalf("defaults = %+v", cfg)
@@ -378,4 +379,54 @@ func TestAcknowledgeAgreesWithTheFeedAndTheSummary(t *testing.T) {
 	if acked.Status != alerts.StatusAcknowledged || len(feed.Alerts) != 2 || sum.OpenAlerts != 2 || sum.UnacknowledgedAlerts != 1 || unacked != 1 {
 		t.Fatalf("acked %+v, feed %+v, summary %+v", acked, feed.Alerts, sum)
 	}
+}
+
+// heldSink holds the shard worker in its first log write until released.
+type heldSink struct {
+	discardSink
+	held chan struct{}
+}
+
+func (s heldSink) Log(string, string, *contract.LogEntry, time.Time) { <-s.held }
+
+// /readyz degrades when the writer's oldest row has waited longer than
+// DB_WRITE_LAG_MAX, and when a shard worker is on one message longer than
+// HEALTH_CHECK_INTERVAL; neither holds on an idle server.
+func TestReadyChecks(t *testing.T) {
+	cfg := testConfig()
+	cfg.WriteLagMax, cfg.HealthInterval = 10*time.Second, 20*time.Millisecond
+	now := time.Now()
+	writer := store.NewWriter(nil, store.WriterConfig{FlushInterval: time.Hour, FlushRows: 10, QueueRows: 10, Clock: testutil.NewFakeClock(now)})
+	sink := heldSink{held: make(chan struct{})}
+	shards := shard.New(shard.Config{Count: 1, Inbox: 4, StaleAfter: cfg.StaleAfter, Sink: sink, Publisher: stream.New(stream.Config{})})
+	t.Cleanup(func() { _ = shards.Close(context.Background()) })
+	failed := func() []string {
+		var out []string
+		for _, c := range readyChecks(cfg, writer, shards) {
+			if c.Failed() {
+				out = append(out, c.Reason)
+			}
+		}
+		return out
+	}
+	if got := failed(); len(got) != 0 {
+		t.Fatalf("idle server fails %v", got)
+	}
+
+	row := store.TelemetryRow{DroneID: "drn-0001", BootID: "6f1c1f5e-0000-4000-8000-000000000001", ReceivedAt: now.Add(-11 * time.Second),
+		TelemetryFrame: contract.TelemetryFrame{Timestamp: contract.NewTimestamp(now), Status: contract.StatusIdle}}
+	writer.AddTelemetry(row)
+	body, _ := exampleBatch()
+	b, err := contract.DecodeBatch([]byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := shards.Route(&b); err != nil {
+		t.Fatal(err)
+	}
+	testutil.Eventually(t, 5*time.Second, func() bool {
+		return strings.Join(failed(), ",") == ReasonWritesLagging+","+ReasonShardsStalled
+	})
+	close(sink.held)
+	testutil.Eventually(t, 5*time.Second, func() bool { return strings.Join(failed(), ",") == ReasonWritesLagging })
 }

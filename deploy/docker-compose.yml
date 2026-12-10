@@ -70,6 +70,8 @@ services:
       API_DB_TIMEOUT: ${API_DB_TIMEOUT:-5s}
       API_LOG_LIMIT_MAX: ${API_LOG_LIMIT_MAX:-1000}
       HEALTH_CHECK_INTERVAL: ${HEALTH_CHECK_INTERVAL:-2s}
+      DB_WRITE_LAG_MAX: ${DB_WRITE_LAG_MAX:-10s}
+      PPROF_ADDR: ${PPROF_ADDR:-:6060}
       ALERT_RULES_FILE: ${ALERT_RULES_FILE:-/config/alerts.yaml}
       ALERT_PUBLISH_INTERVAL: ${ALERT_PUBLISH_INTERVAL:-5s}
       COMMAND_TIMEOUT: ${COMMAND_TIMEOUT:-30s}
@@ -93,8 +95,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    # Only 8080: the pprof debug port (PPROF_ADDR) stays inside Docker.
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+      # Ready, not merely alive: a degraded server (database unreachable,
+      # writes failing, backed up or lagging, a shard worker stalled) answers
+      # 503 and, after the retries, shows as unhealthy.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
       interval: 2s
       timeout: 3s
       retries: 30

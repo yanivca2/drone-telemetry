@@ -605,7 +605,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Prometheus metrics at `/metrics` with the full list from the server design (ingest, shards, writer, presence, alerts, commands, WebSocket), plus the agents' reported drop counts.
 
   *Done when:* every listed metric appears after a minute of traffic. *Commit:* `feat(obs): Prometheus metrics`
-- [ ] **E13.2 Health, logs and profiling**
+- [x] **E13.2 Health, logs and profiling**
 
   `/healthz` and `/readyz` (database, shards, writer lag) drive the Compose health checks. Logs are structured JSON from `log/slog`. `pprof` listens on `:6060`, which is not published outside Docker.
 

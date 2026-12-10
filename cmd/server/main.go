@@ -82,7 +82,9 @@ type Config struct {
 	APIPageSize       int             // API_PAGE_SIZE: drones per page of GET /api/drones
 	APIDBTimeout      time.Duration   // API_DB_TIMEOUT: time allowed for a dashboard request's database query
 	APILogLimitMax    int             // API_LOG_LIMIT_MAX: the largest page GET /api/logs returns
-	HealthInterval    time.Duration   // HEALTH_CHECK_INTERVAL: how often /readyz's database check pings, and how long a ping may take
+	HealthInterval    time.Duration   // HEALTH_CHECK_INTERVAL: how often /readyz's database check pings, and how long a ping may take; also how long a shard worker may be on one message
+	WriteLagMax       time.Duration   // DB_WRITE_LAG_MAX: the oldest row the database writer holds may wait this long before /readyz reports degraded
+	PprofAddr         string          // PPROF_ADDR: the debug port serving pprof; empty for none
 	WSAllowedOrigins  []string        // WS_ALLOWED_ORIGINS: browser origins allowed on /ws
 	AlertRulesFile    string          // ALERT_RULES_FILE: the alert rules (alerts.yaml)
 	AlertPublish      time.Duration   // ALERT_PUBLISH_INTERVAL: least time between two published updates of one open alert
@@ -150,6 +152,8 @@ func loadConfig(env *config.Env) (Config, error) {
 		APIDBTimeout:      env.Duration("API_DB_TIMEOUT", api.DefaultDBTimeout),
 		APILogLimitMax:    env.Int("API_LOG_LIMIT_MAX", api.DefaultLogLimitMax, 1),
 		HealthInterval:    env.Duration("HEALTH_CHECK_INTERVAL", obs.DefaultHealthInterval),
+		WriteLagMax:       env.Duration("DB_WRITE_LAG_MAX", DefaultWriteLagMax),
+		PprofAddr:         env.String("PPROF_ADDR", obs.DefaultPprofAddr),
 		WSAllowedOrigins:  env.List("WS_ALLOWED_ORIGINS", []string{"localhost:3000", "127.0.0.1:3000"}),
 		AlertRulesFile:    env.String("ALERT_RULES_FILE", "/config/alerts.yaml"),
 		AlertPublish:      env.Duration("ALERT_PUBLISH_INTERVAL", shard.DefaultAlertPublishInterval),
@@ -228,7 +232,25 @@ func runUntilSignal(logger *slog.Logger, cfg Config) error {
 const (
 	ReasonWritesFailing  = "database writes failing"
 	ReasonWritesBackedUp = "database writes backed up"
+	ReasonWritesLagging  = "database writes lagging"
+	ReasonShardsStalled  = "shard workers stalled"
 )
+
+// readyChecks are /readyz's conditions besides the database's ping: the
+// writer's flushes failing, backed up or lagging over WriteLagMax, and a
+// shard worker on one message for longer than HealthInterval.
+func readyChecks(cfg Config, writer *store.Writer, shards *shard.Shards) []obs.Check {
+	return []obs.Check{
+		{Reason: ReasonWritesFailing, Failed: writer.Failing},
+		{Reason: ReasonWritesBackedUp, Failed: writer.Full},
+		{Reason: ReasonWritesLagging, Failed: func() bool { return writer.Lag() > cfg.WriteLagMax }},
+		{Reason: ReasonShardsStalled, Failed: func() bool { return shards.Stalled(cfg.HealthInterval) }},
+	}
+}
+
+// DefaultWriteLagMax is DB_WRITE_LAG_MAX's default: rows wait a flush
+// interval (200 ms) and a write in the normal course of things.
+const DefaultWriteLagMax = 10 * time.Second
 
 // newHandler wires the server's routes: ingest hands batches to shards,
 // and writesBackedUp tells it when the database writer is full; the
@@ -442,6 +464,19 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.HTTPAddr, err)
 	}
+	// The profiler has a port of its own, which Compose does not publish.
+	if cfg.PprofAddr != "" {
+		var debugLn net.Listener
+		if debugLn, err = lc.Listen(ctx, "tcp", cfg.PprofAddr); err != nil {
+			_ = ln.Close()
+			return fmt.Errorf("listen on %s: %w", cfg.PprofAddr, err)
+		}
+		debug := &http.Server{Handler: obs.DebugHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: cfg.IdleTimeout}
+		debugDone := make(chan struct{})
+		go func() { _ = debug.Serve(debugLn); close(debugDone) }()
+		defer func() { _ = debug.Close(); <-debugDone }()
+		logger.Info("pprof listening", "addr", debugLn.Addr().String())
+	}
 	db = apiDB{
 		area: func(ctx context.Context, b store.Box) ([]string, error) { return store.DronesInBox(ctx, pool, b) },
 		seedInfo: func(ctx context.Context) (store.SeedInfo, bool, error) {
@@ -489,10 +524,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	}()
 	health := obs.NewHealth(obs.HealthConfig{
 		Ping: pinger.Ping, Interval: cfg.HealthInterval, Ready: ready.Load, Logger: logger,
-		Checks: []obs.Check{
-			{Reason: ReasonWritesFailing, Failed: writer.Failing},
-			{Reason: ReasonWritesBackedUp, Failed: writer.Full},
-		},
+		Checks: readyChecks(cfg, writer, shards),
 	})
 	healthCtx, stopHealth := context.WithCancel(ctx)
 	healthDone := make(chan struct{})

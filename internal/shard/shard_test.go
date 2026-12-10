@@ -319,6 +319,26 @@ func TestDropTotalsReachTheView(t *testing.T) {
 	}
 }
 
+// A worker held on one message longer than the allowance is stalled; once
+// it moves on, it is not.
+func TestAWorkerHeldOnOneBatchIsStalled(t *testing.T) {
+	t.Parallel()
+	rec := &recorder{gate: make(chan struct{})}
+	s := New(Config{Count: 2, Inbox: 4, StaleAfter: 30 * time.Second, Sink: rec, Publisher: rec, Clock: testutil.NewFakeClock(t0)})
+	t.Cleanup(func() { _ = s.Close(context.Background()) })
+	if s.Stalled(0) {
+		t.Fatal("idle workers stalled")
+	}
+	route(t, s, batchOf("drn-0001", bootA, 0, []item{{0, 0}}, nil)) // the worker waits in the sink
+	testutil.Eventually(t, 5*time.Second, func() bool { return s.Stalled(10 * time.Millisecond) })
+	if s.Stalled(time.Hour) {
+		t.Fatal("stalled within the allowance")
+	}
+	close(rec.gate)
+	drain(t, s, 1)
+	testutil.Eventually(t, 5*time.Second, func() bool { return !s.Stalled(0) })
+}
+
 // Each batch's processing time is reported, and each worker's inbox depth
 // can be read.
 func TestProcessTimesAndInboxDepths(t *testing.T) {

@@ -369,9 +369,12 @@ type Shards struct {
 }
 
 type worker struct {
-	s      *Shards
-	inbox  chan message
-	drones map[string]*drone
+	s     *Shards
+	inbox chan message
+	// busySince is when the worker took the message or tick it is on, in
+	// Unix nanoseconds by the real clock; zero while it waits for one.
+	busySince atomic.Int64
+	drones    map[string]*drone
 	// open is an immutable snapshot of the worker's drones' open alerts,
 	// for readers outside it; rebuilt when alertsChanged is set.
 	open          atomic.Pointer[[]alerts.Alert]
@@ -711,6 +714,19 @@ func (s *Shards) InboxDepths() []int {
 	return depths
 }
 
+// Stalled reports whether a worker has been on one message (or one tick of
+// its row writes or presence sweep) for longer than
+// after, by the real clock: a batch takes a worker microseconds, so one that
+// takes that long is stuck, and its drones' state with it (/readyz).
+func (s *Shards) Stalled(after time.Duration) bool {
+	for _, w := range s.workers {
+		if since := w.busySince.Load(); since != 0 && time.Since(time.Unix(0, since)) > after {
+			return true
+		}
+	}
+	return false
+}
+
 // countDrops counts a level's growth in the agents' drop totals; levels
 // ingest does not let through are never reported.
 func (s *Shards) countDrops(level string, by int64) {
@@ -773,22 +789,28 @@ func (w *worker) run() {
 				w.writeLatest(time.Time{}) // shutting down: everything not written yet
 				return
 			}
+			start := time.Now()
+			w.busySince.Store(start.UnixNano())
 			if m.do != nil {
 				m.do(w)
 			} else {
-				start := time.Now()
 				w.process(m)
 				if w.s.cfg.ProcessTime != nil {
 					w.s.cfg.ProcessTime(time.Since(start))
 				}
 			}
 			w.refreshOpen()
+			w.busySince.Store(0)
 		case <-ticker.C():
+			w.busySince.Store(time.Now().UnixNano())
 			now := w.s.cfg.Clock.Now()
 			w.writeLatest(now)
 			w.publishHeldAlerts(now)
+			w.busySince.Store(0)
 		case <-sweep.C():
+			w.busySince.Store(time.Now().UnixNano())
 			w.sweep(w.s.cfg.Clock.Now())
+			w.busySince.Store(0)
 		}
 	}
 }

@@ -145,10 +145,46 @@ func TestRunFailsWhenTheAddressIsTaken(t *testing.T) {
 	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil {
 		t.Fatal("run succeeded on a taken address")
 	}
+	// The debug port too.
+	cfg.HTTPAddr, cfg.PprofAddr = "127.0.0.1:0", ln.Addr().String()
+	if err := run(t.Context(), slog.New(slog.DiscardHandler), cfg); err == nil || !strings.Contains(err.Error(), cfg.PprofAddr) {
+		t.Fatalf("run on a taken debug address = %v", err)
+	}
+}
+
+// pprof is served on the debug port only, and not at all without one.
+func TestPprofListensOnTheDebugPortOnly(t *testing.T) {
+	addr, logs, _ := startLogged(t, dbConfig(t))
+	m := regexp.MustCompile(`"msg":"pprof listening","addr":"([^"]+)"`).FindStringSubmatch(logs.String())
+	if m == nil {
+		t.Fatalf("no pprof address logged:\n%s", logs.String())
+	}
+	status := func(url string) int {
+		resp, err := http.Get(url) //nolint:noctx // a test against a local server
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := status("http://" + m[1] + "/debug/pprof/goroutine?debug=1"); got != http.StatusOK {
+		t.Fatalf("debug port = %d", got)
+	}
+	if got := status(addr + "/debug/pprof/"); got != http.StatusNotFound {
+		t.Fatalf("public port /debug/pprof/ = %d, want 404", got)
+	}
+
+	cfg := dbConfig(t)
+	cfg.PprofAddr = ""
+	_, logs, _ = startLogged(t, cfg)
+	if strings.Contains(logs.String(), "pprof listening") {
+		t.Fatal("pprof listening without PPROF_ADDR")
+	}
 }
 
 func TestMainExitsCleanlyOnSIGTERM(t *testing.T) {
 	t.Setenv("HTTP_ADDR", "127.0.0.1:0")
+	t.Setenv("PPROF_ADDR", "127.0.0.1:0")
 	t.Setenv("ALERT_RULES_FILE", shippedRules)
 	t.Setenv("SEED", "false")
 	t.Setenv("DATABASE_URL", pgtest.NewDatabase(t))
