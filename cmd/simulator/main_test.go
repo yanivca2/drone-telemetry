@@ -58,7 +58,7 @@ func TestLoadConfig(t *testing.T) {
 		cfg.SocketDir != "/tmp/kernel" || cfg.RestartDelay != time.Second ||
 		cfg.StopTimeout != 5*time.Second || cfg.ReconnectMin != 100*time.Millisecond || cfg.ReconnectMax != 5*time.Second ||
 		cfg.LogLevel != "info" || cfg.SimSeed != 42 || cfg.DroneCount != 1000 || cfg.DroneIDOffset != 0 ||
-		cfg.CKernelDrones != nil || cfg.KernelLogRate != 5 || cfg.ControlAddr != ":9090" ||
+		cfg.CKernelDrones != nil || cfg.KernelLogRate != 1 || cfg.ControlAddr != ":9090" ||
 		cfg.RingHigh != 50000 || cfg.RingLow != 10000 || cfg.RingTelemetry != 600 || cfg.RingLowDebugPct != 80 ||
 		cfg.BatchMaxItems != 500 || cfg.BatchMaxBytes != 256<<10 || cfg.BatchMaxWait != time.Second ||
 		cfg.RetryBackoffBase != 250*time.Millisecond || cfg.RetryBackoffMax != 30*time.Second ||
@@ -118,8 +118,8 @@ func TestLoadConfig(t *testing.T) {
 func TestGeneratorCommandDefaultsToTodaysMockgenCommand(t *testing.T) {
 	const sock = "/tmp/kernel/drn-0001.sock"
 	for env, want := range map[string][]string{
-		"":                            {"mockgen", "--rate", "5", sock},
-		"MOCKGEN_PATH=/opt/my gen/mg": {"/opt/my gen/mg", "--rate", "5", sock}, // a path with a space stays one argument
+		"":                            {"mockgen", "--rate", "1", sock},
+		"MOCKGEN_PATH=/opt/my gen/mg": {"/opt/my gen/mg", "--rate", "1", sock}, // a path with a space stays one argument
 	} {
 		vars := map[string]string{}
 		if k, v, ok := strings.Cut(env, "="); ok {

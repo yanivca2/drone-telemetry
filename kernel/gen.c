@@ -104,8 +104,9 @@ const struct gen_template *gen_templates(uint8_t level, size_t *count) {
 
 #define LEVELS (KERNEL_LOG_CRITICAL + 1)
 
-/* Mostly DEBUG and INFO, some WARN, rare ERROR and CRITICAL. */
-static const uint16_t normal_weights[LEVELS] = {500, 350, 100, 40, 10};
+/* Mostly DEBUG and INFO, some WARN, rare ERROR (3 in 1,000: one per about
+ * 5.5 minutes at 1 event a second), and CRITICAL only in error episodes. */
+static const uint16_t normal_weights[LEVELS] = {500, 397, 100, 3, 0};
 /* A failing subsystem: errors, with a quarter of them critical. */
 static const uint16_t error_weights[LEVELS] = {0, 0, 0, 750, 250};
 

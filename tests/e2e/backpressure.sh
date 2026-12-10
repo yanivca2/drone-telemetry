@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Backpressure drill (E4.6): stop the server for 60 s while one drone's C
-# kernel generator storms (log rate x50), then start the server again.
+# kernel generator storms (log rate x250), then start the server again.
 # Checks that:
 #   - the stormed drone sheds DEBUG logs, and counts each drop;
 #   - every ERROR and CRITICAL log of every drone arrives (the server
 #     answered 2xx), with none dropped and none left behind;
 #   - the simulator's memory stays flat during the outage (the rings are bounded).
 #
-# Why the storm is renewed every 10 s: one burst lasts 10 s at 50 x 5 events/s,
-# about 2,500 records. In the generators' usual level mix about 95% are DEBUG,
-# INFO or WARN, so one burst puts about 2,400 entries in the low ring, far
+# Why the storm is renewed every 10 s: one burst lasts 10 s at 250 x 1 event/s,
+# about 2,500 records. In the generators' usual level mix over 99% are DEBUG,
+# INFO or WARN, so one burst puts about 2,500 entries in the low ring, far
 # from the 8,000 (80% of 10,000) at which it starts refusing DEBUG. Renewing
 # the burst for the whole outage (about 15,000 records) fills it with the
 # default ring sizes, so the drill shows shedding as configured for real.

@@ -360,7 +360,7 @@ func (f *Fleet) Revive(id string) (DroneInfo, error) {
 }
 
 // Burst starts a 10 s log storm on a running drone's kernel: its kernel log
-// rate goes up 50 times. A drone that is not running, or whose kernel is not
+// rate goes up 250 times. A drone that is not running, or whose kernel is not
 // up yet, is ErrDroneState.
 func (f *Fleet) Burst(id string) (DroneInfo, error) {
 	d, ok := f.byID[id]

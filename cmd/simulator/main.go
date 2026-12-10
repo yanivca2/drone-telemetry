@@ -130,7 +130,7 @@ func loadConfig(env *config.Env) (Config, error) {
 		mixErr = fmt.Errorf("FLEET_MIX: %w", mixErr)
 	}
 	var rateErr error
-	if cfg.KernelLogRate, rateErr = simulator.ParseKernelLogRate(env.String("KERNEL_LOG_RATE", "5/s")); rateErr != nil {
+	if cfg.KernelLogRate, rateErr = simulator.ParseKernelLogRate(env.String("KERNEL_LOG_RATE", "1/s")); rateErr != nil {
 		rateErr = fmt.Errorf("KERNEL_LOG_RATE: %w", rateErr)
 	}
 	err := errors.Join(env.Err(), cmdErr, cErr, mixErr, rateErr)

@@ -105,7 +105,7 @@ func TestSourceStormTakesEffectAtOnce(t *testing.T) {
 	r, _ := src.Open(t.Context())
 	defer func() { _ = r.Close() }()
 	readRecords(t, r, 1)
-	src.SetMode(ModeStorm) // 0.5/s: still slow, but due at once after the switch
+	src.SetMode(ModeStorm) // 2.5/s: still slow, but due at once after the switch
 	src.SetMode(ModeStorm) // a second switch before the first is seen is harmless
 	done := make(chan struct{})
 	go func() {

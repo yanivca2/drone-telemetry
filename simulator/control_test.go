@@ -304,7 +304,7 @@ func expectStorm(t *testing.T, h *controlHarness, id string) {
 	testutil.Eventually(t, 10*time.Second, func() bool { return logged(h.list(t)[id]) > 0 })
 	start := logged(h.list(t)[id])
 	time.Sleep(time.Second)
-	calm := logged(h.list(t)[id]) - start // about 5 at 5/s
+	calm := logged(h.list(t)[id]) - start // about 1 at 1/s
 
 	var info DroneInfo
 	if code := h.call(t, http.MethodPost, "/control/drones/"+id+"/burst", &info); code != http.StatusOK || info.State != StateRunning {
@@ -312,7 +312,7 @@ func expectStorm(t *testing.T, h *controlHarness, id string) {
 	}
 	start = logged(h.list(t)[id])
 	time.Sleep(time.Second)
-	if storm := logged(h.list(t)[id]) - start; storm < 50 || storm < 5*calm { // about 250 at 250/s
+	if storm := logged(h.list(t)[id]) - start; storm < 20 || storm < 5*calm { // about 50 at 50/s
 		t.Fatalf("%d logs in 1 s of storm, %d in the second before it", storm, calm)
 	}
 	if c := h.list(t)[id].Counters; c.Levels[contract.LevelDebug].Logged == 0 {

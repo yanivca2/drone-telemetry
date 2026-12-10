@@ -8,7 +8,7 @@
  * Creates the Unix domain socket at <socket-path> (replacing a stale file)
  * and listens on it, as a kernel exposing its log would. The drone's agent
  * connects to it; while one is connected, the generator writes records to it
- * at --rate events per second on average (default 5), with a realistic level
+ * at --rate events per second on average (default 1), with a realistic level
  * mix and message templates (gen.h). When the agent disconnects, it waits for
  * the next one. --seed fixes the randomness; without it the generator seeds
  * from the clock and its process ID. A stale socket file nobody serves is

@@ -29,10 +29,10 @@
 
 #include "kernel_log.h"
 
-#define GEN_DEFAULT_RATE 5.0     /* events per second (KERNEL_LOG_RATE) */
+#define GEN_DEFAULT_RATE 1.0     /* events per second (KERNEL_LOG_RATE) */
 #define GEN_MIN_RATE 0.01        /* --rate bounds, before mode factors */
 #define GEN_MAX_RATE 1000.0
-#define GEN_STORM_RATE_FACTOR 50 /* a log storm multiplies the rate by 50 ... */
+#define GEN_STORM_RATE_FACTOR 250 /* a log storm multiplies the rate by 250 ... */
 #define GEN_STORM_NS (10ULL * 1000 * 1000 * 1000)        /* ... for 10 s */
 #define GEN_ERROR_RATE_FACTOR 2
 #define GEN_ERROR_EPISODE_NS (5ULL * 1000 * 1000 * 1000) /* 5 s */

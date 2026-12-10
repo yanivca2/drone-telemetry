@@ -109,7 +109,7 @@ static void count_levels(struct gen *g, uint64_t now, int n, int counts[KERNEL_L
     }
 }
 
-TEST(normal_mix_is_mostly_debug_and_info_with_rare_errors) {
+TEST(normal_mix_is_mostly_debug_and_info_with_rare_errors_and_no_critical) {
     struct gen g;
     gen_init(&g, 7, 5);
     int c[KERNEL_LOG_CRITICAL + 1];
@@ -125,7 +125,7 @@ TEST(normal_mix_is_mostly_debug_and_info_with_rare_errors) {
     }
     CHECK(c[KERNEL_LOG_DEBUG] + c[KERNEL_LOG_INFO] > n * 8 / 10);
     CHECK(c[KERNEL_LOG_ERROR] + c[KERNEL_LOG_CRITICAL] < n / 10);
-    CHECK(c[KERNEL_LOG_CRITICAL] > 0);
+    CHECK(c[KERNEL_LOG_CRITICAL] == 0); /* only in error episodes */
 }
 
 TEST(records_fill_every_field_and_zero_the_rest) {

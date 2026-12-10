@@ -84,9 +84,9 @@ drone's C kernel generator through `POST /control/drones/{id}/burst`, renewing
 the storm every 10 s. Then it starts the server again and waits for the
 backlog.
 
-**Why the storm is renewed.** One burst lasts 10 s at 50 times the normal
-5 events/s: about 2,500 records. In the generators' usual level mix about 95%
-are DEBUG, INFO or WARN, so one burst puts about 2,400 entries in the
+**Why the storm is renewed.** One burst lasts 10 s at 250 times the normal
+1 event/s: about 2,500 records. In the generators' usual level mix over 99%
+are DEBUG, INFO or WARN, so one burst puts about 2,500 entries in the
 low-priority ring, far from the 8,000 (80% of its 10,000 entries) at which it
 starts refusing DEBUG. Renewing the burst for the whole outage (about 15,000
 records) fills the ring at its default size, so the drill shows shedding as
@@ -109,13 +109,14 @@ passes.
 `web/e2e/logstorm.drill.spec.ts` opens the Fleet Dashboard, whose live log
 view tails the whole fleet, and storms 20 drones (drn-0101 to drn-0120, which
 no other drill uses) through `POST /control/drones/{id}/burst` every 10 s (a
-refused burst fails the drill). The view sends more than the fleet-wide
-stream's cap of `WS_LOG_RATE` (200) lines a second, even at its default of
-WARN and up, so the view skips continuously: instead of "lines skipped"
+refused burst fails the drill). At the view's default of WARN and up, the
+fleet alone sends about 100 lines a second, half the fleet-wide stream's cap
+of `WS_LOG_RATE` (200); the storm adds about 500, so the view skips
+continuously: instead of "lines skipped"
 dividers it shows one line, "Live rate ~N lines/s, showing 200/s", and the
 drill requires it at every check during the storm.
 
-The drill warms up for 30 s, which fills the 5,000-line ring. Then it leaves
+The drill warms up for 30 s, storming, which fills the 5,000-line ring. Then it leaves
 for the not-found page in-app, through the top bar's search, and takes a
 baseline there. It comes back, storms for `STORM_SECONDS` (300 by default,
 120 in `make e2e`, 30 in `make e2e-quick`), and takes `QUIET_SAMPLES`

@@ -18,8 +18,8 @@ import (
 
 // Rates and modes, as in kernel/gen.h.
 const (
-	DefaultRate       = 5.0 // events per second (KERNEL_LOG_RATE)
-	stormRateFactor   = 50
+	DefaultRate       = 1.0 // events per second (KERNEL_LOG_RATE)
+	stormRateFactor   = 250
 	stormDuration     = 10 * time.Second
 	errorRateFactor   = 2
 	errorEpisode      = 5 * time.Second
@@ -35,7 +35,7 @@ type Mode int
 const (
 	ModeNormal Mode = iota // the usual mix at the configured rate
 	ModeError              // an error episode: ERROR and CRITICAL in one flow, at twice the rate
-	ModeStorm              // a log storm: the usual mix at 50 times the rate
+	ModeStorm              // a log storm: the usual mix at 250 times the rate
 )
 
 // rng is splitmix64, as gen_rng in kernel/gen.c.
@@ -119,8 +119,8 @@ var templates = [...][]template{
 
 // Level mixes in parts per thousand, indexed by level.
 var (
-	normalWeights = [...]uint32{500, 350, 100, 40, 10} // mostly DEBUG and INFO
-	errorWeights  = [...]uint32{0, 0, 0, 750, 250}     // a failing subsystem
+	normalWeights = [...]uint32{500, 397, 100, 3, 0} // mostly DEBUG and INFO; CRITICAL only in error episodes
+	errorWeights  = [...]uint32{0, 0, 0, 750, 250}   // a failing subsystem
 )
 
 // Generator makes kernel records. It is not safe for concurrent use.

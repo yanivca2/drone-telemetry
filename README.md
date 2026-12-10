@@ -63,7 +63,7 @@ The simulator's control API listens on http://localhost:9090 (reachable from thi
 curl localhost:9090/control/drones                      # every drone's state, boot_id and counters
 curl -X POST localhost:9090/control/drones/drn-0005/kill    # stop a drone: its traffic stops
 curl -X POST localhost:9090/control/drones/drn-0005/revive  # restart it, with a new boot_id
-curl -X POST localhost:9090/control/drones/drn-0005/burst   # a 10 s log storm: its kernel logs 50 times faster
+curl -X POST localhost:9090/control/drones/drn-0005/burst   # a 10 s log storm: its kernel logs 250 times faster
 curl -X POST localhost:9090/control/drones/drn-0005/scenario -d '{"scenario": "anomalous"}'  # breach episodes from about 10 s on
 ```
 
@@ -111,7 +111,7 @@ go generate ./agent/kernelabi               # regenerate the decoder's layout fr
 kernel/build/$(uname -s)/mockgen [--rate <events/s>] [--seed <n>] <socket-path>
 ```
 
-`--rate` is the average number of events per second (default 5) and `--seed` fixes the randomness, so a seed replays the same levels, messages and flows. `mockgen --golden <n> --seed <s> <file>` writes n records to a file without a socket and prints the JSON they must decode to; `kernel/testdata/records.bin` and `records.json` come from it. Single characters on stdin switch the mode: `n` normal, `e` a 5 s error episode (ERROR and CRITICAL only, in one flow), `s` a 10 s log storm (50 times the rate), `q` quit. Closing stdin leaves the mode as it is. To watch the messages, start the generator in one terminal and connect to its socket from another, then type `e` and Enter in the first for an error burst:
+`--rate` is the average number of events per second (default 1) and `--seed` fixes the randomness, so a seed replays the same levels, messages and flows. `mockgen --golden <n> --seed <s> <file>` writes n records to a file without a socket and prints the JSON they must decode to; `kernel/testdata/records.bin` and `records.json` come from it. Single characters on stdin switch the mode: `n` normal, `e` a 5 s error episode (ERROR and CRITICAL only, in one flow), `s` a 10 s log storm (50 times the rate), `q` quit. Closing stdin leaves the mode as it is. To watch the messages, start the generator in one terminal and connect to its socket from another, then type `e` and Enter in the first for an error burst:
 
 ```sh
 kernel/build/$(uname -s)/mockgen /tmp/k.sock                          # terminal 1
@@ -120,7 +120,7 @@ nc -U /tmp/k.sock | LC_ALL=C tr -c '[:print:]' '\n' | grep -E '.{6,}'  # termina
 
 After changing `kernel_log.h` (and the layout checks in it and in `kernel/tests`, which pin our own header's layout), run both regenerate commands above and commit the results. The agent's decoder reads the record layout only from the generated `agent/kernelabi/layout_gen.go`, so it needs no code change, and tests fail while either output is stale. Generating needs cgo (a C compiler); building the agent does not.
 
-The simulator starts each drone's generator from `KERNEL_GEN_CMD`, a command template in which `{socket}` becomes the drone's socket path and `{rate}` the `KERNEL_LOG_RATE` in events per second (`deploy/.env` sets `mockgen --rate {rate} {socket}`). It runs without a shell, split on whitespace with no quoting, and must contain `{socket}`; without `{rate}` the generator keeps its own rate. `KERNEL_LOG_RATE` (default `5/s`) also sets the Go emitter's rate. If `KERNEL_GEN_CMD` is unset, the command is `$MOCKGEN_PATH --rate {rate} {socket}` (`MOCKGEN_PATH` defaults to `mockgen` and may contain spaces); when `KERNEL_GEN_CMD` is set, `MOCKGEN_PATH` is ignored. A different generator only needs this setting, as long as it serves the socket and writes `struct kernel_log` records; a different header also needs the regenerate commands above.
+The simulator starts each drone's generator from `KERNEL_GEN_CMD`, a command template in which `{socket}` becomes the drone's socket path and `{rate}` the `KERNEL_LOG_RATE` in events per second (`deploy/.env` sets `mockgen --rate {rate} {socket}`). It runs without a shell, split on whitespace with no quoting, and must contain `{socket}`; without `{rate}` the generator keeps its own rate. `KERNEL_LOG_RATE` (default `1/s`) also sets the Go emitter's rate. If `KERNEL_GEN_CMD` is unset, the command is `$MOCKGEN_PATH --rate {rate} {socket}` (`MOCKGEN_PATH` defaults to `mockgen` and may contain spaces); when `KERNEL_GEN_CMD` is set, `MOCKGEN_PATH` is ignored. A different generator only needs this setting, as long as it serves the socket and writes `struct kernel_log` records; a different header also needs the regenerate commands above.
 
 By default (`C_KERNEL_DRONES=all`) every drone runs the C generator. Set `C_KERNEL_DRONES` to a number, for example `5` in the untracked `deploy/.env.local`, for a lighter run: the first that many drones use C and the rest use the Go emitter in `simulator/kernelgen`, a port of `kernel/gen.c` that writes byte-identical records into an in-memory pipe the agent decodes the same way. At `0` no generator process runs. If you change the generator's templates, level mix or random number streams, change `simulator/kernelgen` to match: its test compares it with `kernel/testdata/records.bin`.
 

@@ -2,12 +2,13 @@ import { expect, test } from "@playwright/test";
 
 // The log storm drill in the browser (E7.5). The Fleet Dashboard's live log
 // view tails the whole fleet while drones storm through the simulator's
-// control API (log rate x50 for 10 s, renewed every 10 s). The fleet-wide
-// stream is capped at WS_LOG_RATE lines a second, so the view, at its
-// default of WARN and up, gets a steady flood and skips continuously: it
-// shows its rate line all storm long, not "lines skipped" dividers. It must
-// stay responsive and keep a
-// bounded number of rows in the DOM, and its memory must not grow:
+// control API (log rate x250 for 10 s, renewed every 10 s). The fleet-wide
+// stream is capped at WS_LOG_RATE lines a second. The fleet alone sends the
+// view, at its default of WARN and up, about half that; with the storm it is
+// about three times the cap, so the view gets a steady flood and skips
+// continuously: it shows its rate line all storm long, not "lines skipped"
+// dividers. It must stay responsive and keep a bounded number of rows in the
+// DOM, and its memory must not grow:
 //
 // - After the storm, the JavaScript heap, event listeners and DOM nodes are
 //   sampled after a forced garbage collection once a minute. The plateau is
@@ -33,7 +34,7 @@ const control = process.env.CONTROL_URL ?? "http://localhost:9090";
 const stormSeconds = Number(process.env.STORM_SECONDS ?? 300);
 // Drones no other drill kills or watches (they use drn-0001 to drn-0042).
 const stormDrones = Array.from({ length: 20 }, (_, i) => `drn-${String(i + 101).padStart(4, "0")}`);
-const warmupSeconds = 30; // 5,000 lines at 200 a second fill the ring in 25 s
+const warmupSeconds = 30; // storming, 5,000 lines at 200 a second fill the ring in 25 s
 const maxRows = 60; // the visible rows plus overscan, as in the component test
 const quietSamples = Math.max(3, Number(process.env.QUIET_SAMPLES ?? 10));
 const maxRiseBytes = 3 * 2 ** 20; // the final heap over the plateau
@@ -206,11 +207,14 @@ test("the live log view stays responsive with flat memory through a log storm", 
   };
 
   // Warm up: storm already, and let the ring fill before taking the baseline.
-  await storm();
-  await page.waitForTimeout(warmupSeconds * 1000);
+  for (let s = 0; s < warmupSeconds; s += 10) {
+    await storm();
+    await page.waitForTimeout(10_000);
+  }
   // The baseline, then back to the dashboard for the storm.
   const before = await leave();
   await back();
+  await storm();
   // Back, the view reloads: its rate line shows after a few seconds of skipping.
   await expect(page.getByText(/^Live rate ~/)).toBeVisible({ timeout: 15_000 });
   const start = await heap();

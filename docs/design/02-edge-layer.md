@@ -180,7 +180,7 @@ Every drone runs one of three scenarios, and any drone can switch scenario at ru
 | Anomalous | Every 2–4 min (start to start), one breach episode, the first about 10 s after the drone turns anomalous: motor temperature climbs to \~95 °C over 30 s, holds for 60 s, then cools over 30 s (only in the air). Other episodes: battery sag (the reading dips to \~12 % for a minute; only with at least 40 % real charge, so it clears) or weak signal (\~-110 dBm for a minute). Each episode adds a burst of kernel ERROR logs (the generator's `e`). Episodes come from their own seeded stream, so a drone flies the same whatever its scenario | An alert opens, keeps updating instead of duplicating, can be acknowledged, then resolves by itself |
 | Flaky network | A chaos layer around the HTTP client: drops 20% of sends, sends 10% of batches twice, holds 15% back and sends them after the next batch, and delays command collection by 0–40 s. Every 3–6 min it goes silent for 20–40 s, then reconnects with its backlog | Duplicates ignored; out-of-order frames stored but not applied; drone goes Offline, then back Online; some commands Time Out |
 
-**Log storm.** Separately from scenarios, a burst toggle multiplies one drone's kernel log rate by 50 for 10 s. It shows the backpressure rule at work: DEBUG is shed while every `ERROR` and `CRITICAL` arrives.
+**Log storm.** Separately from scenarios, a burst toggle multiplies one drone's kernel log rate by 250 for 10 s. It shows the backpressure rule at work: DEBUG is shed while every `ERROR` and `CRITICAL` arrives.
 
 All randomness comes from a seeded generator (`SIM_SEED`), so a test run can replay the exact same sequence of failures.
 
@@ -208,7 +208,7 @@ Every setting is an environment variable with a CLI flag of the same name, and t
 | `DRONE_ID_OFFSET` | `0` | Drones are numbered from `DRONE_ID_OFFSET`+1 (`drn-0001` by default), so several simulators can run side by side |
 | `FLEET_MIX` | `nominal=85,anomalous=10,flaky=5` | Scenario shares in % |
 | `C_KERNEL_DRONES` | `all` | Drones fed by the real C generator: `all` or a number; with a number, the rest use the Go emitter |
-| `KERNEL_LOG_RATE` | `5/s` | Average kernel events per drone |
+| `KERNEL_LOG_RATE` | `1/s` | Average kernel events per drone |
 | `TELEMETRY_INTERVAL` | `1s` | Default reporting interval |
 | `BATCH_MAX_ITEMS` / `BATCH_MAX_BYTES` / `BATCH_MAX_WAIT` | `500` / `256KB` / `1s` | Flush rules |
 | `RING_HIGH` / `RING_LOW` / `RING_TELEMETRY` | `50000` / `10000` / `600` | Ring sizes |

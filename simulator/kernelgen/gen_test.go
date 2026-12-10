@@ -112,14 +112,14 @@ func TestModes(t *testing.T) {
 		t.Fatalf("after 5 s: mode %d, flow left %d", m, g.flowLeft)
 	}
 
-	// A storm replaces an episode and multiplies the rate by 50 for 10 s.
+	// A storm replaces an episode and multiplies the rate by 250 for 10 s.
 	g.SetMode(ModeError, 7*time.Second)
 	g.SetMode(ModeStorm, 7*time.Second)
 	if g.flowLeft != 0 || g.ModeAt(16*time.Second) != ModeStorm {
 		t.Fatalf("storm: flow left %d, mode %d", g.flowLeft, g.mode)
 	}
-	if d := meanInterval(g, 8*time.Second); d < 1600*time.Microsecond || d > 2400*time.Microsecond {
-		t.Fatalf("mean interval in a storm = %v, want about 2ms", d)
+	if d := meanInterval(g, 8*time.Second); d < 320*time.Microsecond || d > 480*time.Microsecond {
+		t.Fatalf("mean interval in a storm = %v, want about 400µs", d)
 	}
 	// Normal ends it early.
 	g.SetMode(ModeNormal, 9*time.Second)

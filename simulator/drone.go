@@ -170,7 +170,7 @@ var ErrNoGenerator = errors.New("kernel generator is not running")
 // character on its stdin ("s", "e"), the Go emitter switches mode. Each
 // fails with ErrNoGenerator while a C generator is not running.
 type KernelControl struct {
-	// Storm starts a 10 s log storm: the log rate goes up 50 times.
+	// Storm starts a 10 s log storm: the log rate goes up 250 times.
 	Storm func() error
 	// ErrorEpisode starts a 5 s burst of ERROR and CRITICAL logs in one
 	// flow, as a breach episode brings.
