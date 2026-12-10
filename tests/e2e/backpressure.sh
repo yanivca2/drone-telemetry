@@ -30,6 +30,9 @@ quick=${QUICK:-}
 outage=${OUTAGE_SECONDS:-$([ -n "$quick" ] && echo 20 || echo 60)}
 drain=${DRAIN_SECONDS:-90}         # retries back off up to 30 s, then send the backlog
 settle=${SETTLE_SECONDS:-30}       # then each drone must show an empty high ring with nothing in flight
+# A flaky drone (E11.1 chaos layer) may be in a 20–40 s silence and then back
+# off up to RETRY_BACKOFF_MAX (30 s) before it resends, so it gets longer.
+flaky_settle=${FLAKY_SETTLE_SECONDS:-120}
 # MEM_GROWTH_MAX_MB is the allowed rise of the simulator's memory during the
 # outage. By default 64 MiB for the storming drone and the process, plus
 # 0.1 MiB per drone: in 60 s each drone buffers about 60 frames and 300 logs,
@@ -127,10 +130,16 @@ done
 status='.drones[] | .counters as $c |
   "\(.drone_id) \($c.buffered_high == 0 and $c.in_flight == 0) \(all(("ERROR", "CRITICAL");
     ($c.levels[.].dropped // 0) == 0 and ($c.levels[.].logged // 0) == ($c.levels[.].sent // 0)))"'
-say "waiting up to ${settle}s for each drone's high-priority ring and in-flight batch to be empty"
+say "waiting up to ${settle}s (${flaky_settle}s for flaky drones) for each drone's high-priority ring and in-flight batch to be empty"
 total=$(drones | jq '.drones | length')
 checked=" "
-deadline=$((SECONDS + settle))
+start=$SECONDS
+# missing <all|steady>: the drones not yet seen quiet; steady leaves out flaky ones.
+missing() {
+  jq -r --arg checked "$checked" --arg which "$1" '.drones[]
+    | select(($checked | contains(" " + .drone_id + " ")) | not)
+    | select($which == "all" or .scenario != "flaky") | .drone_id' <<<"$snapshot" | tr '\n' ' '
+}
 while [ "$(wc -w <<<"$checked")" -lt "$total" ]; do
   snapshot=$(drones)
   while read -r id quiet arrived; do
@@ -142,8 +151,11 @@ while [ "$(wc -w <<<"$checked")" -lt "$total" ]; do
       [ "$id" = "$drone" ] && d=$(jq -c --arg d "$id" '.drones[] | select(.drone_id == $d)' <<<"$snapshot")
     fi
   done < <(jq -r "$status" <<<"$snapshot")
-  if [ "$SECONDS" -ge "$deadline" ]; then
-    fail "within ${settle}s only these drones were seen with nothing high-priority buffered or in flight:$checked"
+  if [ $((SECONDS - start)) -ge "$settle" ] && [ -n "$(missing steady)" ]; then
+    fail "within ${settle}s these drones were never seen with nothing high-priority buffered or in flight: $(missing steady)"
+  fi
+  if [ $((SECONDS - start)) -ge "$flaky_settle" ]; then
+    fail "within ${flaky_settle}s these flaky drones were never seen with nothing high-priority buffered or in flight: $(missing all)"
   fi
   sleep 0.5
 done

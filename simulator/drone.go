@@ -4,8 +4,9 @@
 // the agent connects to, or the Go emitter (package kernelgen), which writes
 // byte-identical records into an in-memory pipe the agent reads.
 //
-// Each drone runs a scenario: nominal, or anomalous, with breach episodes
-// (see Fleet.SetScenario). The flaky scenario's chaos comes later.
+// Each drone runs a scenario: nominal; anomalous, with breach episodes; or
+// flaky, behind a chaos layer that makes its network unreliable (see
+// Fleet.SetScenario).
 package simulator
 
 import (

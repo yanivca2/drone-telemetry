@@ -100,7 +100,7 @@ high-priority ring and in-flight batch are empty, and requires that in that
 snapshot every ERROR and CRITICAL logged was sent and none was dropped.
 
 Settings: `DRONE` (default `drn-0003`), `QUICK`, `OUTAGE_SECONDS` (60, or 20 with `QUICK=1`), `DRAIN_SECONDS`
-(90), `SETTLE_SECONDS` (30), `MEM_GROWTH_MAX_MB` (64 plus 0.1 per drone: 164 for 1,000 drones), `CONTROL_URL`,
+(90), `SETTLE_SECONDS` (30), `FLAKY_SETTLE_SECONDS` (120: a flaky drone can be silent for 40 s, then back off 30 s), `MEM_GROWTH_MAX_MB` (64 plus 0.1 per drone: 164 for 1,000 drones), `CONTROL_URL`,
 `SERVER_ADDR` and `COMPOSE`, the stack's compose command, which `make e2e`
 passes.
 

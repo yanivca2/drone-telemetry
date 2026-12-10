@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"drone-telemetry/agent"
+	"drone-telemetry/internal/clock"
 	"drone-telemetry/simulator/model"
 )
 
@@ -118,6 +119,9 @@ type fleetDrone struct {
 	revives  int
 	scenario string
 	sensors  *modelSensors // the drone model, which lives as long as the fleet
+	// chaos is the drone's network: its agent's HTTP transport, which the
+	// flaky scenario turns on. It lives as long as the fleet.
+	chaos *chaosTransport
 }
 
 // DroneInfo is a drone's state as the control API lists it.
@@ -144,6 +148,9 @@ type DroneCounters struct {
 	Dropped       int64 `json:"dropped"`
 	UnknownLevels int64 `json:"unknown_levels"`
 	Revives       int   `json:"revives"`
+	// Chaos counts the faults the flaky scenario's network has caused, over
+	// the fleet's life.
+	Chaos ChaosCounters `json:"chaos"`
 	// Buffered is how many logs and frames wait to be sent; BufferedHigh,
 	// how many of them are high-priority logs (ERROR, CRITICAL, UNKNOWN).
 	// InFlight is how many of them are in the batch being posted. All three,
@@ -174,6 +181,10 @@ func NewFleet(cfg FleetConfig, logger *slog.Logger) (*Fleet, error) {
 	}
 	f := &Fleet{cfg: cfg, logger: logger, byID: make(map[string]*fleetDrone, cfg.Count)}
 	client := newFleetClient(cfg.Count)
+	clk := cfg.Drone.Agent.Clock
+	if clk == nil {
+		clk = clock.Real()
+	}
 	cDrones := cfg.CDrones()
 	ready := newReadyCounter(cfg.Count, cfg.OnReady)
 	ids := make([]string, cfg.Count)
@@ -191,7 +202,8 @@ func NewFleet(cfg FleetConfig, logger *slog.Logger) (*Fleet, error) {
 	for i, id := range ids {
 		d := &fleetDrone{cfg: cfg.Drone, state: StateRunning}
 		d.cfg.Agent.DroneID = id
-		d.cfg.Agent.HTTPClient = client
+		d.chaos = newChaosTransport(client.Transport, clk, d.cfg.Seed, id)
+		d.cfg.Agent.HTTPClient = &http.Client{Transport: d.chaos}
 		d.sensors = newModelSensors(model.New(id, d.cfg.Seed))
 		// Each breach episode brings a burst of kernel ERROR logs.
 		d.sensors.onEpisode = func(model.Episode) {
@@ -219,6 +231,7 @@ func NewFleet(cfg FleetConfig, logger *slog.Logger) (*Fleet, error) {
 func (d *fleetDrone) setScenario(scenario string) {
 	d.scenario = scenario
 	d.sensors.setAnomalous(scenario == ScenarioAnomalous)
+	d.chaos.setOn(scenario == ScenarioFlaky)
 }
 
 // SetScenario switches a drone to another scenario, whatever its state; a
@@ -244,8 +257,8 @@ func (f *Fleet) SetScenario(id, scenario string) (DroneInfo, error) {
 
 // Run runs every drone until ctx is done. Starts are spread evenly over the
 // first telemetry interval, so the fleet does not send in lockstep. All
-// drones share one HTTP client whose pool keeps three idle connections per
-// drone. If a drone stops with an error, the whole fleet stops and Run
+// drones share one HTTP transport whose pool keeps three idle connections per
+// drone, each behind its own chaos layer. If a drone stops with an error, the whole fleet stops and Run
 // returns the error. Run a fleet once.
 func (f *Fleet) Run(ctx context.Context) error {
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -414,7 +427,7 @@ func (d *fleetDrone) lockedInfo() DroneInfo {
 func (d *fleetDrone) info() DroneInfo {
 	i := DroneInfo{
 		DroneID: d.cfg.Agent.DroneID, State: d.state, Scenario: d.scenario, Kernel: "c",
-		Counters: DroneCounters{Revives: d.revives},
+		Counters: DroneCounters{Revives: d.revives, Chaos: d.chaos.Counters()},
 	}
 	i.FlightStatus, i.BatteryPct, i.HomeM = d.sensors.flight()
 	if d.cfg.GoKernel {

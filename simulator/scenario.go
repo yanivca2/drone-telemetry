@@ -17,8 +17,9 @@ const (
 	// ScenarioAnomalous: a breach episode every 2–4 min (overheat, battery
 	// sag or weak signal), each with a burst of kernel ERROR logs.
 	ScenarioAnomalous = "anomalous"
-	// ScenarioFlaky: a chaos layer around the agent's HTTP client. Until
-	// that layer exists (plan task E11.1), a flaky drone behaves nominally.
+	// ScenarioFlaky: a chaos layer around the agent's HTTP client drops,
+	// duplicates, reorders and delays sends, and goes silent now and then
+	// (see chaosTransport).
 	ScenarioFlaky = "flaky"
 )
 

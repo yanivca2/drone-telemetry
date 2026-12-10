@@ -67,7 +67,7 @@ curl -X POST localhost:9090/control/drones/drn-0005/burst   # a 10 s log storm: 
 curl -X POST localhost:9090/control/drones/drn-0005/scenario -d '{"scenario": "anomalous"}'  # breach episodes from about 10 s on
 ```
 
-Each drone runs a scenario: `nominal`, `anomalous` (a breach episode every 2–4 minutes: motor overheat, battery sag or weak signal, each with a burst of kernel ERROR logs) or `flaky` (nominal until the chaos layer arrives). `FLEET_MIX` in `deploy/.env` shares them out (default 85/10/5 %); `go run ./cmd/simulator --scenario=anomalous` runs every drone in one.
+Each drone runs a scenario: `nominal`, `anomalous` (a breach episode every 2–4 minutes: motor overheat, battery sag or weak signal, each with a burst of kernel ERROR logs) or `flaky` (a chaos layer around the drone's HTTP client drops 20% of sends, sends 10% of batches twice, holds 15% back until after the next batch, delays command collection by 0–40 s, and goes silent for 20–40 s every 3–6 minutes; the faults so far show under `counters.chaos` in `/control/drones`, and the same `SIM_SEED` replays the same faults). `FLEET_MIX` in `deploy/.env` shares them out (default 85/10/5 %); `go run ./cmd/simulator --scenario=anomalous` runs every drone in one.
 
 Shared settings live in `deploy/.env`. To override one on your machine, put it in `deploy/.env.local`, which git ignores; `make up` reads it after `deploy/.env`. A setting reaches a container only once `deploy/docker-compose.yml` passes it to that service under `environment:`; each task wires in the settings its service starts reading. For example, `POSTGRES_PORT=55432` moves PostgreSQL off port 5432 if that port is taken. Connect with `psql postgres://fleet:fleet@localhost:5432/fleet`.
 

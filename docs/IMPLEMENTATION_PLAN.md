@@ -531,7 +531,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As a reviewer, I turn on the flaky-network scenario, restart drones, the server and the database, and the system never stores duplicates, never opens a second alert for the same problem, never crashes, and recovers by itself.
 
-- [ ] **E11.1 Chaos layer**
+- [x] **E11.1 Chaos layer**
 
   A wrapper around the agent's HTTP client for flaky drones. It drops 20% of sends, sends 10% of batches twice, holds back 15% and sends them after the next batch, delays command collection by 0–40 s, and every 3–6 min goes silent for 20–40 s. Seeded by `SIM_SEED`. Selected by the flaky scenario.
 
