@@ -505,7 +505,9 @@ describe("LiveLogView", () => {
     );
     const { server } = installFakeLiveServer(WS);
     render(view());
-    await waitFor(() => expect(server.received).toHaveLength(1));
+    // It subscribes; the failed render then tears the view down, which may
+    // already have unsubscribed by the time this looks.
+    await waitFor(() => expect((server.received as { type: string }[]).some((m) => m.type === "subscribe")).toBe(true));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Something went wrong in the live log view.");
     expect(screen.getByRole("heading", { name: "Live logs" })).toBeInTheDocument();
