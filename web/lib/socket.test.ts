@@ -85,6 +85,18 @@ describe("LiveSocket", () => {
     expect(a.onEvent).toHaveBeenCalledOnce();
   });
 
+  test("remembers when the last message came, heartbeats included", async () => {
+    const { server, socket } = await start();
+    expect(socket.lastMessageAt).toBeUndefined();
+    const before = Date.now();
+    server.send({ type: "heartbeat", seq: 1 });
+    await vi.waitFor(() => expect(socket.lastMessageAt).toBeGreaterThanOrEqual(before));
+    const first = socket.lastMessageAt!;
+    await new Promise((r) => setTimeout(r, 5));
+    server.sendRaw("not json"); // a malformed message is still a message from the server
+    await vi.waitFor(() => expect(socket.lastMessageAt).toBeGreaterThan(first));
+  });
+
   test("a handler without skipped or resync callbacks is fine", async () => {
     const { server, socket } = await start();
     const onEvent = vi.fn();

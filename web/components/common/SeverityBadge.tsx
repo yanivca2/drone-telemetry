@@ -4,18 +4,20 @@ import { Badge } from "@/components/ui/badge";
 import type { Alert } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
+import { severityTint } from "./AlertTypeBadge";
+
 const view = {
-  CRITICAL: { label: "Critical", Icon: OctagonAlert, className: "text-status-critical" },
-  WARN: { label: "Warning", Icon: TriangleAlert, className: "text-status-warning" },
+  CRITICAL: { label: "Critical", Icon: OctagonAlert },
+  WARN: { label: "Warning", Icon: TriangleAlert },
 } satisfies Record<Alert["severity"], unknown>;
 
-/** An alert's severity: a label and an icon in its colour, never colour alone. */
-export function SeverityBadge({ severity }: { severity: Alert["severity"] }) {
-  const { label, Icon, className } = view[severity];
+/** An alert's severity: a word and an icon, tinted in its colour, never colour alone. */
+export function SeverityBadge({ severity, className }: { severity: Alert["severity"]; className?: string }) {
+  const { label, Icon } = view[severity];
   return (
-    <Badge variant="outline" className={cn("gap-1", className)}>
+    <Badge variant="outline" data-severity={severity} className={cn("gap-1 rounded-md", severityTint[severity], className)}>
       <Icon aria-hidden="true" />
-      <span className="text-foreground">{label}</span>
+      {label}
     </Badge>
   );
 }

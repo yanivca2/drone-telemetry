@@ -1,10 +1,8 @@
 "use client";
 
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowDown } from "lucide-react";
 import { type Ref, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { Button } from "@/components/ui/button";
 import type { LogEntry } from "@/lib/live";
 import type { LogBuffer } from "@/lib/logBuffer";
 import { type LogItem, isLine, isSkipped } from "@/lib/logFeed";
@@ -44,19 +42,35 @@ function lowerBound(view: View, id: number): number {
  * The items of a log buffer, oldest at the top: virtualised, so only the
  * rows on screen are in the DOM, and rendered at most once per animation
  * frame. match, if given, keeps only the lines it accepts (dividers always
- * show: skipped counts and notices). At the bottom it follows new lines. Scrolled up, or with focus on a
- * row, it holds still: it remembers the item at the top of the view and
- * keeps it there as lines arrive and old ones drop out, and offers "Jump to
- * latest". A click on a row shows all its fields in a side panel.
+ * show: skipped counts and notices). At the bottom it follows new lines.
+ * Scrolled up, or with focus on a row, it holds still: it remembers the
+ * item at the top of the view and keeps it there as lines arrive and old
+ * ones drop out. Scrolling up away from the bottom calls onScrollAway, so
+ * the panel can pause; jumpToLatest (the handle) follows again. Rows are
+ * rowHeight pixels tall; narrow rows wrap the message under the rest. A
+ * click on a message shows all its fields in a side panel.
  */
-export function LogTail({ buffer, match, ref }: { buffer: LogBuffer<LogItem>; match?: (line: LogEntry) => boolean; ref?: Ref<LogTailHandle> }) {
+export function LogTail({
+  buffer,
+  match,
+  ref,
+  rowHeight = LOG_ROW_HEIGHT,
+  narrow = false,
+  onScrollAway,
+}: {
+  buffer: LogBuffer<LogItem>;
+  match?: (line: LogEntry) => boolean;
+  ref?: Ref<LogTailHandle>;
+  rowHeight?: number;
+  narrow?: boolean;
+  onScrollAway?: () => void;
+}) {
   useBufferVersion(buffer); // renders once a frame when the buffer changed
   // The view follows the buffer as it is now, not as of the last frame: the
   // virtualiser can render the tail in between (on a scroll), after a clear.
   const current = buffer.version;
   const scroller = useRef<HTMLDivElement>(null);
   const atBottom = useRef(true);
-  const [following, setFollowing] = useState(true);
   /** The item at the top of the view, and how far it is scrolled past. */
   const anchor = useRef<{ id: number; offset: number } | null>(null);
   const [selected, setSelected] = useState<LogEntry | null>(null);
@@ -76,15 +90,15 @@ export function LogTail({ buffer, match, ref }: { buffer: LogBuffer<LogItem>; ma
   const rows = useVirtualizer({
     count: view.count,
     getScrollElement: () => scroller.current,
-    estimateSize: () => LOG_ROW_HEIGHT,
+    estimateSize: () => rowHeight,
     overscan: 10,
   });
 
   /** Records the item at the top of the view, for holding still. */
   const remember = (el: HTMLDivElement) => {
-    const index = Math.min(Math.floor(el.scrollTop / LOG_ROW_HEIGHT), view.count - 1);
+    const index = Math.min(Math.floor(el.scrollTop / rowHeight), view.count - 1);
     const item = view.at(index);
-    anchor.current = item ? { id: item.id, offset: el.scrollTop - index * LOG_ROW_HEIGHT } : null;
+    anchor.current = item ? { id: item.id, offset: el.scrollTop - index * rowHeight } : null;
   };
 
   // After each render, before the browser paints: follow the tail, or put
@@ -101,20 +115,20 @@ export function LogTail({ buffer, match, ref }: { buffer: LogBuffer<LogItem>; ma
       // Where the remembered item is now, or where it would be if it has
       // dropped out of the buffer or the filter.
       const index = lowerBound(view, at.id);
-      el.scrollTop = index * LOG_ROW_HEIGHT + (view.at(index)?.id === at.id ? at.offset : 0);
+      el.scrollTop = index * rowHeight + (view.at(index)?.id === at.id ? at.offset : 0);
     }
     remember(el);
   });
 
   const onScroll = () => {
     const el = scroller.current as HTMLDivElement;
-    atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - LOG_ROW_HEIGHT;
-    setFollowing(atBottom.current);
+    const was = atBottom.current;
+    atBottom.current = el.scrollTop + el.clientHeight >= el.scrollHeight - rowHeight;
+    if (was && !atBottom.current) onScrollAway?.();
     remember(el);
   };
   const jumpToLatest = useCallback(() => {
     atBottom.current = true;
-    setFollowing(true);
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, []);
@@ -127,42 +141,34 @@ export function LogTail({ buffer, match, ref }: { buffer: LogBuffer<LogItem>; ma
   };
 
   return (
-    <div className={cn("grid gap-3", selected && "lg:grid-cols-[minmax(0,1fr)_20rem]")}>
+    <div className={cn("grid", selected && "lg:grid-cols-[minmax(0,1fr)_20rem]")}>
       {view.count === 0 ? (
-        <p className="rounded-lg border p-6 text-center text-sm text-muted-foreground">{buffer.size === 0 ? "Waiting for log lines…" : "No lines match."}</p>
+        <p className="flex h-[360px] items-center justify-center p-6 text-center text-sm text-muted-foreground">{buffer.size === 0 ? "Waiting for log lines…" : "No lines match."}</p>
       ) : (
-        <div className="relative">
-          <div
-            ref={scroller}
-            onScroll={onScroll}
-            role="region"
-            aria-label="Log lines, scrollable"
-            tabIndex={0}
-            className="h-[min(50vh,32rem)] overflow-auto rounded-lg border bg-card font-mono text-xs text-card-foreground"
-          >
-            <ol aria-label="Log lines" className="relative w-full" style={{ height: rows.getTotalSize() }}>
-              {rows.getVirtualItems().map((row) => {
-                const item = view.at(row.index) as LogItem;
-                return (
-                  <li
-                    key={item.id}
-                    aria-setsize={view.count}
-                    aria-posinset={row.index + 1}
-                    className="absolute top-0 left-0 w-full"
-                    style={{ height: LOG_ROW_HEIGHT, transform: `translateY(${row.start}px)` }}
-                  >
-                    {isLine(item) ? <LogRow line={item} selected={selected?.id === item.id} onSelect={select} /> : isSkipped(item) ? <SkippedRow count={item.skipped} /> : <NoticeRow text={item.notice} />}
-                  </li>
-                );
-              })}
-            </ol>
-          </div>
-          {!following && (
-            <Button size="sm" variant="secondary" onClick={jumpToLatest} className="absolute right-4 bottom-3 shadow-md">
-              <ArrowDown aria-hidden="true" />
-              Jump to latest
-            </Button>
-          )}
+        <div
+          ref={scroller}
+          onScroll={onScroll}
+          role="region"
+          aria-label="Log lines, scrollable"
+          tabIndex={0}
+          className="h-[360px] overflow-auto bg-card py-1.5 font-mono text-xs text-card-foreground"
+        >
+          <ol aria-label="Log lines" className="relative w-full" style={{ height: rows.getTotalSize() }}>
+            {rows.getVirtualItems().map((row) => {
+              const item = view.at(row.index) as LogItem;
+              return (
+                <li key={item.id} aria-setsize={view.count} aria-posinset={row.index + 1} className="absolute top-0 left-0 w-full" style={{ height: rowHeight, transform: `translateY(${row.start}px)` }}>
+                  {isLine(item) ? (
+                    <LogRow line={item} selected={selected?.id === item.id} onSelect={select} narrow={narrow} />
+                  ) : isSkipped(item) ? (
+                    <SkippedRow count={item.skipped} />
+                  ) : (
+                    <NoticeRow text={item.notice} />
+                  )}
+                </li>
+              );
+            })}
+          </ol>
         </div>
       )}
       {selected && <LogDetails line={selected} onClose={close} />}

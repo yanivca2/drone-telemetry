@@ -1,7 +1,7 @@
 import type { StreamFilter } from "./socket";
 
-/** The log view's minimum level: All, Info, Warn or Critical. */
-export type MinLevel = "all" | "info" | "warn" | "critical";
+/** The log view's minimum level: All, Info+, Warn+ or Error+. */
+export type MinLevel = "all" | "info" | "warn" | "err";
 /** The log view's source filter: both, kernel only or agent only. */
 export type SourceFilter = "all" | "kernel" | "agent";
 
@@ -19,9 +19,9 @@ export type LogFilters = {
 
 export const minLevels: { level: MinLevel; label: string }[] = [
   { level: "all", label: "All" },
-  { level: "info", label: "Info" },
-  { level: "warn", label: "Warn" },
-  { level: "critical", label: "Critical" },
+  { level: "info", label: "Info+" },
+  { level: "warn", label: "Warn+" },
+  { level: "err", label: "Error+" },
 ];
 
 export const sources: { source: SourceFilter; label: string }[] = [
@@ -32,13 +32,13 @@ export const sources: { source: SourceFilter; label: string }[] = [
 
 /**
  * The levels each minimum keeps. All sends no severity, so DEBUG and UNKNOWN
- * lines come too; Critical keeps ERROR and CRITICAL.
+ * lines come too; Error+ keeps ERROR and CRITICAL.
  */
 const severities: Record<MinLevel, string[] | undefined> = {
   all: undefined,
   info: ["INFO", "WARN", "ERROR", "CRITICAL"],
   warn: ["WARN", "ERROR", "CRITICAL"],
-  critical: ["ERROR", "CRITICAL"],
+  err: ["ERROR", "CRITICAL"],
 };
 
 /**
@@ -48,9 +48,14 @@ const severities: Record<MinLevel, string[] | undefined> = {
  */
 export const defaultLevel = (oneDrone: boolean): MinLevel => (oneDrone ? "all" : "warn");
 
-/** Reads the filters from URL search params, ignoring values it does not know; a missing or unknown severity is level. */
+/**
+ * Reads the filters from URL search params, ignoring values it does not
+ * know; a missing or unknown severity is level. "critical", the old name of
+ * Error+, still reads as it (links from before the rename).
+ */
 export function parseLogFilters(params: URLSearchParams, level: MinLevel = "all"): LogFilters {
-  const severity = params.get("severity") ?? "";
+  const raw = params.get("severity") ?? "";
+  const severity = raw === "critical" ? "err" : raw;
   const source = params.get("source") ?? "";
   return {
     level: minLevels.some((m) => m.level === severity) ? (severity as MinLevel) : level,

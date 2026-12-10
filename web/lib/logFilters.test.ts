@@ -14,10 +14,14 @@ describe("log filters in the URL", () => {
     expect(parseLogFilters(new URLSearchParams("severity=loud&source=server"))).toEqual(all);
   });
 
+  test("read the old name of Error+", () => {
+    expect(parseLogFilters(new URLSearchParams("severity=critical")).level).toBe("err");
+  });
+
   test("write round-trips, leaving defaults out and other params alone", () => {
-    const f: LogFilters = { level: "critical", source: "agent", device: "drn" };
+    const f: LogFilters = { level: "err", source: "agent", device: "drn" };
     const written = writeLogFilters(new URLSearchParams("status=online"), f);
-    expect(written.toString()).toBe("status=online&severity=critical&source=agent&device=drn");
+    expect(written.toString()).toBe("status=online&severity=err&source=agent&device=drn");
     expect(parseLogFilters(written)).toEqual(f);
     expect(writeLogFilters(written, all).toString()).toBe("status=online");
   });
@@ -46,7 +50,7 @@ describe("serverFilter", () => {
   test.each([
     ["info", ["INFO", "WARN", "ERROR", "CRITICAL"]],
     ["warn", ["WARN", "ERROR", "CRITICAL"]],
-    ["critical", ["ERROR", "CRITICAL"]],
+    ["err", ["ERROR", "CRITICAL"]],
   ] as const)("minimum %s sends %j", (level, severity) => {
     expect(serverFilter({ ...all, level }, undefined)).toEqual({ severity });
   });

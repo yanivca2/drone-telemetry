@@ -4,7 +4,7 @@ import { Search } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useMemo } from "react";
 
-import { LiveLogView } from "@/components/logs/LiveLogView";
+import { LogsPanel } from "@/components/logs/LogsPanel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -108,7 +108,7 @@ export function FleetDashboard() {
         <AlertFeed />
       </div>
 
-      <LiveLogView droneIds={droneIds} />
+      <LogsPanel droneIds={droneIds} />
     </div>
   );
 }

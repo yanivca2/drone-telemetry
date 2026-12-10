@@ -27,9 +27,9 @@ web/
     drones/[id]/page.tsx    Drone Inspector
   components/
     fleet/                  SummaryTiles, DroneTable, AlertFeed
-    logs/                   LiveLogView, LogToolbar, LogRow
+    logs/                   LogsPanel, LogTail, LogRow
     inspector/              DroneHeader, MetricCards, TelemetryChart, CommandPanel
-    common/                 ConnectionBadge, StatusPill, SeverityBadge
+    common/                 LiveBadge, StatusDot, SeverityBadge, AlertTypeBadge, BatteryBar, ThresholdValue, KpiFilterCard
   lib/
     api.ts                  typed REST client
     socket.ts               LiveSocket: connect, subscribe, reconnect, resync
@@ -195,7 +195,7 @@ The team said visual polish is a lower priority than responsiveness and memory s
 - **Kit.** shadcn/ui components (tables, badges, tabs, dialogs, tooltips, skeletons), `sonner` for toasts, lucide icons and the Geist font. Charts use Recharts through shadcn/ui's chart wrappers, so they match the rest of the UI. No custom chart library and no elaborate CSS.
 - **Design tokens.** Colours, radii and spacing are CSS variables. Four status colours carry meaning everywhere: Nominal, Warning, Critical and Offline. Status is never shown by colour alone: pills also carry a label and an icon.
 - **Themes.** Dark by default, which suits a monitoring screen, with a light theme behind a toggle in the top bar.
-- **App shell.** A top bar with the product name, drone ID search, the `ConnectionBadge` and the theme toggle, above the page content.
+- **App shell.** A top bar with the product name, drone search, the `LiveBadge` and the theme toggle, above the page content.
 - **Responsive layout.** On desktop (1,440 px) the Fleet Dashboard shows tiles in one row, the drone table and the alert feed side by side. On tablet (768 px) the alert feed moves below the table. On phone (375 px) the tiles form a 2 × 2 grid and the table shows compact rows (ID, status, battery). The Drone Inspector stacks into one column on narrow screens.
 - **Accessibility.** Text meets WCAG AA contrast in both themes, every control is reachable by keyboard with a visible focus ring, and live regions announce new alerts.
 

@@ -5,6 +5,7 @@ import { ThemeProvider } from "next-themes";
 import { type ReactNode, useState } from "react";
 
 import { Toaster } from "@/components/ui/sonner";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { liveSocketUrl } from "@/lib/config";
 import { LiveSocketProvider } from "@/lib/liveSocket";
 
@@ -17,8 +18,8 @@ export function newQueryClient(): QueryClient {
 }
 
 /**
- * App-wide providers: theme (dark by default), REST cache, the live socket
- * and toasts. Tests may pass their own query client.
+ * App-wide providers: theme (dark by default), REST cache, the live socket,
+ * tooltips and toasts. Tests may pass their own query client.
  */
 export function Providers({ children, client }: { children: ReactNode; client?: QueryClient }) {
   const [queryClient] = useState(() => client ?? newQueryClient());
@@ -26,7 +27,7 @@ export function Providers({ children, client }: { children: ReactNode; client?: 
     <ThemeProvider attribute="class" defaultTheme="dark" enableSystem={false} disableTransitionOnChange>
       <QueryClientProvider client={queryClient}>
         <LiveSocketProvider url={liveSocketUrl()}>
-          {children}
+          <TooltipProvider>{children}</TooltipProvider>
           <Toaster />
         </LiveSocketProvider>
       </QueryClientProvider>

@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import type { DroneState } from "./api";
 import { parseFilters, severityRank, visibleDrones, writeFilters } from "./fleetFilters";
-import { ago } from "./time";
+import { ago, agoShort, clockUTC } from "./time";
 
 const d = (id: string, status: DroneState["status"], open_alerts = 0): DroneState => ({
   kind: "drone", drone_id: id, status, open_alerts, version: "2026-12-09T10:00:00Z",
@@ -55,4 +55,23 @@ describe("ago", () => {
   ])("%s is %s", (time, want) => {
     expect(ago(time, now)).toBe(want);
   });
+});
+
+describe("agoShort", () => {
+  const now = Date.parse("2026-12-09T12:00:00Z");
+  test.each([
+    [undefined, "never"],
+    ["2026-12-09T12:00:00Z", "now"],
+    ["2026-12-09T12:00:01Z", "now"], // a little ahead of this clock
+    ["2026-12-09T11:59:48Z", "12 s"],
+    ["2026-12-09T11:56:00Z", "4 min"],
+    ["2026-12-09T09:00:00Z", "3 h"],
+    ["2026-12-07T12:00:00Z", "2 d"],
+  ])("%s is %s", (time, want) => {
+    expect(agoShort(time, now)).toBe(want);
+  });
+});
+
+test("clockUTC shows a time as HH:MM:SS in UTC", () => {
+  expect(clockUTC("2026-12-09T21:20:52.123Z")).toBe("21:20:52");
 });

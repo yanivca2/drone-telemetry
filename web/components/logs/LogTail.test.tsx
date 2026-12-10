@@ -1,7 +1,7 @@
 import { act, render, screen, within } from "@testing-library/react";
 import { Profiler, createRef } from "react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, test } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { axe } from "vitest-axe";
 
 import type { LogEntry } from "@/lib/live";
@@ -9,7 +9,7 @@ import { LogBuffer } from "@/lib/logBuffer";
 import { type LogItem, isLine } from "@/lib/logFeed";
 import { installScrollBox } from "@/test/scrollBox";
 
-import { LOG_ROW_HEIGHT } from "./LogRow";
+import { LOG_ROW_HEIGHT, LOG_ROW_HEIGHT_NARROW } from "./LogRow";
 import { LogTail, type LogTailHandle } from "./LogTail";
 
 let nextId = 0;
@@ -46,13 +46,38 @@ describe("LogTail", () => {
     expect(second).toHaveStyle({ height: `${LOG_ROW_HEIGHT}px` });
   });
 
-  test("colours each level, UNKNOWN muted", async () => {
+  test("colours each level: DEBUG and UNKNOWN muted, WARN amber, ERROR red text, CRITICAL a red row with a left accent", async () => {
     const buffer = new LogBuffer<LogEntry>();
     buffer.push(line("overheat", { level: "CRITICAL" }));
     buffer.push(line("odd", { level: "UNKNOWN" }));
+    buffer.push(line("trace", { level: "DEBUG" }));
+    buffer.push(line("hot", { level: "WARN" }));
+    buffer.push(line("broken", { level: "ERROR" }));
+    buffer.push(line("fine", { level: "INFO" }));
     render(<LogTail buffer={buffer} />);
+    const row = (level: string) => screen.getByText(level).parentElement!;
     expect(screen.getByText("CRITICAL")).toHaveClass("text-status-critical", "font-semibold");
+    expect(row("CRITICAL")).toHaveClass("bg-status-critical/10");
+    expect(row("CRITICAL")).toHaveAttribute("data-level", "CRITICAL");
     expect(screen.getByText("UNKNOWN")).toHaveClass("text-muted-foreground");
+    expect(screen.getByText("DEBUG")).toHaveClass("text-muted-foreground");
+    expect(screen.getByText("trace")).toHaveClass("text-muted-foreground");
+    expect(screen.getByText("WARN")).toHaveClass("text-status-warning");
+    expect(screen.getByText("ERROR")).toHaveClass("text-status-critical");
+    expect(screen.getByText("broken")).toHaveClass("text-status-critical");
+    expect(row("ERROR")).not.toHaveClass("bg-status-critical/10");
+    expect(screen.getByText("INFO")).toHaveClass("text-muted-foreground");
+    expect(screen.getByText("fine")).not.toHaveClass("text-muted-foreground");
+    // The device links to its drone's page.
+    expect(within(row("INFO")).getByRole("link", { name: "drn-0001" })).toHaveAttribute("href", "/drones/drn-0001");
+  });
+
+  test("narrow rows are taller, with the message wrapping under the rest", async () => {
+    const buffer = new LogBuffer<LogEntry>();
+    buffer.push(line("a long message"));
+    render(<LogTail buffer={buffer} rowHeight={LOG_ROW_HEIGHT_NARROW} narrow />);
+    expect(rows()[0]).toHaveStyle({ height: `${LOG_ROW_HEIGHT_NARROW}px` });
+    expect(screen.getByRole("button", { name: "a long message" })).toHaveClass("basis-full");
   });
 
   test("50,000 lines: the DOM never holds more than about 60 rows, the buffer never more than 5,000", async () => {
@@ -190,9 +215,11 @@ describe("LogTail", () => {
     expect(screen.getByText("line 30")).toBeInTheDocument();
   });
 
-  test("does not follow while a row has focus, so the focused row stays", async () => {
+  test("does not follow while a row has focus, so the focused row stays; jumpToLatest follows again", async () => {
     const buffer = new LogBuffer<LogEntry>();
-    render(<LogTail buffer={buffer} />);
+    const tail = createRef<LogTailHandle>();
+    const away = vi.fn();
+    render(<LogTail buffer={buffer} ref={tail} onScrollAway={away} />);
     for (let i = 0; i < 100; i++) buffer.push(line(`line ${i}`));
     await frame();
     const bottom = scroller().scrollTop;
@@ -202,29 +229,37 @@ describe("LogTail", () => {
     await frame();
     expect(scroller().scrollTop).toBe(bottom);
     expect(button).toHaveFocus();
+    expect(away).not.toHaveBeenCalled(); // the user did not scroll
 
-    // Held still, the view is no longer at the bottom: it offers the way back.
-    const user = userEvent.setup();
-    await user.click(await screen.findByRole("button", { name: "Jump to latest" }));
+    act(() => tail.current?.jumpToLatest());
     buffer.push(line("line 150"));
     await frame();
     expect(screen.getByText("line 150")).toBeInTheDocument();
   });
 
-  test("stops following while scrolled up, and follows again back at the bottom", async () => {
+  test("stops following while scrolled up, telling its owner once, and follows again back at the bottom", async () => {
     const buffer = new LogBuffer<LogEntry>();
-    render(<LogTail buffer={buffer} />);
+    const away = vi.fn();
+    render(<LogTail buffer={buffer} onScrollAway={away} />);
     for (let i = 0; i < 200; i++) buffer.push(line(`line ${i}`));
     await frame();
     expect(screen.getByText("line 199")).toBeInTheDocument();
+    expect(away).not.toHaveBeenCalled(); // following the tail is not scrolling away
 
     act(() => {
       scroller().scrollTop = 0;
     });
+    await act(async () => {});
+    expect(away).toHaveBeenCalledOnce();
     buffer.push(line("line 200"));
     await frame();
     expect(screen.getByText("line 0")).toBeInTheDocument();
     expect(screen.queryByText("line 200")).not.toBeInTheDocument();
+    act(() => {
+      scroller().scrollTop = 2 * LOG_ROW_HEIGHT; // still away: no second call
+    });
+    await act(async () => {});
+    expect(away).toHaveBeenCalledOnce();
 
     act(() => {
       scroller().scrollTop = 1e9;
@@ -242,7 +277,7 @@ describe("LogTail", () => {
     render(<LogTail buffer={buffer} />);
 
     const [first, second] = rows().map((r) => within(r).getByRole("button"));
-    const grid = screen.getByRole("region").parentElement?.parentElement as HTMLElement;
+    const grid = screen.getByRole("region").parentElement as HTMLElement;
     expect(grid).not.toHaveClass("lg:grid-cols-[minmax(0,1fr)_20rem]"); // no empty column
     await user.click(first);
     expect(first).toHaveAttribute("aria-pressed", "true");

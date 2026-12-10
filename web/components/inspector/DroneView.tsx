@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 import { useCallback, useMemo } from "react";
 
 import { AlertFeedView } from "@/components/fleet/AlertFeed";
-import { LiveLogView } from "@/components/logs/LiveLogView";
+import { LogsPanel } from "@/components/logs/LogsPanel";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { type Alert, ApiError } from "@/lib/api";
@@ -92,7 +92,7 @@ export function DroneView({ droneId }: { droneId: string }) {
           <CommandPanel droneId={droneId} status={drone.data?.status} />
         </div>
       </div>
-      <LiveLogView droneId={droneId} />
+      <LogsPanel device={droneId} defaultLevel="all" />
       {back}
     </>
   );

@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import { installFakeLiveServer } from "@/test/fakeLiveServer";
 
-import { LiveSocketProvider, useConnectionState, useLiveSocket, useLiveStream } from "./liveSocket";
+import { LiveSocketProvider, useConnectionState, useLastMessageAt, useLiveSocket, useLiveStream } from "./liveSocket";
 import { LiveSocket, type StreamFilter } from "./socket";
 
 const URL = "ws://localhost:8080/ws";
@@ -25,6 +25,16 @@ describe("LiveSocketProvider", () => {
     );
     await screen.findByText("live");
     expect(server.connections).toBe(1);
+    // The last message's time comes from the provider's socket.
+    const hook = renderHook(() => useLastMessageAt(), { wrapper: ({ children }) => <LiveSocketProvider url={URL}>{children}</LiveSocketProvider> });
+    expect(hook.result.current).toBeUndefined();
+    await waitFor(() => expect(server.connections).toBe(2)); // the hook's own provider connected too
+    server.send({ type: "heartbeat", seq: 1 });
+    await waitFor(() => {
+      hook.rerender();
+      expect(hook.result.current).toBeTypeOf("number");
+    });
+    hook.unmount();
     unmount();
     await waitFor(() => expect(server.connections).toBe(0));
   });
@@ -32,6 +42,7 @@ describe("LiveSocketProvider", () => {
   test("the state is connecting outside a provider, and the socket is required", () => {
     render(<State />);
     expect(screen.getByText("connecting")).toBeInTheDocument();
+    expect(renderHook(() => useLastMessageAt()).result.current).toBeUndefined();
     vi.spyOn(console, "error").mockImplementation(() => {});
     expect(() => renderHook(() => useLiveSocket())).toThrow("needs a LiveSocketProvider");
   });

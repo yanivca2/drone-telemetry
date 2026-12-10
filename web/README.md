@@ -10,8 +10,8 @@ The operator's view of the fleet, at the end of the pipeline. It talks only to t
 | Path | Job |
 | --- | --- |
 | [app/](app/) | The two routes and the root layout (Next.js App Router) |
-| [components/fleet](components/fleet/), [components/inspector](components/inspector/), [components/logs](components/logs/) | The views: summary tiles, drone table, alert feed; header, cards, chart, command panel; the live log view |
-| [components/shell](components/shell/), [components/common](components/common/) | The top bar (drone search, connection badge, health banner, theme toggle) and shared badges |
+| [components/fleet](components/fleet/), [components/inspector](components/inspector/), [components/logs](components/logs/) | The views: KPI filter cards, drone table, alert panel; header, reading cards, chart, command panel; the shared `LogsPanel` |
+| [components/shell](components/shell/), [components/common](components/common/) | The top bar (search, live badge, health banner, theme toggle) and the shared pieces: `LiveBadge`, `StatusDot`, `BatteryBar`, `ThresholdValue`, `AlertTypeBadge`, `SeverityBadge`, `KpiFilterCard` |
 | [components/ui](components/ui/) | shadcn/ui kit components, copied in by `shadcn add` |
 | [lib/socket.ts](lib/socket.ts), [lib/liveSocket.tsx](lib/liveSocket.tsx), [lib/messages.ts](lib/messages.ts) | `LiveSocket`: one WebSocket per tab, shared subscriptions, reconnect, gap detection, message validation; the React provider and `useLiveStream` |
 | [lib/logBuffer.ts](lib/logBuffer.ts), [lib/logFeed.ts](lib/logFeed.ts), [lib/useBufferVersion.ts](lib/useBufferVersion.ts) | The fixed log ring outside React, pause and dividers, and one render per animation frame |
@@ -59,6 +59,11 @@ Every setting is read in [lib/config.ts](lib/config.ts) and built into the bundl
 | `NEXT_PUBLIC_ALERT_FADE_MS` | `5000` | How long a resolved alert fades in the feed |
 | `NEXT_PUBLIC_CHART_RELOAD_MS` / `NEXT_PUBLIC_CHART_GAP_MIN_MS` / `NEXT_PUBLIC_CHART_LIVE_FRAMES` | `60000` / `30000` / `4000` | Chart history reload for 6 h and 24 h; the shortest silence drawn as a gap; live frames kept for 15 min and 1 h |
 | `NEXT_PUBLIC_HEALTH_POLL_MS` | `5000` | How often the health banner asks `/readyz` |
+| `NEXT_PUBLIC_LIVE_STALE_MS` | `10000` | The live badge turns amber when the last message from the server (heartbeats included) is older than this |
+| `NEXT_PUBLIC_ALERT_AGE_WARN_MS` | `300000` | An alert's age shows amber past this, and it counts as "unacknowledged > 5 min" on the dashboard |
+| `NEXT_PUBLIC_TABLE_PAGE_SIZE` | `50` | Drones per page of the drone table |
+| `NEXT_PUBLIC_ALERT_GROUP_ROWS` | `5` | Alerts an alert group shows before "Show N more" |
+| `NEXT_PUBLIC_LOG_SUMMARY_WINDOW_MS` | `300000` | The window of the collapsed log panel's summary ("Last 5 min: …") |
 | `BASE_URL` | `http://localhost:3000` | Where Playwright points (tests only) |
 
 ## Tests
@@ -76,10 +81,10 @@ Component tests use Vitest, Testing Library, MSW for REST, and a fake WebSocket 
 | [lib/history.test.ts](lib/history.test.ts) | unit | Live frames fold into the chart's buckets at their timestamp, deduplicated by `(boot, seq)`; gaps; min–max bands |
 | [lib/api.test.ts](lib/api.test.ts), [lib/config.test.ts](lib/config.test.ts), [lib/fleetFilters.test.ts](lib/fleetFilters.test.ts), [lib/logFilters.test.ts](lib/logFilters.test.ts), [lib/droneId.test.ts](lib/droneId.test.ts), [lib/useDocumentVisible.test.tsx](lib/useDocumentVisible.test.tsx) | unit | The REST client and its problems; setting defaults; filters in the URL; drone IDs; tab visibility |
 | [components/logs/LogTail.test.tsx](components/logs/LogTail.test.tsx) | component | 50,000 lines: the DOM holds about 60 rows and the buffer 5,000; one render per frame; scroll position kept as old lines drop out; follow and stop following |
-| [components/logs/LiveLogView.test.tsx](components/logs/LiveLogView.test.tsx) | component | Backfill then live lines, without duplicates; `skipped` dividers and late tags; filters sent to the server; pause and resume; unsubscribes when unmounted |
+| [components/logs/LogsPanel.test.tsx](components/logs/LogsPanel.test.tsx) | component | Backfill then live lines, without duplicates; `skipped` dividers and late tags; level and source filters sent to the server; a device or text filter; pause, resume and the pill; auto-pause on scrolling up; collapse to a summary and expand; phone rows; unsubscribes when unmounted |
 | [components/fleet/](components/fleet/) (`FleetDashboard`, `DroneTable`, `AlertFeed`, `SummaryTiles`) | component | Counts and every drone from the snapshot; only visible rows in the DOM; filters in the URL; optimistic acknowledge that rolls back with a toast; resolved alerts fade; new alerts announced; errors with Retry; no axe violations |
 | [components/inspector/](components/inspector/) (`DroneView`, `TelemetryChart`, `CommandPanel`) | component | Cards turn amber or red with their rule, stale and Offline values dim with their age, history frames never change a card; the chart's thresholds, gaps and bands; a command from Sending to Completed, matched by `Idempotency-Key`, sent once per double click |
-| [components/shell/](components/shell/), [components/common/](components/common/) | component | Keyboard order; drone search; the health banner while degraded; the theme toggle without a hydration mismatch; connection badge and status pills |
+| [components/shell/](components/shell/), [components/common/](components/common/) | component | Keyboard order; drone search; the health banner while degraded; the theme toggle without a hydration mismatch; the live badge (fresh, stale, reconnecting), status dots, battery bars, threshold values, alert type and severity badges, KPI filter cards |
 | [app/page.test.tsx](app/page.test.tsx), [app/drones/\[id\]/page.test.tsx](app/drones/%5Bid%5D/page.test.tsx) | component | Each route renders on the live socket, has no axe violations, and an unknown or malformed drone ID gets the not-found page |
 | [test/fakeLiveServer.test.ts](test/fakeLiveServer.test.ts) | unit | The fake WebSocket server the other tests use |
 | [e2e/smoke.spec.ts](e2e/smoke.spec.ts) | browser | The counts appear, an alert is acknowledged, and Return to Base reaches Completed (CI runs it on every push to `main`) |
@@ -92,7 +97,7 @@ Component tests use Vitest, Testing Library, MSW for REST, and a fake WebSocket 
 ## Implementation notes
 
 - **No Zustand.** The design names Zustand for the log buffer. The buffer is a plain ring class ([lib/logBuffer.ts](lib/logBuffer.ts)) with a version number, and [lib/useBufferVersion.ts](lib/useBufferVersion.ts) re-renders once per animation frame when it changed. That gives the same "outside React, one render per frame" behaviour without a store library.
-- **More structure than the design's sketch.** The socket's React side lives in [lib/liveSocket.tsx](lib/liveSocket.tsx) (provider, `useLiveStream`, `useConnectionState`), message validation in [lib/messages.ts](lib/messages.ts), and the top bar in [components/shell](components/shell/). The log view splits into the toolbar, the virtualised tail and a details panel.
+- **More structure than the design's sketch.** The socket's React side lives in [lib/liveSocket.tsx](lib/liveSocket.tsx) (provider, `useLiveStream`, `useConnectionState`, `useLastMessageAt`), message validation in [lib/messages.ts](lib/messages.ts), and the top bar in [components/shell](components/shell/). The log view is one shared `LogsPanel` (header with the filters, the virtualised tail and a details panel), used by both pages.
 - **Hidden routes stay mounted.** With `cacheComponents` on (Next.js 16), a route the user leaves stays mounted but hidden (React Activity). Its effects, subscriptions and animation loop are cleaned up, but its DOM stays; the log-storm drill checks that leaving the view leaves nothing running.
 - **Retry shows the skeleton.** As the design asks, a failed load shows an error panel with Retry after TanStack Query's own three retries. In TanStack Query v5, Retry clears the error at once, so the retried load shows its skeleton again; there is no separate retrying state, and the design asks for none.
 - **Screenshot baselines are macOS-only** ([e2e/visual.spec.ts-snapshots](e2e/visual.spec.ts-snapshots/)): fonts render differently on Linux, so CI runs only the smoke test.

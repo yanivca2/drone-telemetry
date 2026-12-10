@@ -138,7 +138,7 @@ for (const { name, width, height } of widths) {
       expect((await axeScan(page).analyze()).violations).toEqual([]);
       await expect(page).toHaveScreenshot(`fleet-${name}.png`, {
         fullPage: true,
-        mask: [page.getByRole("region", { name: "Live logs" })],
+        mask: [page.getByRole("region", { name: "Logs" })],
         animations: "disabled",
       });
     });
@@ -154,7 +154,7 @@ for (const { name, width, height } of widths) {
       expect((await axeScan(page).analyze()).violations).toEqual([]);
       await expect(page).toHaveScreenshot(`inspector-${name}.png`, {
         fullPage: true,
-        mask: [page.getByRole("region", { name: "Live logs" })],
+        mask: [page.getByRole("region", { name: "Logs" })],
         animations: "disabled",
       });
     });

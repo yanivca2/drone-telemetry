@@ -39,6 +39,15 @@ export function useConnectionState(): SocketState {
 }
 
 /**
+ * Client time of the socket's last message from the server (heartbeats
+ * included), read as of this render; undefined before the first message and
+ * outside a LiveSocketProvider. Pair it with useNow to keep it current.
+ */
+export function useLastMessageAt(): number | undefined {
+  return useContext(LiveSocketContext)?.lastMessageAt;
+}
+
+/**
  * Subscribes to stream with filter while the calling component is mounted
  * and shown: hidden pages (Activity) run their effects' cleanup, which ends
  * the subscription, and subscribe again when shown. handlers may change on

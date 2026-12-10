@@ -91,3 +91,29 @@ export function liveSocketUrl(apiUrl: string = API_URL): string {
   url.hash = "";
   return url.toString();
 }
+
+/**
+ * How long the live badge counts data as fresh after the last message from
+ * the server, heartbeats included (NEXT_PUBLIC_LIVE_STALE_MS; inlined at
+ * build time): older than this, it turns amber and says so.
+ */
+export const LIVE_STALE_MS = intFrom(process.env.NEXT_PUBLIC_LIVE_STALE_MS, 10_000);
+
+/**
+ * How long an alert may stay unacknowledged before its age is shown amber
+ * and it counts as "unacknowledged > 5 min" on the dashboard
+ * (NEXT_PUBLIC_ALERT_AGE_WARN_MS; inlined at build time).
+ */
+export const ALERT_AGE_WARN_MS = intFrom(process.env.NEXT_PUBLIC_ALERT_AGE_WARN_MS, 300_000);
+
+/** Drones per page of the drone table (NEXT_PUBLIC_TABLE_PAGE_SIZE; inlined at build time). */
+export const TABLE_PAGE_SIZE = intFrom(process.env.NEXT_PUBLIC_TABLE_PAGE_SIZE, 50);
+
+/** Alerts an alert group shows before "Show N more" (NEXT_PUBLIC_ALERT_GROUP_ROWS; inlined at build time). */
+export const ALERT_GROUP_ROWS = intFrom(process.env.NEXT_PUBLIC_ALERT_GROUP_ROWS, 5);
+
+/**
+ * The window of the collapsed log panel's summary, "Last 5 min: 1 critical ·
+ * 9 warn" (NEXT_PUBLIC_LOG_SUMMARY_WINDOW_MS; inlined at build time).
+ */
+export const LOG_SUMMARY_WINDOW_MS = intFrom(process.env.NEXT_PUBLIC_LOG_SUMMARY_WINDOW_MS, 300_000);

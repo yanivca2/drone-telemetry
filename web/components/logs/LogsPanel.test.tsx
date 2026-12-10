@@ -6,15 +6,20 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import { axe } from "vitest-axe";
 
 import { API_URL } from "@/lib/config";
-import type { LogLine } from "@/lib/live";
+import type { LogEntry, LogLine } from "@/lib/live";
+import { LogBuffer } from "@/lib/logBuffer";
+import type { LogItem } from "@/lib/logFeed";
 import { LiveSocketProvider } from "@/lib/liveSocket";
 import { type FakeLiveServer, installFakeLiveServer } from "@/test/fakeLiveServer";
 import { server as msw } from "@/test/msw/server";
 import { location, router } from "@/test/navigation";
 import { installScrollBox } from "@/test/scrollBox";
+import { setViewportWidth } from "@/test/viewport";
 
-import { ConnectionBadge } from "../common/ConnectionBadge";
-import { GAP_NOTICE, LiveLogView, RECONNECT_NOTICE } from "./LiveLogView";
+import { LOG_ROW_HEIGHT, LOG_ROW_HEIGHT_NARROW } from "./LogRow";
+
+import { LiveBadge } from "../common/LiveBadge";
+import { GAP_NOTICE, LogsPanel, RECONNECT_NOTICE, summarize } from "./LogsPanel";
 
 const WS = "ws://localhost:8080/ws";
 
@@ -70,10 +75,10 @@ function stored(lines: LogLine[] = []) {
   return asked;
 }
 
-function view(node: ReactNode = <LiveLogView droneIds={["drn-0001", "drn-0002"]} />) {
+function view(node: ReactNode = <LogsPanel droneIds={["drn-0001", "drn-0002"]} />) {
   return (
     <LiveSocketProvider url={WS}>
-      <ConnectionBadge />
+      <LiveBadge />
       {node}
     </LiveSocketProvider>
   );
@@ -82,7 +87,7 @@ function view(node: ReactNode = <LiveLogView droneIds={["drn-0001", "drn-0002"]}
 async function renderLive(node?: ReactNode) {
   const { server } = installFakeLiveServer(WS);
   const result = render(view(node));
-  await screen.findByText("Live");
+  await waitFor(() => expect(screen.getByRole("status", { name: "Connection" })).toHaveTextContent(/^Live/));
   await waitFor(() => expect(server.received).toHaveLength(1));
   // The backfill starts after the first render; give it a frame to show, then wait for it to finish.
   await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
@@ -99,15 +104,20 @@ function followUrl(rerender: (ui: ReactNode) => void) {
 
 const rows = () => within(screen.getByRole("list", { name: "Log lines" })).getAllByRole("listitem");
 const messages = () => rows().map((r) => r.textContent);
+/** The pill that counts lines received while paused, and resumes. */
+const pill = () => screen.getByRole("button", { name: /new lines?$/ });
+const levelGroup = () => screen.getByRole("radiogroup", { name: "Level" });
+const level = (name: string) => within(levelGroup()).getByRole("radio", { name });
 
 beforeEach(() => installScrollBox(600));
 
-describe("LiveLogView", () => {
+describe("LogsPanel", () => {
   test("shows the backfill oldest first, then live lines from the socket", async () => {
     location.searchParams = new URLSearchParams("severity=all");
     const asked = stored([logLine("stored 2"), logLine("stored 1")]);
     const { live } = await renderLive();
-    expect(screen.getByRole("heading", { name: "Live logs" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Logs" })).toBeInTheDocument();
+    expect(screen.getByText("Streaming")).toBeInTheDocument();
     expect(asked).toEqual([{ limit: "200" }]);
     expect(live.filter).toBeUndefined(); // All, both sources, no device: no filter
 
@@ -197,41 +207,54 @@ describe("LiveLogView", () => {
       const asked = stored();
       const user = userEvent.setup();
       const { live, rerender } = await renderLive();
-      // Fleet-wide, the view starts at Warn, with nothing in the URL.
-      const group = screen.getByRole("group", { name: "Minimum severity" });
-      expect(within(group).getByRole("button", { name: "Warn" })).toHaveAttribute("aria-pressed", "true");
+      // Fleet-wide, the view starts at Warn+, with nothing in the URL.
+      expect(level("Warn+")).toHaveAttribute("aria-checked", "true");
       expect(live.filter).toEqual({ severity: ["WARN", "ERROR", "CRITICAL"] });
       expect(asked).toEqual([{ severity: "WARN,ERROR,CRITICAL", limit: "200" }]);
       live.line(logLine("before", { level: "WARN" }));
       await screen.findByText("before");
 
-      await user.click(within(group).getByRole("button", { name: "All" }));
+      await user.click(level("All"));
       expect(router.replace).toHaveBeenLastCalledWith("/?severity=all", { scroll: false });
       followUrl(rerender);
-      expect(within(group).getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+      expect(level("All")).toHaveAttribute("aria-checked", "true");
+      expect(level("Warn+")).toHaveAttribute("aria-checked", "false");
       await waitFor(() => expect(live.filter).toBeUndefined());
       await waitFor(() => expect(asked.at(-1)).toEqual({ limit: "200" }));
       await waitFor(() => expect(screen.queryByText("before")).not.toBeInTheDocument());
 
-      await user.click(within(group).getByRole("button", { name: "Critical" }));
+      await user.click(level("Error+"));
+      expect(router.replace).toHaveBeenLastCalledWith("/?severity=err", { scroll: false });
       followUrl(rerender);
       await waitFor(() => expect(live.filter).toEqual({ severity: ["ERROR", "CRITICAL"] }));
-      await user.click(within(group).getByRole("button", { name: "Info" }));
+      await user.click(level("Info+"));
       followUrl(rerender);
       await waitFor(() => expect(live.filter).toEqual({ severity: ["INFO", "WARN", "ERROR", "CRITICAL"] }));
-      // Back to the default: out of the URL.
-      await user.click(within(group).getByRole("button", { name: "Warn" }));
+      // Back to the default: out of the URL. Pressing the chosen level again changes nothing.
+      await user.click(level("Warn+"));
       expect(router.replace).toHaveBeenLastCalledWith("/", { scroll: false });
+      followUrl(rerender);
+      const calls = router.replace.mock.calls.length;
+      await user.click(level("Warn+"));
+      expect(router.replace.mock.calls).toHaveLength(calls);
     });
 
-    test("one drone's view starts at All, and keeps Warn in the URL", async () => {
+    test("one drone's view starts at All, and keeps Warn+ in the URL", async () => {
       const user = userEvent.setup();
-      const { live } = await renderLive(<LiveLogView droneId="drn-0001" />);
-      const group = screen.getByRole("group", { name: "Minimum severity" });
-      expect(within(group).getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+      const { live } = await renderLive(<LogsPanel device="drn-0001" defaultLevel="all" />);
+      expect(level("All")).toHaveAttribute("aria-checked", "true");
       expect(live.filter).toEqual({ drone_id: "drn-0001" });
-      await user.click(within(group).getByRole("button", { name: "Warn" }));
+      await user.click(level("Warn+"));
       expect(router.replace).toHaveBeenLastCalledWith("/?severity=warn", { scroll: false });
+    });
+
+    test("defaultLevel sets where a view starts; without it, one drone's view starts at All", async () => {
+      const { live, rerender } = await renderLive(<LogsPanel droneIds={[]} defaultLevel="err" />);
+      expect(level("Error+")).toHaveAttribute("aria-checked", "true");
+      expect(live.filter).toEqual({ severity: ["ERROR", "CRITICAL"] });
+      rerender(view(<LogsPanel device="drn-0002" />));
+      await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-0002" }));
+      expect(level("All")).toHaveAttribute("aria-checked", "true");
     });
 
     test("source goes to the server", async () => {
@@ -239,38 +262,42 @@ describe("LiveLogView", () => {
       const asked = stored();
       const user = userEvent.setup();
       const { live, rerender } = await renderLive();
-      const group = screen.getByRole("group", { name: "Source" });
-      await user.click(within(group).getByRole("button", { name: "Kernel" }));
+      const group = screen.getByRole("radiogroup", { name: "Source" });
+      await user.click(within(group).getByRole("radio", { name: "Kernel" }));
       followUrl(rerender);
+      expect(within(group).getByRole("radio", { name: "Kernel" })).toHaveAttribute("aria-checked", "true");
       await waitFor(() => expect(live.filter).toEqual({ source: "kernel" }));
       await waitFor(() => expect(asked.at(-1)).toEqual({ source: "kernel", limit: "200" }));
-      await user.click(within(group).getByRole("button", { name: "Agent" }));
+      await user.click(within(group).getByRole("radio", { name: "Agent" }));
       followUrl(rerender);
       await waitFor(() => expect(live.filter).toEqual({ source: "agent" }));
     });
 
-    test("locked to one drone, it shows only that drone's lines, ignores a device in the URL and offers no device search", async () => {
+    test("locked to one drone, it shows only that drone's lines, ignores a device in the URL, and its device filter shows the drone and cannot be edited", async () => {
       location.searchParams = new URLSearchParams("device=drn-0002&severity=warn");
       const asked = stored();
-      const { live } = await renderLive(<LiveLogView droneId="drn-0001" />);
+      const { live } = await renderLive(<LogsPanel device="drn-0001" />);
       expect(live.filter).toEqual({ drone_id: "drn-0001", severity: ["WARN", "ERROR", "CRITICAL"] });
       expect(asked).toEqual([{ drone_id: "drn-0001", severity: "WARN,ERROR,CRITICAL", limit: "200" }]);
-      expect(screen.queryByRole("combobox", { name: "Filter logs by device" })).not.toBeInTheDocument();
+      const box = screen.getByRole("searchbox", { name: "Filter by device or text" });
+      expect(box).toHaveValue("drn-0001");
+      expect(box).toHaveAttribute("readonly");
+      expect(box).not.toHaveAttribute("list");
       // A filter change keeps the URL's severity and source, and drops its device.
-      await userEvent.click(within(screen.getByRole("group", { name: "Source" })).getByRole("button", { name: "Kernel" }));
+      await userEvent.click(within(screen.getByRole("radiogroup", { name: "Source" })).getByRole("radio", { name: "Kernel" }));
       expect(router.replace).toHaveBeenLastCalledWith("/?severity=warn&source=kernel", { scroll: false });
     });
 
     test("filters in the URL apply from the start; other params are kept", async () => {
-      location.searchParams = new URLSearchParams("status=online&severity=critical&source=agent&device=drn-0002");
+      location.searchParams = new URLSearchParams("status=online&severity=err&source=agent&device=drn-0002");
       const asked = stored();
       const user = userEvent.setup();
       const { live } = await renderLive();
       expect(live.filter).toEqual({ drone_id: "drn-0002", severity: ["ERROR", "CRITICAL"], source: "agent" });
       expect(asked).toEqual([{ drone_id: "drn-0002", severity: "ERROR,CRITICAL", source: "agent", limit: "200" }]);
-      expect(screen.getByRole("combobox", { name: "Filter logs by device" })).toHaveValue("drn-0002");
-      await user.click(within(screen.getByRole("group", { name: "Source" })).getByRole("button", { name: "All" }));
-      expect(router.replace).toHaveBeenLastCalledWith("/?status=online&severity=critical&device=drn-0002", { scroll: false });
+      expect(screen.getByRole("combobox", { name: "Filter by device or text" })).toHaveValue("drn-0002");
+      await user.click(within(screen.getByRole("radiogroup", { name: "Source" })).getByRole("radio", { name: "All" }));
+      expect(router.replace).toHaveBeenLastCalledWith("/?status=online&severity=err&device=drn-0002", { scroll: false });
     });
   });
 
@@ -279,7 +306,7 @@ describe("LiveLogView", () => {
       location.searchParams = new URLSearchParams("severity=all");
       const user = userEvent.setup();
       const { live, rerender } = await renderLive();
-      const box = screen.getByRole("combobox", { name: "Filter logs by device" });
+      const box = screen.getByRole("combobox", { name: "Filter by device or text" });
       expect(box).toHaveAttribute("list");
       const options = document.getElementById(box.getAttribute("list") as string) as HTMLDataListElement;
       expect([...options.options].map((o) => o.value)).toEqual(["drn-0001", "drn-0002"]);
@@ -296,13 +323,13 @@ describe("LiveLogView", () => {
       location.searchParams = new URLSearchParams("severity=all&device=drn-0002");
       const asked = stored();
       const { server } = installFakeLiveServer(WS);
-      const { rerender } = render(view(<LiveLogView />)); // the drone list has not loaded
+      const { rerender } = render(view(<LogsPanel />)); // the drone list has not loaded
       const live = new Live(server);
       await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-0002" }));
       await waitFor(() => expect(asked).toEqual([{ drone_id: "drn-0002", limit: "200" }]));
       const sent = server.received.length;
 
-      rerender(view(<LiveLogView droneIds={["drn-0001", "drn-0002"]} />)); // a known drone: nothing changes
+      rerender(view(<LogsPanel droneIds={["drn-0001", "drn-0002"]} />)); // a known drone: nothing changes
       await act(() => new Promise<void>((resolve) => setTimeout(resolve, 30)));
       expect(server.received).toHaveLength(sent);
       expect(asked).toHaveLength(1);
@@ -312,10 +339,10 @@ describe("LiveLogView", () => {
       location.searchParams = new URLSearchParams("severity=all&device=drn-00");
       const asked = stored();
       const { server } = installFakeLiveServer(WS);
-      const { rerender } = render(view(<LiveLogView />));
+      const { rerender } = render(view(<LogsPanel />));
       const live = new Live(server);
       await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-00" }));
-      rerender(view(<LiveLogView droneIds={["drn-0001"]} />));
+      rerender(view(<LogsPanel droneIds={["drn-0001"]} />));
       await waitFor(() => expect(live.filter).toBeUndefined());
       await waitFor(() => expect(asked.at(-1)).toEqual({ limit: "200" }));
       live.line(logLine("kept", { drone_id: "drn-0001" }));
@@ -326,11 +353,11 @@ describe("LiveLogView", () => {
 
     test("text that is no drone ID filters in the browser from the start", async () => {
       location.searchParams = new URLSearchParams("severity=all&device=drn 1");
-      const { live } = await renderLive(<LiveLogView />);
+      const { live } = await renderLive(<LogsPanel />);
       expect(live.filter).toBeUndefined();
     });
 
-    test("other text filters the lines in the browser, without resubscribing", async () => {
+    test("other text keeps the lines whose device or message contains it, in the browser, without resubscribing", async () => {
       const { live, rerender } = await renderLive();
       live.line(logLine("one", { drone_id: "drn-0001" }));
       live.line(logLine("two", { drone_id: "drn-0002" }));
@@ -342,6 +369,11 @@ describe("LiveLogView", () => {
       rerender(view());
       await waitFor(() => expect(rows()).toHaveLength(2));
       expect(messages().join()).not.toContain("drn-0102");
+
+      location.searchParams = new URLSearchParams("device=THREE");
+      rerender(view());
+      await waitFor(() => expect(rows()).toHaveLength(1));
+      expect(messages()[0]).toContain("drn-0102");
 
       location.searchParams = new URLSearchParams("device=nothing");
       rerender(view());
@@ -360,11 +392,12 @@ describe("LiveLogView", () => {
       await screen.findByText("line 49");
 
       await user.click(screen.getByRole("button", { name: "Pause" }));
-      expect(await screen.findByText("0 new lines")).toBeInTheDocument();
+      expect(await screen.findByText("Paused")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "0 new lines" })).toBeInTheDocument(); // the pill
       live.line(logLine("paused 1"));
-      await waitFor(() => expect(screen.getByText("1 new line")).toBeInTheDocument());
+      await waitFor(() => expect(pill()).toHaveTextContent("1 new line"));
       for (let i = 2; i <= 30; i++) live.line(logLine(`paused ${i}`));
-      await waitFor(() => expect(screen.getByText("30 new lines")).toBeInTheDocument());
+      await waitFor(() => expect(pill()).toHaveTextContent("30 new lines"));
       expect(screen.queryByText("paused 30")).not.toBeInTheDocument();
       expect(rows().at(-1)).toHaveTextContent("line 49");
 
@@ -373,29 +406,114 @@ describe("LiveLogView", () => {
       });
       await user.click(screen.getByRole("button", { name: "Resume" }));
       expect(await screen.findByRole("button", { name: "Pause" })).toBeInTheDocument();
+      expect(screen.getByText("Streaming")).toBeInTheDocument();
       expect(await screen.findByText("paused 30")).toBeInTheDocument();
       expect(screen.queryByText(/new line/)).not.toBeInTheDocument();
     });
+
+    test("the pill resumes too", async () => {
+      const user = userEvent.setup();
+      const { live } = await renderLive();
+      await user.click(screen.getByRole("button", { name: "Pause" }));
+      live.line(logLine("while paused"));
+      await waitFor(() => expect(pill()).toHaveTextContent("1 new line"));
+      await user.click(pill());
+      expect(await screen.findByText("while paused")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /new line/ })).not.toBeInTheDocument();
+    });
   });
 
-  test("scrolled up, it offers Jump to latest, which follows again", async () => {
+  describe("collapse", () => {
+    test("collapses to one bar with a summary of the last 5 minutes, and expands again", async () => {
+      vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-08T12:04:00Z") });
+      try {
+        const user = userEvent.setup();
+        const { live } = await renderLive();
+        const toggle = screen.getByRole("button", { name: "Logs" });
+        expect(toggle).toHaveAttribute("aria-expanded", "true");
+        live.line(logLine("hot", { level: "CRITICAL" }));
+        live.line(logLine("warm", { level: "WARN" }));
+        live.line(logLine("warm too", { level: "WARN" }));
+        live.line(logLine("fine"));
+        live.line(logLine("old", { timestamp: "2026-12-08T11:00:00.000Z" })); // outside the window
+        await waitFor(() => expect(rows()).toHaveLength(5));
+
+        await user.click(toggle);
+        expect(toggle).toHaveAttribute("aria-expanded", "false");
+        expect(screen.queryByRole("list", { name: "Log lines" })).not.toBeInTheDocument();
+        expect(screen.queryByRole("radiogroup", { name: "Level" })).not.toBeInTheDocument();
+        expect(screen.getByText("Last 5 min: 1 critical · 2 warn · 1 info")).toBeInTheDocument();
+        expect(screen.getByText("Streaming")).toBeInTheDocument(); // still subscribed
+        live.line(logLine("meanwhile", { level: "ERROR" }));
+        await waitFor(() => expect(screen.getByText("Last 5 min: 1 critical · 1 error · 2 warn · 1 info")).toBeInTheDocument());
+
+        await user.click(screen.getByRole("button", { name: "Expand" }));
+        expect(toggle).toHaveAttribute("aria-expanded", "true");
+        expect(await screen.findByText("meanwhile")).toBeInTheDocument();
+        expect(rows()).toHaveLength(6);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    test("starts collapsed when asked, saying so when no line is recent", async () => {
+      await renderLive(<LogsPanel droneIds={[]} defaultCollapsed />);
+      expect(screen.getByRole("button", { name: "Logs" })).toHaveAttribute("aria-expanded", "false");
+      expect(screen.getByText("Last 5 min: no lines")).toBeInTheDocument();
+      expect(screen.queryByRole("list", { name: "Log lines" })).not.toBeInTheDocument();
+    });
+
+    test("summarize counts lines by level within the window", () => {
+      const lines = new LogBuffer<LogItem>(10);
+      const at = (s: number, level: LogEntry["level"]): LogEntry => ({ ...logLine("m", { level, timestamp: `2026-12-08T12:00:${String(s).padStart(2, "0")}.000Z` }), id: s });
+      lines.push(at(1, "DEBUG"));
+      lines.push(at(2, "UNKNOWN"));
+      lines.push({ id: 3, skipped: 4 });
+      lines.push(at(30, "INFO"));
+      const now = Date.parse("2026-12-08T12:00:40Z");
+      expect(summarize(lines, now, 60_000)).toBe("Last 1 min: 1 info · 2 debug");
+      expect(summarize(lines, now, 15_000)).toBe("Last 0 min: 1 info");
+    });
+  });
+
+  test("on a phone the rows are taller, with the message under the rest", async () => {
+    setViewportWidth(390);
+    const { live } = await renderLive();
+    live.line(logLine("wrapped"));
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(rows()[0]).toHaveStyle({ height: `${LOG_ROW_HEIGHT_NARROW}px` });
+    expect(screen.getByRole("button", { name: "wrapped" })).toHaveClass("basis-full");
+    setViewportWidth(1024);
+    await waitFor(() => expect(rows()[0]).toHaveStyle({ height: `${LOG_ROW_HEIGHT}px` }));
+  });
+
+  test("the device on a line links to its drone", async () => {
+    const { live } = await renderLive();
+    live.line(logLine("hello", { drone_id: "drn-0002" }));
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    expect(within(rows()[0]).getByRole("link", { name: "drn-0002" })).toHaveAttribute("href", "/drones/drn-0002");
+  });
+
+  test("scrolling up pauses the view; the pill counts the new lines, then resumes and jumps to the newest", async () => {
     const user = userEvent.setup();
     const { live } = await renderLive();
     for (let i = 0; i < 100; i++) live.line(logLine(`line ${i}`));
     await screen.findByText("line 99");
-    expect(screen.queryByRole("button", { name: "Jump to latest" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /new line/ })).not.toBeInTheDocument();
 
     act(() => {
       screen.getByRole("region", { name: "Log lines, scrollable" }).scrollTop = 0;
     });
-    const jump = await screen.findByRole("button", { name: "Jump to latest" });
+    expect(await screen.findByText("Paused")).toBeInTheDocument();
     live.line(logLine("line 100"));
-    await waitFor(() => expect(screen.getByText("line 0")).toBeInTheDocument());
+    await waitFor(() => expect(pill()).toHaveTextContent("1 new line"));
+    expect(screen.getByText("line 0")).toBeInTheDocument();
     expect(screen.queryByText("line 100")).not.toBeInTheDocument();
 
-    await user.click(jump);
+    await user.click(pill());
     expect(await screen.findByText("line 100")).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByRole("button", { name: "Jump to latest" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("button", { name: /new line/ })).not.toBeInTheDocument());
+    expect(screen.getByText("Streaming")).toBeInTheDocument();
   });
 
   test("pauses the subscription while the tab is hidden; on return it resubscribes and backfills", async () => {
@@ -426,15 +544,15 @@ describe("LiveLogView", () => {
     for (let i = 0; i < 100; i++) live.line(logLine(`line ${i}`));
     await screen.findByText("line 99");
     act(() => {
-      screen.getByRole("region", { name: "Log lines, scrollable" }).scrollTop = 0;
+      screen.getByRole("region", { name: "Log lines, scrollable" }).scrollTop = 0; // pauses by itself
     });
     await screen.findByText("line 0");
-    await user.click(screen.getByRole("button", { name: "Pause" }));
+    await screen.findByText("Paused");
 
     live.lose();
     live.line(logLine("after gap"));
     live.line(logLine("next"));
-    await waitFor(() => expect(screen.getByText("2 new lines")).toBeInTheDocument());
+    await waitFor(() => expect(pill()).toHaveTextContent("2 new lines"));
     expect(screen.getByText("line 0")).toBeInTheDocument(); // still where the user was
     expect(asked).toHaveLength(1); // no reload
 
@@ -510,7 +628,7 @@ describe("LiveLogView", () => {
     await waitFor(() => expect((server.received as { type: string }[]).some((m) => m.type === "subscribe")).toBe(true));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Something went wrong in the live log view.");
-    expect(screen.getByRole("heading", { name: "Live logs" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Logs" })).toBeInTheDocument();
     expect(screen.getByRole("status", { name: "Connection" })).toBeInTheDocument(); // the rest of the page lives
     await user.click(within(alert).getByRole("button", { name: "Reload" }));
     expect(reload).toHaveBeenCalledOnce();
@@ -523,7 +641,7 @@ describe("LiveLogView", () => {
       <StrictMode>
         {view(
           <Activity mode={mode}>
-            <LiveLogView />
+            <LogsPanel />
           </Activity>,
         )}
       </StrictMode>

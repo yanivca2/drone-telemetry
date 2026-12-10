@@ -4,8 +4,9 @@ import { vi } from "vitest";
  * jsdom lays nothing out and cannot scroll. Give every element a 1024 × 600
  * px client box, a scroll height equal to its first child's style height
  * (the virtualised lists' full height), and a scrollTop that scrollTo and
- * assignment move and that fires "scroll", so a virtualiser can measure,
- * scroll and be scrolled. Call it in beforeEach; it lasts for the test file.
+ * assignment move and that fires "scroll" when it moved, so a virtualiser
+ * can measure, scroll and be scrolled. Call it in beforeEach; it lasts for
+ * the test file.
  */
 export function installScrollBox(clientHeight = 600): void {
   const tops = new WeakMap<Element, number>();
@@ -16,7 +17,9 @@ export function installScrollBox(clientHeight = 600): void {
   });
   const setTop = (el: Element, top: number) => {
     const max = Math.max(0, el.scrollHeight - clientHeight);
-    tops.set(el, Math.min(Math.max(0, top), max));
+    const next = Math.min(Math.max(0, top), max);
+    if (next === (tops.get(el) ?? 0)) return; // as in a browser: no event when nothing moved
+    tops.set(el, next);
     // Browsers fire scroll events asynchronously, never inside the write.
     queueMicrotask(() => el.dispatchEvent(new Event("scroll")));
   };

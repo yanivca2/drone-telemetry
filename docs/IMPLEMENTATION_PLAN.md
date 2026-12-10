@@ -333,7 +333,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 - [x] **E6.0 UI foundation and app shell**
 
-  Add shadcn/ui (Tailwind with Radix components), `lucide-react` icons and the Geist font. Define design tokens as CSS variables, including the four status colours (Nominal, Warning, Critical, Offline), with a dark theme by default and a light toggle. Build the app shell: a top bar with the product name, drone ID search, the `ConnectionBadge` and the theme toggle. Layouts are responsive from the start, from phone to desktop widths. Use `sonner` for toasts. Stick to standard kit components: no custom chart library or elaborate CSS.
+  Add shadcn/ui (Tailwind with Radix components), `lucide-react` icons and the Geist font. Define design tokens as CSS variables, including the four status colours (Nominal, Warning, Critical, Offline), with a dark theme by default and a light toggle. Build the app shell: a top bar with the product name, drone ID search, the `ConnectionBadge` (today's `LiveBadge`) and the theme toggle. Layouts are responsive from the start, from phone to desktop widths. Use `sonner` for toasts. Stick to standard kit components: no custom chart library or elaborate CSS.
 
   *Done when:* component tests cover the shell and the theme toggle, and an axe check finds no accessibility violations. *Commit:* `feat(web): UI foundation, design tokens and app shell`
 - [x] **E6.1 Presence**
@@ -358,7 +358,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   *Done when:* handler tests cover each filter, including an area search. *Commit:* `feat(api): fleet and drone endpoints with OpenAPI spec`
 - [x] **E6.5 Web data layer**
 
-  TanStack Query for REST; `openapi-typescript` generates `types.ts` at build time. Add `LiveSocket` with `useLiveStream`: reconnect with backoff (0.5 s to 10 s), re-subscribe, refetch on a `seq` gap or `resync`, reference-counted subscriptions, and a `ConnectionBadge`. Views use snapshot-then-stream with version checks.
+  TanStack Query for REST; `openapi-typescript` generates `types.ts` at build time. Add `LiveSocket` with `useLiveStream`: reconnect with backoff (0.5 s to 10 s), re-subscribe, refetch on a `seq` gap or `resync`, reference-counted subscriptions, and a `ConnectionBadge` (today's `LiveBadge`). Views use snapshot-then-stream with version checks.
 
   *Done when:* tests cover reconnect, gap refetch, a late snapshot not overwriting a newer event, and older state events still queued behind a `resync` (the broker sends it ahead of the queue) not overwriting the reloaded snapshot. *Commit:* `feat(web): typed REST client and LiveSocket`
 - [x] **E6.6 Fleet Dashboard: tiles and drone list**

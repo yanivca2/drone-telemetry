@@ -1,6 +1,9 @@
 import { describe, expect, test } from "vitest";
 
-import { ALERT_FADE_MS, CHART_GAP_MIN_MS, HEALTH_POLL_MS, CHART_LIVE_FRAMES, CHART_RELOAD_MS, FLEET_RECONCILE_MS, LOG_BACKFILL_LINES, LOG_BUFFER_LINES, WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS, apiUrlFrom, intFrom, liveSocketUrl } from "./config";
+import {
+  ALERT_AGE_WARN_MS, ALERT_FADE_MS, ALERT_GROUP_ROWS, CHART_GAP_MIN_MS, CHART_LIVE_FRAMES, CHART_RELOAD_MS, FLEET_RECONCILE_MS, HEALTH_POLL_MS, LIVE_STALE_MS, LOG_BACKFILL_LINES,
+  LOG_BUFFER_LINES, LOG_SUMMARY_WINDOW_MS, TABLE_PAGE_SIZE, WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS, apiUrlFrom, intFrom, liveSocketUrl,
+} from "./config";
 
 describe("intFrom", () => {
   test("takes a positive whole number of milliseconds, else the default", () => {
@@ -29,6 +32,10 @@ describe("intFrom", () => {
   test("a resolved alert fades out of the feed over 5 s by default", () => {
     expect(ALERT_FADE_MS).toBe(5000);
     expect([CHART_RELOAD_MS, CHART_GAP_MIN_MS, CHART_LIVE_FRAMES]).toEqual([60_000, 30_000, 4000]);
+  });
+
+  test("the redesign's limits: stale after 10 s, alerts amber after 5 min, 50 rows a page, 5 alerts a group, a 5-minute log summary", () => {
+    expect([LIVE_STALE_MS, ALERT_AGE_WARN_MS, TABLE_PAGE_SIZE, ALERT_GROUP_ROWS, LOG_SUMMARY_WINDOW_MS]).toEqual([10_000, 300_000, 50, 5, 300_000]);
   });
 });
 

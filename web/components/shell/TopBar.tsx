@@ -1,7 +1,7 @@
 import { Plane } from "lucide-react";
 import Link from "next/link";
 
-import { ConnectionBadge } from "@/components/common/ConnectionBadge";
+import { LiveBadge } from "@/components/common/LiveBadge";
 
 import { DroneSearch } from "./DroneSearch";
 import { HealthBanner } from "./HealthBanner";
@@ -25,7 +25,7 @@ export function TopBar() {
           <DroneSearch />
         </div>
         <div className="ml-auto flex items-center gap-2 sm:ml-0">
-          <ConnectionBadge />
+          <LiveBadge />
           <ThemeToggle />
         </div>
       </div>

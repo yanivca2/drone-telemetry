@@ -259,6 +259,24 @@ export function ruleLabel(rule: string): string {
   return rule.replaceAll("_", " ");
 }
 
+/** The rules the server ships, as the dashboard names them: in full, and short for a badge. */
+const alertTypes: Record<string, { name: string; short: string }> = {
+  motor_overheat: { name: "Motor overheat", short: "Overheat" },
+  low_battery: { name: "Low battery", short: "Low battery" },
+  weak_signal: { name: "Weak signal", short: "Weak signal" },
+};
+
+/** A rule as an alert type's name: "Motor overheat"; an unknown rule's ID as capitalised words. */
+export function alertTypeName(rule: string): string {
+  const words = ruleLabel(rule);
+  return alertTypes[rule]?.name ?? words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/** A rule as a short alert type for a badge: "Overheat". */
+export function alertTypeShort(rule: string): string {
+  return alertTypes[rule]?.short ?? alertTypeName(rule);
+}
+
 const units: Record<AlertRule["metric"], string> = { battery_pct: "%", motor_temp_c: " °C", signal_dbm: " dBm" };
 
 /** A reading of rule's metric with its unit, such as "92.4 °C"; without the rules, the number alone. */

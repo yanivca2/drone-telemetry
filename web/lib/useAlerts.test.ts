@@ -4,7 +4,7 @@ import { alert } from "@/test/fixtures";
 
 import type { Alert } from "./api";
 import type { AlertEvent } from "./messages";
-import { applyEvents, compareAlerts, type FeedAlert, formatReading, mergeSnapshot, ruleLabel } from "./useAlerts";
+import { alertTypeName, alertTypeShort, applyEvents, compareAlerts, type FeedAlert, formatReading, mergeSnapshot, ruleLabel } from "./useAlerts";
 import { testRules } from "@/test/msw/handlers";
 
 const v = (s: number) => `2026-12-09T10:00:${String(s).padStart(2, "0")}Z`;
@@ -64,6 +64,9 @@ describe("alert feed merging", () => {
 
   test("rules read as words, readings with their unit", () => {
     expect(ruleLabel("motor_overheat")).toBe("motor overheat");
+    expect([alertTypeName("motor_overheat"), alertTypeShort("motor_overheat")]).toEqual(["Motor overheat", "Overheat"]);
+    expect([alertTypeName("low_battery"), alertTypeShort("weak_signal")]).toEqual(["Low battery", "Weak signal"]);
+    expect([alertTypeName("gps_degraded"), alertTypeShort("gps_degraded")]).toEqual(["Gps degraded", "Gps degraded"]); // a rule the dashboard does not know
     expect(formatReading(92.44, "motor_overheat", testRules)).toBe("92.4 °C");
     expect(formatReading(12, "low_battery", testRules)).toBe("12.0%");
     expect(formatReading(-104.2, "weak_signal", testRules)).toBe("-104.2 dBm");

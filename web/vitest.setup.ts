@@ -5,6 +5,7 @@ import * as axeMatchers from "vitest-axe/matchers";
 
 import { listen, server, takeUnhandled } from "./test/msw/server";
 import { location, resetLocation, router } from "./test/navigation";
+import { fakeMatchMedia, resetViewport } from "./test/viewport";
 
 expect.extend(axeMatchers);
 
@@ -19,21 +20,11 @@ vi.mock("next/navigation", () => ({
   },
 }));
 
-// jsdom has no matchMedia; next-themes and sonner query the colour scheme.
-// Report a browser that prefers nothing, so the app's own default (dark) applies.
-Object.defineProperty(window, "matchMedia", {
-  configurable: true,
-  value: (query: string): MediaQueryList => ({
-    matches: false,
-    media: query,
-    onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
-    dispatchEvent: () => false,
-  }),
-});
+// jsdom has no matchMedia; next-themes and sonner query the colour scheme,
+// and the pages their width. Report a browser that prefers nothing, so the
+// app's own default (dark) applies, and answer width queries from
+// window.innerWidth (1024 px by default; test/viewport.ts changes it).
+Object.defineProperty(window, "matchMedia", { configurable: true, value: fakeMatchMedia });
 
 // jsdom has no ResizeObserver; the virtualised lists only need it to exist.
 globalThis.ResizeObserver ??= class {
@@ -52,6 +43,7 @@ afterEach(() => {
   server.resetHandlers();
   vi.clearAllMocks();
   resetLocation();
+  resetViewport();
   // The theme choice persists in localStorage; start each test from the default.
   localStorage.clear();
   document.documentElement.className = "";

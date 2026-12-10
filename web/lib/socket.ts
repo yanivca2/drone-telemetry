@@ -12,7 +12,7 @@
 import { WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS, WS_IDLE_TIMEOUT_MS } from "./config";
 import { isEventData, parseMessage } from "./messages";
 
-/** The socket's state, as the ConnectionBadge shows it. */
+/** The socket's state, as the LiveBadge shows it. */
 export type SocketState = "connecting" | "live" | "reconnecting";
 
 export type StreamName = "fleet" | "alerts" | "commands" | "logs" | "telemetry";
@@ -98,6 +98,7 @@ export class LiveSocket {
   private lastWarnAt = Number.NEGATIVE_INFINITY;
   private nextId = 0;
   private stateValue: SocketState = "connecting";
+  private lastMessage: number | undefined;
   private readonly stateListeners = new Set<() => void>();
   private readonly byKey = new Map<string, Subscription>();
   private readonly byId = new Map<string, Subscription>();
@@ -115,6 +116,15 @@ export class LiveSocket {
   /** The current state. */
   get state(): SocketState {
     return this.stateValue;
+  }
+
+  /**
+   * Client time (ms) of the last message from the server, heartbeats
+   * included; undefined before the first. The live badge reads it to tell
+   * fresh data from stale.
+   */
+  get lastMessageAt(): number | undefined {
+    return this.lastMessage;
   }
 
   /** Calls listener whenever the state changes; returns a function that stops it. */
@@ -195,6 +205,7 @@ export class LiveSocket {
     });
     ws.addEventListener("message", (e: MessageEvent) => {
       if (this.ws !== ws) return; // given up on: its late messages count for nothing
+      this.lastMessage = Date.now();
       this.armIdle(ws);
       this.receive(e.data);
     });
