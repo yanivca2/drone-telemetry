@@ -82,6 +82,7 @@ CREATE TABLE telemetry_1m (
   samples      int NOT NULL,
   PRIMARY KEY (drone_id, bucket)
 );
+CREATE INDEX ON telemetry_1m (bucket);  -- retention deletes by age
 
 CREATE TABLE logs (
   drone_id      text        NOT NULL,
@@ -161,7 +162,7 @@ Every write can safely run twice. High-volume rows arrive in batches through `CO
 | Alert updated, acknowledged, resolved | Shard worker | `UPDATE … WHERE alert_id = $1 AND status IN (…)` | Zero rows; no change |
 | Command created | Command service | `INSERT`, unique on `(drone_id, idempotency_key)` | Returns the first command |
 | Command transitions | Command service | Guarded `UPDATE` (server design doc) | Zero rows; logged as late or repeat |
-| `telemetry_1m` rollup | Rollup job, every 60 s | `INSERT … SELECT date_bin('1 minute', timestamp, …) … GROUP BY … ON CONFLICT DO UPDATE` over the last 3 minutes | Recomputed; late frames are folded in |
+| `telemetry_1m` rollup | Rollup job, every 60 s (`ROLLUP_INTERVAL`) | `INSERT … SELECT date_bin('1 minute', timestamp, …) … GROUP BY … ON CONFLICT DO UPDATE` over the last 3 minutes (`ROLLUP_WINDOW`), read drone by drone through `telemetry (drone_id, timestamp DESC)`; the same pass deletes rows older than `ROLLUP_RETENTION` | Recomputed; late frames are folded in. A pass after failed ones, or the first after a restart (from `ROLLUP_WINDOW` plus `CLOCK_SKEW_MAX` before the newest stored minute, at most `TELEMETRY_RETENTION` back, an hour per statement), reaches back far enough that no minute is skipped. A frame arriving later than the window while passes succeed stays raw only |
 
 **Why the staging table?** `COPY` is the fastest way into PostgreSQL but cannot skip conflicts on its own. Copying into an unlogged staging table and moving rows across with `ON CONFLICT DO NOTHING` keeps both the speed and the dedup.
 

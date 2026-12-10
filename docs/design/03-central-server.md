@@ -290,6 +290,7 @@ Every limit in this doc is configurable, and every drop, duplicate or backlog it
 | `TELEMETRY_RETENTION` / `LOG_RETENTION` | `6h` / `2h` | How long raw telemetry and logs are kept; older partitions are dropped |
 | `PARTITIONS_AHEAD` / `PARTITION_UPKEEP_INTERVAL` | `3` / `5m` | Hourly partitions made ahead of time, and how often upkeep runs (under 1h) |
 | `PARTITION_LOCK_TIMEOUT` | `2s` | How long upkeep waits for a table lock before leaving the work to the next pass |
+| `ROLLUP_INTERVAL` / `ROLLUP_WINDOW` / `ROLLUP_RETENTION` | `60s` / `3m` / `168h` (7 days) | How often `telemetry_1m` is recomputed, how many recent minutes each pass recomputes (at least `ROLLUP_INTERVAL` + 1m), and how long its rows are kept |
 | `HTTP_ADDR` | `:8080` | One port for agent, REST and WebSocket traffic |
 | `INGEST_MAX_BODY_BYTES` / `INGEST_MAX_DECOMPRESSED_BYTES` | `1MB` / `16MB` | Largest ingest body as sent (gzipped), and once decompressed |
 | `CLOCK_SKEW_LOG_INTERVAL` | `1h` | Least time between two clock skew logs of one drone |

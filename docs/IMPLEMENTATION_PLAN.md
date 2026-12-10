@@ -494,7 +494,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As an operator, I open one drone and see where it is and how it is doing now, how its metrics moved over the last minutes or hours, its alerts, its logs and its commands, all on one page.
 
-- [ ] **E10.1 Per-minute rollup**
+- [x] **E10.1 Per-minute rollup**
 
   A job every 60 s recomputes the last 3 minutes of `telemetry_1m` (averages, minimums, maximums) with `ON CONFLICT DO UPDATE`, so late frames are folded in. Rollups older than `ROLLUP_RETENTION` (7 days) are deleted.
 

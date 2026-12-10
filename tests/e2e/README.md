@@ -51,6 +51,7 @@ Pick by what the change touches:
 | Change | Run |
 | --- | --- |
 | Agent shipping, batching or retries; server ingest or the batch writer | `DRILLS="smoke ingest backpressure"` |
+| A database migration, partition upkeep or the telemetry rollup | `DRILLS="smoke ingest"` |
 | The simulator, its control API or the C generator | `DRILLS="control" SPECS="kernel-restart"` |
 | Presence, the offline sweep or fleet deltas | `DRILLS="presence" SPECS="presence fleet"` |
 | Alert rules, the alert engine or writer, the alert API, the simulator's scenarios | `DRILLS="alerts" SPECS="fleet"` |

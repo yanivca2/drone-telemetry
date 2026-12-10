@@ -46,6 +46,9 @@ type Config struct {
 	Retention         store.Retention // TELEMETRY_RETENTION, LOG_RETENTION, PARTITIONS_AHEAD
 	PartitionUpkeep   time.Duration   // PARTITION_UPKEEP_INTERVAL: how often partitions are made and dropped; under 1h
 	PartitionLock     time.Duration   // PARTITION_LOCK_TIMEOUT: how long upkeep waits for a table lock
+	RollupInterval    time.Duration   // ROLLUP_INTERVAL: how often telemetry_1m is recomputed
+	RollupWindow      time.Duration   // ROLLUP_WINDOW: how far back each rollup pass recomputes; at least ROLLUP_INTERVAL + 1m
+	RollupRetention   time.Duration   // ROLLUP_RETENTION: how long telemetry_1m rows are kept
 	ShardCount        int             // SHARD_COUNT: workers that own drone state
 	ShardInbox        int             // SHARD_INBOX: batches each worker queues
 	StaleAfter        time.Duration   // STALE_AFTER: frames older than this skip alerts; logs are marked late
@@ -97,6 +100,9 @@ func loadConfig(env *config.Env) (Config, error) {
 		},
 		PartitionUpkeep:   env.Duration("PARTITION_UPKEEP_INTERVAL", 5*time.Minute),
 		PartitionLock:     env.Duration("PARTITION_LOCK_TIMEOUT", 2*time.Second),
+		RollupInterval:    env.Duration("ROLLUP_INTERVAL", store.DefaultRollupInterval),
+		RollupWindow:      env.Duration("ROLLUP_WINDOW", store.DefaultRollupWindow),
+		RollupRetention:   env.Duration("ROLLUP_RETENTION", store.DefaultRollupRetention),
 		ShardCount:        env.Int("SHARD_COUNT", 32, 1),
 		ShardInbox:        env.Int("SHARD_INBOX", 256, 1),
 		StaleAfter:        env.Duration("STALE_AFTER", 30*time.Second),
@@ -143,6 +149,10 @@ func loadConfig(env *config.Env) (Config, error) {
 	if cfg.PartitionUpkeep >= time.Hour {
 		// The writer's window counts on partitions made within the last hour.
 		err = errors.Join(err, fmt.Errorf("PARTITION_UPKEEP_INTERVAL=%v: want less than 1h", cfg.PartitionUpkeep))
+	}
+	if cfg.RollupWindow < cfg.RollupInterval+time.Minute {
+		// Each minute must be recomputed at least once after it ends.
+		err = errors.Join(err, fmt.Errorf("ROLLUP_WINDOW=%v: want at least ROLLUP_INTERVAL + 1m (%v)", cfg.RollupWindow, cfg.RollupInterval+time.Minute))
 	}
 	return cfg, err
 }
@@ -261,6 +271,15 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	keeperDone := make(chan struct{})
 	go func() { keeper.Run(keeperCtx); close(keeperDone) }()
 	defer func() { stopKeeper(); <-keeperDone }()
+	// telemetry_1m follows raw telemetry, late frames included.
+	rollup := &store.Rollup{
+		Pool: pool, Interval: cfg.RollupInterval, Window: cfg.RollupWindow, Retention: cfg.RollupRetention,
+		MaxCatchUp: cfg.Retention.Telemetry, ClockSkewMax: cfg.ClockSkewMax, Clock: clock.Real(), Logger: logger,
+	}
+	rollupCtx, stopRollup := context.WithCancel(ctx)
+	rollupDone := make(chan struct{})
+	go func() { rollup.Run(rollupCtx); close(rollupDone) }()
+	defer func() { stopRollup(); <-rollupDone }()
 
 	writerCfg := cfg.Writer
 	writerCfg.Retention = cfg.Retention

@@ -147,7 +147,8 @@ func TestLoadConfig(t *testing.T) {
 		cfg.FleetDeltas != 250*time.Millisecond || cfg.FleetSummary != time.Second || cfg.APIPageSize != 100 || cfg.APIDBTimeout != 5*time.Second || cfg.WSLogRate != 200 || cfg.APILogLimitMax != 1000 ||
 		cfg.AlertRulesFile != "/config/alerts.yaml" || cfg.AlertPublish != 5*time.Second ||
 		cfg.CommandTimeout != 30*time.Second || cfg.CommandPollWait != 25*time.Second || cfg.CommandPollMax != time.Minute ||
-		cfg.CommandSweep != time.Second {
+		cfg.CommandSweep != time.Second ||
+		cfg.RollupInterval != time.Minute || cfg.RollupWindow != 3*time.Minute || cfg.RollupRetention != 7*24*time.Hour {
 		t.Fatalf("defaults = %+v", cfg)
 	}
 	if _, err = loadConfig(config.FromMap(map[string]string{"WS_CLIENT_BUFFER": "0", "SHUTDOWN_TIMEOUT": "soon"})); err == nil {
@@ -160,6 +161,14 @@ func TestLoadConfig(t *testing.T) {
 	if _, err = loadConfig(config.FromMap(map[string]string{"COMMAND_POLL_WAIT": "61s"})); err == nil ||
 		!strings.Contains(err.Error(), "COMMAND_POLL_MAX_WAIT") {
 		t.Fatalf("a default wait past the longest: err = %v, want it refused", err)
+	}
+	// Every minute is recomputed at least once after it ends.
+	if _, err = loadConfig(config.FromMap(map[string]string{"ROLLUP_INTERVAL": "2m", "ROLLUP_WINDOW": "2m59s"})); err == nil ||
+		!strings.Contains(err.Error(), "ROLLUP_WINDOW") {
+		t.Fatalf("a rollup window shorter than the interval plus a minute: err = %v, want it refused", err)
+	}
+	if _, err = loadConfig(config.FromMap(map[string]string{"ROLLUP_INTERVAL": "2m", "ROLLUP_WINDOW": "3m"})); err != nil {
+		t.Fatalf("a rollup window of exactly the interval plus a minute: %v", err)
 	}
 	// An item ingest takes must fit before the last hour made ahead.
 	if _, err = loadConfig(config.FromMap(map[string]string{"PARTITIONS_AHEAD": "1"})); err == nil ||
