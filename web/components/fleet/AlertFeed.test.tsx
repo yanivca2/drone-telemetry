@@ -406,7 +406,8 @@ describe("AlertFeedView", () => {
 
   test("a resolved alert still leaves after the clock steps back", async () => {
     serve(() => []);
-    const { send } = await renderFeed(50);
+    // A fade long enough that a loaded machine (make check runs three suites side by side) sees the alert before it leaves.
+    const { send } = await renderFeed(400);
     await screen.findByText("No open alerts");
     send(event("opened", alert("a1", { version: v(1) })));
     await waitFor(() => expect(rows()).toHaveLength(1));
