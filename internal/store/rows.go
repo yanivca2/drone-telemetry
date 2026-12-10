@@ -63,8 +63,8 @@ func checkText(fields ...string) error {
 	return nil
 }
 
-// point is a location as PostgreSQL's point(lon, lat).
-func point(l contract.Location) pgtype.Point {
+// Point is a location as PostgreSQL's point(lon, lat).
+func Point(l contract.Location) pgtype.Point {
 	return pgtype.Point{P: pgtype.Vec2{X: l.Lon, Y: l.Lat}, Valid: true}
 }
 
@@ -78,7 +78,7 @@ func (r *TelemetryRow) Values() ([]any, error) {
 		return nil, err
 	}
 	return []any{r.DroneID, boot, r.Seq, r.Timestamp.Time, r.ReceivedAt,
-		point(r.Location), float32(r.BatteryPct), float32(r.SignalDBm), float32(r.MotorTempC), r.Status}, nil
+		Point(r.Location), float32(r.BatteryPct), float32(r.SignalDBm), float32(r.MotorTempC), r.Status}, nil
 }
 
 // Values returns the row in LogColumns order.
@@ -99,7 +99,7 @@ func (r *LogRow) Values() ([]any, error) {
 	}
 	location := pgtype.Point{}
 	if r.Location != nil {
-		location = point(*r.Location)
+		location = Point(*r.Location)
 	}
 	firmware := pgtype.Text{String: r.FirmwareVer, Valid: r.FirmwareVer != ""}
 	return []any{r.DroneID, boot, r.Seq, r.Timestamp.Time, r.ReceivedAt,

@@ -89,8 +89,8 @@ func TestClassification(t *testing.T) {
 			t.Parallel()
 			d := NewDroneState("drn-0001", 16)
 			for _, s := range tc.steps {
-				if got := d.Classify(s.f, s.now, staleAfter); got != s.want {
-					t.Fatalf("%s: Classify = %v, want %v", s.name, got, s.want)
+				if got := d.classify(s.f, s.now, staleAfter); got != s.want {
+					t.Fatalf("%s: classify = %v, want %v", s.name, got, s.want)
 				}
 				if got := d.Observe(s.f, s.now, staleAfter); got != s.want {
 					t.Fatalf("%s: Observe = %v, want %v", s.name, got, s.want)

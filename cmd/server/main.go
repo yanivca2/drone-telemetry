@@ -200,6 +200,19 @@ func loadConfig(env *config.Env) (Config, error) {
 	return cfg, err
 }
 
+// closeOrLog closes a component within timeout when run returns early, and
+// logs what it could not finish: on a start that failed, the error run
+// returns says why it failed, so this is the only place the loss would show.
+// After a graceful shutdown the component is closed already and this returns
+// at once (keep ctx's values, not its cancellation).
+func closeOrLog(ctx context.Context, logger *slog.Logger, timeout time.Duration, name string, close func(context.Context) error) {
+	closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	defer cancel()
+	if err := close(closeCtx); err != nil {
+		logger.Warn("not everything was written before exit", "component", name, "err", err)
+	}
+}
+
 // countAlerts counts the alerts of every drone.
 func countAlerts(byDrone map[string][]alerts.Alert) int {
 	n := 0
@@ -407,19 +420,11 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	writer.Start(ctx)
 	// Stops the writer when run returns early; after a graceful shutdown it
 	// is already closed and this returns at once.
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
-		defer cancel()
-		_ = writer.Close(closeCtx)
-	}()
+	defer closeOrLog(ctx, logger, cfg.ShutdownTimeout, "row writer", writer.Close)
 
 	drones := store.NewDroneWriter(pool, cfg.Writer.FlushInterval, logger)
 	drones.Start(ctx)
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
-		defer cancel()
-		_ = drones.Close(closeCtx)
-	}()
+	defer closeOrLog(ctx, logger, cfg.ShutdownTimeout, "drone writer", drones.Close)
 
 	alertWriter := store.NewAlertWriter(pool, cfg.Writer.FlushInterval, logger)
 
@@ -470,11 +475,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	// writes what they changed last.
 	alertWriter.Conflict = shards.Adopt
 	alertWriter.Start(ctx)
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
-		defer cancel()
-		_ = alertWriter.Close(closeCtx)
-	}()
+	defer closeOrLog(ctx, logger, cfg.ShutdownTimeout, "alert writer", alertWriter.Close)
 	// The feed outlives ctx: it stops after the shards (deferred first, so
 	// it runs last). Its final flush may find the clients already closed;
 	// they reload /api/drones when they reconnect.
@@ -485,11 +486,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 
 	// Stops the workers when run returns early; after a graceful shutdown
 	// they have stopped already. Deferred after the writer's, so it runs first.
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), cfg.ShutdownTimeout)
-		defer cancel()
-		_ = shards.Close(closeCtx)
-	}()
+	defer closeOrLog(ctx, logger, cfg.ShutdownTimeout, "shards", shards.Close)
 
 	var lc net.ListenConfig
 	ln, err := lc.Listen(ctx, "tcp", cfg.HTTPAddr)
@@ -503,7 +500,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			_ = ln.Close()
 			return fmt.Errorf("listen on %s: %w", cfg.PprofAddr, err)
 		}
-		debug := &http.Server{Handler: obs.DebugHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: cfg.IdleTimeout}
+		debug := &http.Server{Handler: obs.DebugHandler(), ReadHeaderTimeout: obs.ReadHeaderTimeout, IdleTimeout: cfg.IdleTimeout}
 		debugDone := make(chan struct{})
 		go func() { _ = debug.Serve(debugLn); close(debugDone) }()
 		defer func() { _ = debug.Close(); <-debugDone }()
@@ -567,7 +564,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	mux.Handle("GET /metrics", metrics.Handler())
 	// No ReadTimeout or WriteTimeout: they would cut off WebSockets. The ingest
 	// handler bounds its own body read instead.
-	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, IdleTimeout: cfg.IdleTimeout}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: obs.ReadHeaderTimeout, IdleTimeout: cfg.IdleTimeout}
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.Serve(ln) }()

@@ -17,16 +17,15 @@ import (
 func Handler(load func(context.Context) (store.SeedInfo, bool, error), logger *slog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		info, ok, err := load(r.Context())
-		w.Header().Set("Content-Type", "application/json")
+		// Errors are plain text, as on the other /v1 routes.
 		switch {
 		case err != nil:
-			logger.Error("seed info not read", "err", err)
-			w.WriteHeader(http.StatusServiceUnavailable)
-			_, _ = w.Write([]byte(`{"error":"seed info unavailable"}`))
+			logger.Error("seed: info not read", "err", err)
+			http.Error(w, "seed info unavailable", http.StatusServiceUnavailable)
 		case !ok:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"error":"not seeded"}`))
+			http.Error(w, "not seeded", http.StatusNotFound)
 		default:
+			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(contract.SeedInfo{
 				V: contract.Version, Epoch: contract.NewTimestamp(info.Epoch), WarningAt: contract.NewTimestamp(info.WarningAt),
 			})

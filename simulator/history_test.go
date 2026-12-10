@@ -31,7 +31,7 @@ func TestFetchHistory(t *testing.T) {
 	if err != nil || !h.Epoch.Equal(time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)) || !h.WarningAt.Equal(time.Date(2026, 12, 10, 11, 58, 0, 0, time.UTC)) {
 		t.Fatalf("history %+v, err %v", h, err)
 	}
-	if _, err := FetchHistory(t.Context(), http.DefaultClient, serveSeed(t, http.StatusNotFound, `{"error":"not seeded"}`)); !errors.Is(err, ErrNotSeeded) {
+	if _, err := FetchHistory(t.Context(), http.DefaultClient, serveSeed(t, http.StatusNotFound, "not seeded\n")); !errors.Is(err, ErrNotSeeded) {
 		t.Fatalf("not seeded: err %v", err)
 	}
 	for name, tc := range map[string]struct {

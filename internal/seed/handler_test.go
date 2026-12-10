@@ -23,17 +23,19 @@ func TestHandler(t *testing.T) {
 		err    error
 		status int
 		body   string
+		ctype  string
 	}{
 		{"seeded", store.SeedInfo{Epoch: epoch, WarningAt: epoch.Add(24*time.Hour - 2*time.Minute)}, true, nil, http.StatusOK,
-			`{"v":1,"epoch":"2026-12-09T12:00:00.000Z","warning_at":"2026-12-10T11:58:00.000Z"}` + "\n"},
-		{"not seeded", store.SeedInfo{}, false, nil, http.StatusNotFound, `{"error":"not seeded"}`},
-		{"database down", store.SeedInfo{}, false, errors.New("down"), http.StatusServiceUnavailable, `{"error":"seed info unavailable"}`},
+			`{"v":1,"epoch":"2026-12-09T12:00:00.000Z","warning_at":"2026-12-10T11:58:00.000Z"}` + "\n", "application/json"},
+		// Errors are plain text, as on the other /v1 routes.
+		{"not seeded", store.SeedInfo{}, false, nil, http.StatusNotFound, "not seeded\n", "text/plain; charset=utf-8"},
+		{"database down", store.SeedInfo{}, false, errors.New("down"), http.StatusServiceUnavailable, "seed info unavailable\n", "text/plain; charset=utf-8"},
 	} {
 		h := Handler(func(context.Context) (store.SeedInfo, bool, error) { return tc.info, tc.ok, tc.err }, slog.New(slog.DiscardHandler))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/seed", http.NoBody))
-		if rec.Code != tc.status || rec.Body.String() != tc.body || rec.Header().Get("Content-Type") != "application/json" {
-			t.Errorf("%s: %d %q", tc.name, rec.Code, rec.Body.String())
+		if rec.Code != tc.status || rec.Body.String() != tc.body || rec.Header().Get("Content-Type") != tc.ctype {
+			t.Errorf("%s: %d %q %s", tc.name, rec.Code, rec.Body.String(), rec.Header().Get("Content-Type"))
 		}
 	}
 }

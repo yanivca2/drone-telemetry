@@ -87,10 +87,10 @@ func TestARestoredDroneIsUnknownUntilItReportsOrTimesOut(t *testing.T) {
 	}
 
 	// The ordering rules carry on from the stored frame.
-	if c := d.Classify(frame(bootA, 40, time.Second), t0.Add(time.Second), staleAfter); c != HistoryOnly {
+	if c := d.classify(frame(bootA, 40, time.Second), t0.Add(time.Second), staleAfter); c != HistoryOnly {
 		t.Fatalf("an older frame of the stored boot = %v, want history", c)
 	}
-	if c := d.Classify(frame(bootA, 42, time.Second), t0.Add(time.Second), staleAfter); c != Current {
+	if c := d.classify(frame(bootA, 42, time.Second), t0.Add(time.Second), staleAfter); c != Current {
 		t.Fatalf("the next frame of the stored boot = %v, want current", c)
 	}
 }

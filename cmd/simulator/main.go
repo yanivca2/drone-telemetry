@@ -275,7 +275,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("CONTROL_ADDR: %w", err)
 	}
-	control := &http.Server{Handler: simulator.ControlHandler(f), ReadHeaderTimeout: 10 * time.Second}
+	control := &http.Server{Handler: simulator.ControlHandler(f), ReadHeaderTimeout: obs.ReadHeaderTimeout}
 	served := make(chan error, 1)
 	go func() { served <- control.Serve(ln) }()
 	logger.Info("control API listening", "addr", ln.Addr().String())

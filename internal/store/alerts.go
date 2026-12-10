@@ -268,10 +268,10 @@ func (w *AlertWriter) write(ctx context.Context, writes []*alertWrite) ([]*alert
 	for _, wr := range writes {
 		a := &wr.alert
 		if wr.insert {
-			b.Queue(insertAlert, a.ID, a.DroneID, a.Rule, a.Severity, a.Status, a.OpenedAt, orNull(a.AcknowledgedAt),
-				orNull(a.ResolvedAt), a.FirstValue, a.LastValue, a.PeakValue, a.BreachCount, a.LastBreachAt)
+			b.Queue(insertAlert, a.ID, a.DroneID, a.Rule, a.Severity, a.Status, a.OpenedAt, TimeOrNull(a.AcknowledgedAt),
+				TimeOrNull(a.ResolvedAt), a.FirstValue, a.LastValue, a.PeakValue, a.BreachCount, a.LastBreachAt)
 		}
-		b.Queue(updateAlert, a.ID, a.Status, orNull(a.AcknowledgedAt), orNull(a.ResolvedAt), a.LastValue, a.PeakValue,
+		b.Queue(updateAlert, a.ID, a.Status, TimeOrNull(a.AcknowledgedAt), TimeOrNull(a.ResolvedAt), a.LastValue, a.PeakValue,
 			a.BreachCount, a.LastBreachAt)
 	}
 	br := w.pool.SendBatch(ctx, &b)
@@ -325,7 +325,8 @@ func (w *AlertWriter) openAlertMet(ctx context.Context, wr *alertWrite) (alerts.
 	return found[0], nil
 }
 
-func orNull(t time.Time) *time.Time {
+// TimeOrNull is t for a row, or NULL for the zero time.
+func TimeOrNull(t time.Time) *time.Time {
 	if t.IsZero() {
 		return nil
 	}

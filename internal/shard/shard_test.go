@@ -314,7 +314,7 @@ func TestDropTotalsReachTheView(t *testing.T) {
 	if got := s.Stats().AgentDrops; !maps.Equal(got, want) {
 		t.Fatalf("agent drops = %v, want %v", got, want)
 	}
-	if got := DropLevels(); !slices.Equal(got, []string{"DEBUG", "INFO", "WARN", "ERROR", "CRITICAL", "UNKNOWN"}) {
+	if got := dropLevels[:]; !slices.Equal(got, []string{"DEBUG", "INFO", "WARN", "ERROR", "CRITICAL", "UNKNOWN"}) {
 		t.Fatalf("drop levels = %v", got)
 	}
 }

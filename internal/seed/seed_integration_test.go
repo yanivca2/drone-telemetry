@@ -112,7 +112,7 @@ func TestSeedOnceThenNothing(t *testing.T) {
 	if err != nil || !ok || !info.Epoch.Equal(set.Epoch) || !info.WarningAt.Equal(set.WarningAt) {
 		t.Errorf("seed info %+v, %v, %v; want %v, %v", info, ok, err, set.Epoch, set.WarningAt)
 	}
-	if !strings.Contains(logs.String(), "seed loaded") || !strings.Contains(logs.String(), "took=") {
+	if !strings.Contains(logs.String(), "seed: loaded") || !strings.Contains(logs.String(), "took=") {
 		t.Errorf("no seed log with its time: %s", logs.String())
 	}
 
@@ -124,7 +124,7 @@ func TestSeedOnceThenNothing(t *testing.T) {
 	if after := digest(t, pool); !mapsEqual(before, after) {
 		t.Fatalf("the second run changed the tables:\n%v\n%v", before, after)
 	}
-	if !strings.Contains(logs.String(), "seed skipped") {
+	if !strings.Contains(logs.String(), "seed: skipped") {
 		t.Errorf("no skip log: %s", logs.String())
 	}
 }

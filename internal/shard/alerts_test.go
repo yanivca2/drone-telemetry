@@ -118,7 +118,7 @@ func lastDelta(t *testing.T, rec *recorder, drone string) DroneDelta {
 // out those not made.
 func moves(s *Shards) []string {
 	var out []string
-	for _, t := range Transitions() {
+	for _, t := range transitions {
 		if n := s.Stats().AlertTransitions[t]; n > 0 {
 			out = append(out, fmt.Sprintf("%s>%s %d", t.From, t.To, n))
 		}

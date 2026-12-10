@@ -281,7 +281,7 @@ func TestRunSeedsAnEmptyDatabase(t *testing.T) {
 		t.Errorf("summary after seeding = %+v, want 10 Offline at once", sum)
 	}
 	stop()
-	for _, want := range []string{`"msg":"seed loaded"`, `"drones":31`, `"msg":"drones loaded","drones":31,"open_alerts":6`} {
+	for _, want := range []string{`"msg":"seed: loaded"`, `"drones":31`, `"msg":"drones loaded","drones":31,"open_alerts":6`} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("logs lack %s:\n%s", want, logs.String())
 		}
@@ -291,7 +291,7 @@ func TestRunSeedsAnEmptyDatabase(t *testing.T) {
 	if getJSON(t, addr+"/api/fleet/summary", &sum); sum.Total != 31 || sum.Offline != 0 || sum.Unknown != 31 {
 		t.Errorf("summary after a restart = %+v, want every drone Unknown", sum)
 	}
-	if !strings.Contains(logs.String(), "seed skipped") {
+	if !strings.Contains(logs.String(), "seed: skipped") {
 		t.Errorf("the restart seeded again:\n%s", logs.String())
 	}
 }

@@ -174,8 +174,8 @@ func (d *DroneState) AcceptBatch(bootID string, batchSeq int64, receivedAt time.
 	return true
 }
 
-// Classify says what f is to the drone, without changing anything.
-func (d *DroneState) Classify(f *Frame, now time.Time, staleAfter time.Duration) Class {
+// classify says what f is to the drone, without changing anything.
+func (d *DroneState) classify(f *Frame, now time.Time, staleAfter time.Duration) Class {
 	if d.frames.contains(f.Key()) {
 		return Duplicate
 	}
@@ -197,7 +197,7 @@ func (d *DroneState) Classify(f *Frame, now time.Time, staleAfter time.Duration)
 // another boot means the agent restarted; the boot it left becomes old, so
 // its late frames are history only.
 func (d *DroneState) Observe(f *Frame, now time.Time, staleAfter time.Duration) Class {
-	class := d.Classify(f, now, staleAfter)
+	class := d.classify(f, now, staleAfter)
 	d.frames.see(f.Key()) // a duplicate counts as seen again
 	if class == Duplicate || class == HistoryOnly {
 		return class

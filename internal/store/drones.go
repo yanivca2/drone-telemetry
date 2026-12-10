@@ -226,7 +226,7 @@ func (w *DroneWriter) write(ctx context.Context, updates map[string]*DroneUpdate
 			seen = &u.LastSeenAt
 		}
 		if u.Create {
-			b.Queue(createDrone, u.DroneID, u.FirmwareVer, point(u.Home))
+			b.Queue(createDrone, u.DroneID, u.FirmwareVer, Point(u.Home))
 		}
 		if u.UpdateFirmware {
 			b.Queue(updateFirmware, u.DroneID, u.FirmwareVer)
@@ -239,7 +239,7 @@ func (w *DroneWriter) write(ctx context.Context, updates map[string]*DroneUpdate
 				w.logger.Error("store: drone latest state not written", "drone_id", u.DroneID, "err", err)
 			} else {
 				latest, _ := json.Marshal(l) //nolint:errchkjson // plain values; timestamps in range
-				b.Queue(updateLatest, u.DroneID, point(l.Location), l.Timestamp.Time, boot, l.Seq, latest, seen)
+				b.Queue(updateLatest, u.DroneID, Point(l.Location), l.Timestamp.Time, boot, l.Seq, latest, seen)
 			}
 		}
 	}

@@ -177,11 +177,11 @@ DELETE FROM rollup_dirty
     ORDER BY d.drone_id, d.bucket
       FOR UPDATE OF d)`
 
-// marksSQL reads the next lateChunk marks after ($1, $2) in key order.
+// marksSQL reads the next $3 (lateChunk) marks after ($1, $2) in key order.
 const marksSQL = `
 SELECT drone_id, bucket, mark FROM rollup_dirty
  WHERE (drone_id, bucket) > ($1, $2)
- ORDER BY drone_id, bucket LIMIT 1000`
+ ORDER BY drone_id, bucket LIMIT $3`
 
 // dirtyMinute is one rollup_dirty row.
 type dirtyMinute struct {
@@ -200,7 +200,7 @@ func (r *Rollup) recomputeMarked(ctx context.Context) (int64, error) {
 	afterDrone, afterBucket := "", time.Time{}
 	for {
 		// Query's error comes back through CollectRows too.
-		rows, _ := r.Pool.Query(ctx, marksSQL, afterDrone, afterBucket) //nolint:errcheck // see above
+		rows, _ := r.Pool.Query(ctx, marksSQL, afterDrone, afterBucket, lateChunk) //nolint:errcheck // see above
 		marked, err := pgx.CollectRows(rows, pgx.RowToStructByPos[dirtyMinute])
 		if err != nil {
 			return written, fmt.Errorf("store: rollup marks: %w", err)

@@ -334,14 +334,8 @@ var transitions = [...]Transition{
 	{alerts.StatusAcknowledged, alerts.StatusResolved},
 }
 
-// Transitions lists the moves an alert can make.
-func Transitions() []Transition { return slices.Clone(transitions[:]) }
-
 // dropLevels are the levels agents report drops for, as counted in Stats.
 var dropLevels = [...]string{contract.LevelDebug, contract.LevelInfo, contract.LevelWarn, contract.LevelError, contract.LevelCritical, contract.LevelUnknown}
-
-// DropLevels lists the levels of the agents' drop counts.
-func DropLevels() []string { return slices.Clone(dropLevels[:]) }
 
 // message is a batch for a worker, or (with do set) an operation on one of
 // its drones, such as adopting an alert.

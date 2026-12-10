@@ -11,12 +11,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"drone-telemetry/internal/alerts"
 	"drone-telemetry/internal/commands"
-	"drone-telemetry/internal/contract"
 	"drone-telemetry/internal/seed/gen"
 	"drone-telemetry/internal/store"
 )
@@ -63,7 +61,7 @@ func Load(ctx context.Context, pool *pgxpool.Pool, cfg Config) (bool, error) {
 		return false, fmt.Errorf("seed: %w", err)
 	}
 	if set == nil {
-		cfg.Logger.Info("seed skipped: the database already holds drones")
+		cfg.Logger.Info("seed: skipped, the database already holds drones")
 		return false, nil
 	}
 	n := [...]int{len(set.Drones), len(set.Rollups), len(set.Telemetry), len(set.Logs), len(set.Alerts), len(set.Commands)}
@@ -71,7 +69,7 @@ func Load(ctx context.Context, pool *pgxpool.Pool, cfg Config) (bool, error) {
 	// the server's life.
 	set = nil
 	debug.FreeOSMemory()
-	cfg.Logger.Info("seed loaded", "drones", n[0], "rollups", n[1], "telemetry", n[2],
+	cfg.Logger.Info("seed: loaded", "drones", n[0], "rollups", n[1], "telemetry", n[2],
 		"logs", n[3], "alerts", n[4], "commands", n[5], "took", time.Since(start).Round(time.Millisecond))
 	return true, nil
 }
@@ -149,12 +147,8 @@ func droneRow(d gen.Drone) ([]any, error) {
 		status, boot, seq = "OFFLINE", d.BootID, d.Latest.Seq
 		latest = store.LatestState{BootID: d.BootID, TelemetryFrame: d.Latest}
 	}
-	return []any{d.ID, d.FirmwareVer, point(d.Home), point(d.Latest.Location), d.LastSeenAt, status,
+	return []any{d.ID, d.FirmwareVer, store.Point(d.Home), store.Point(d.Latest.Location), d.LastSeenAt, status,
 		d.LastSeenAt, boot, seq, latest}, nil
-}
-
-func point(l contract.Location) pgtype.Point {
-	return pgtype.Point{P: pgtype.Vec2{X: l.Lon, Y: l.Lat}, Valid: true}
 }
 
 var rollupColumns = []string{"drone_id", "bucket", "battery_avg", "battery_min", "battery_max",
@@ -170,8 +164,8 @@ var alertColumns = []string{"alert_id", "drone_id", "rule", "severity", "status"
 	"resolved_at", "first_value", "last_value", "peak_value", "breach_count", "last_breach_at"}
 
 func alertRow(a alerts.Alert) ([]any, error) {
-	return []any{a.ID, a.DroneID, a.Rule, a.Severity, string(a.Status), a.OpenedAt, orNull(a.AcknowledgedAt),
-		orNull(a.ResolvedAt), float32(a.FirstValue), float32(a.LastValue), float32(a.PeakValue), a.BreachCount, a.LastBreachAt}, nil
+	return []any{a.ID, a.DroneID, a.Rule, a.Severity, string(a.Status), a.OpenedAt, store.TimeOrNull(a.AcknowledgedAt),
+		store.TimeOrNull(a.ResolvedAt), float32(a.FirstValue), float32(a.LastValue), float32(a.PeakValue), a.BreachCount, a.LastBreachAt}, nil
 }
 
 var commandColumns = []string{"command_id", "drone_id", "type", "params", "status", "created_at", "expires_at",
@@ -189,13 +183,5 @@ func commandRow(c commands.Command) ([]any, error) {
 		result = map[string]string{"detail": c.Detail}
 	}
 	return []any{c.ID, c.DroneID, string(c.Type), c.Params, string(c.Status), c.CreatedAt, c.ExpiresAt,
-		orNull(c.DeliveredAt), c.FinishedAt, result}, nil
-}
-
-// orNull is t, or NULL for the zero time.
-func orNull(t time.Time) any {
-	if t.IsZero() {
-		return nil
-	}
-	return t
+		store.TimeOrNull(c.DeliveredAt), c.FinishedAt, result}, nil
 }
