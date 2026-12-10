@@ -29,7 +29,7 @@ the full run.
 10 minutes) without the browser tests; the nightly CI workflow
 (`.github/workflows/nightly.yml`) runs it with a 300-drone fleet.
 
-The full `make e2e` takes about 9 minutes: it rebuilds and restarts the stack
+The full `make e2e` takes about 14 minutes: it rebuilds and restarts the stack
 (`make up`), runs every drill above, the 60 s backpressure outage and its
 backlog, 2 minutes of the flaky fleet and up to a minute for its last
 commands to end, then the whole Playwright suite (with the 30 s database

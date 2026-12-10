@@ -65,7 +65,7 @@ The agent reads no environment variables itself: the simulator reads them and fi
 
 The decoder's golden files come from [../kernel/testdata](../kernel/testdata); [../tests/kernel/header_change_test.go](../tests/kernel/header_change_test.go) proves a changed header needs no Go change.
 
-**Coverage:** 100% of the agent's lines (946 of 946), from `make coverage`. The generated `layout_gen.go` is not counted.
+**Coverage:** 100% of the agent's lines, from `make coverage`. The generated `layout_gen.go` is not counted.
 
 ## Implementation notes
 

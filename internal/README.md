@@ -122,7 +122,7 @@ Integration tests (`*_integration_test.go`, `//go:build integration`) each get t
 | [../cmd/server/rows_integration_test.go](../cmd/server/rows_integration_test.go), [../cmd/server/recovery_integration_test.go](../cmd/server/recovery_integration_test.go) | integration | `SIGTERM` under load loses no accepted batch; a reboot with a reset clock is logged, not stored; presence and alerts across a restart; crash recovery after `kill -9` |
 | [../cmd/server/commands_integration_test.go](../cmd/server/commands_integration_test.go), [../cmd/server/main_integration_test.go](../cmd/server/main_integration_test.go), [../cmd/server/metrics_integration_test.go](../cmd/server/metrics_integration_test.go) | integration | A real agent runs a command sent through the API; commands finish when every direct report is lost; migration, seeding and shutdown of the real binary; every design metric is listed |
 
-**Coverage:** 100% of `internal/`'s lines (4,403 of 4,403), from `make coverage`: 3,755 in the server's own packages and 648 in the shared ones (`contract`, `clock`, `config`, `obs`, `seed/gen`). `cmd/server` and `testutil` are not counted; the tests above run them.
+**Coverage:** 100% of `internal/`'s lines, the server's own packages and the shared ones (`contract`, `clock`, `config`, `obs`, `seed/gen`), from `make coverage`. `cmd/server` and `testutil` are not counted; the tests above run them.
 
 ## Implementation notes
 

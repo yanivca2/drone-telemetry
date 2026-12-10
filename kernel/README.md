@@ -54,7 +54,7 @@ The episode and storm factors and durations are fixed constants in [gen.h](gen.h
 
 The C tests run with AddressSanitizer and UBSan in the Linux container (`make test`), and with UBSan natively on macOS.
 
-**Coverage:** 100% of the kernel sources' lines (251 of 251), from `make coverage`. The tests themselves are not counted.
+**Coverage:** 100% of the kernel sources' lines, from `make coverage`. The tests themselves are not counted.
 
 ## Implementation notes
 

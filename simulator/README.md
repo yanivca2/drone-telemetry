@@ -76,7 +76,7 @@ Defaults are from [../cmd/simulator/main.go](../cmd/simulator/main.go). The agen
 | [kernelgen/source_test.go](kernelgen/source_test.go) | unit | The emitter streams in real time, continues its sequence when reopened, takes storms at once and skips ahead after a stall instead of bursting |
 | [../cmd/simulator/main_test.go](../cmd/simulator/main_test.go) | integration | Configuration and flags; the ready file; the control API served; asking the server for the seeded history; a clean exit on `SIGTERM` |
 
-**Coverage:** 100% of the simulator's lines (1,157 of 1,157), from `make coverage`. `cmd/simulator` is wiring and is not counted; its tests above run it.
+**Coverage:** 100% of the simulator's lines, from `make coverage`. `cmd/simulator` is wiring and is not counted; its tests above run it.
 
 ## Implementation notes
 

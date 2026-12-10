@@ -87,7 +87,7 @@ Component tests use Vitest, Testing Library, MSW for REST, and a fake WebSocket 
 | [e2e/visual.spec.ts](e2e/visual.spec.ts) | browser | Screenshots and axe at phone, tablet and desktop widths |
 | [e2e/logstorm.drill.spec.ts](e2e/logstorm.drill.spec.ts), [e2e/presence.drill.spec.ts](e2e/presence.drill.spec.ts), [e2e/kernel-restart.drill.spec.ts](e2e/kernel-restart.drill.spec.ts), [e2e/db-outage.drill.spec.ts](e2e/db-outage.drill.spec.ts) | e2e (browser drills) | The log view stays responsive with flat memory through a storm; a killed drone goes Offline and back; a crashed generator's logs resume within 5 s; a database outage shows the banner and recovers by itself. They break part of the stack, so Playwright runs them last, one at a time |
 
-**Coverage:** 100% of the dashboard's lines (1,231 of 1,231), from `make coverage` (Vitest's V8 provider). Left out: the shadcn/ui kit in `components/ui/`, the generated `lib/types.ts`, and `app/layout.tsx`, whose `next/font` imports only Next's build can load.
+**Coverage:** 100% of the dashboard's lines, from `make coverage` (Vitest's V8 provider). Left out: the shadcn/ui kit in `components/ui/`, the generated `lib/types.ts`, and `app/layout.tsx`, whose `next/font` imports only Next's build can load.
 
 ## Implementation notes
 
