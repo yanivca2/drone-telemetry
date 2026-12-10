@@ -4,7 +4,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import { installFakeLiveServer } from "@/test/fakeLiveServer";
 
-import { LiveSocketProvider, useConnectionState, useLastMessageAt, useLiveSocket, useLiveStream } from "./liveSocket";
+import { LiveSocketProvider, useConnectionState, useLastMessageAt, useLiveSocket, useLiveStream, useSubscriptionCount } from "./liveSocket";
 import { LiveSocket, type StreamFilter } from "./socket";
 
 const URL = "ws://localhost:8080/ws";
@@ -43,6 +43,7 @@ describe("LiveSocketProvider", () => {
     render(<State />);
     expect(screen.getByText("connecting")).toBeInTheDocument();
     expect(renderHook(() => useLastMessageAt()).result.current).toBeUndefined();
+    expect(renderHook(() => useSubscriptionCount()).result.current).toBe(0);
     vi.spyOn(console, "error").mockImplementation(() => {});
     expect(() => renderHook(() => useLiveSocket())).toThrow("needs a LiveSocketProvider");
   });

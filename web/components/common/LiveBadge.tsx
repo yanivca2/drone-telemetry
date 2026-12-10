@@ -4,7 +4,7 @@ import { LoaderCircle, RefreshCw, TriangleAlert } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { LIVE_STALE_MS } from "@/lib/config";
-import { useConnectionState, useLastMessageAt } from "@/lib/liveSocket";
+import { useConnectionState, useLastMessageAt, useSubscriptionCount } from "@/lib/liveSocket";
 import { agoShort } from "@/lib/time";
 import { useNow } from "@/lib/useNow";
 import { cn } from "@/lib/utils";
@@ -13,14 +13,17 @@ import { cn } from "@/lib/utils";
  * Whether the page's data is live: green while the socket is live and a
  * message came within staleMs (heartbeats included), amber once the data is
  * older than that, red while reconnecting; with when the last message came.
- * Each state has its own icon and word, so it never rests on colour alone.
- * On phones the words around the age are hidden.
+ * A page that subscribes to no stream expects no data, so it is never
+ * stale: it shows Live however long ago the last message came. Each state
+ * has its own icon and word, so it never rests on colour alone. On phones
+ * the words around the age are hidden.
  */
 export function LiveBadge({ staleMs = LIVE_STALE_MS }: { staleMs?: number }) {
   const state = useConnectionState();
   const last = useLastMessageAt();
+  const subscribed = useSubscriptionCount() > 0;
   const now = useNow();
-  const stale = state === "live" && last !== undefined && now - last > staleMs;
+  const stale = state === "live" && subscribed && last !== undefined && now - last > staleMs;
   const shown = stale ? "stale" : state;
   const age = last === undefined ? undefined : agoShort(new Date(last).toISOString(), now);
   return (
@@ -50,8 +53,16 @@ export function LiveBadge({ staleMs = LIVE_STALE_MS }: { staleMs?: number }) {
             <>
               {" · "}
               <span className="hidden md:inline">updated </span>
-              {age}
-              <span className="hidden md:inline"> ago</span>
+              {age === "now" ? (
+                <>
+                  <span className="hidden md:inline">just </span>now
+                </>
+              ) : (
+                <>
+                  {age}
+                  <span className="hidden md:inline"> ago</span>
+                </>
+              )}
             </>
           )}
         </span>

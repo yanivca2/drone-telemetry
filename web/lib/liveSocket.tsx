@@ -47,6 +47,11 @@ export function useLastMessageAt(): number | undefined {
   return useContext(LiveSocketContext)?.lastMessageAt;
 }
 
+/** How many stream subscriptions the page holds, as of this render; 0 outside a LiveSocketProvider. */
+export function useSubscriptionCount(): number {
+  return useContext(LiveSocketContext)?.subscriptions ?? 0;
+}
+
 /**
  * Subscribes to stream with filter while the calling component is mounted
  * and shown: hidden pages (Activity) run their effects' cleanup, which ends

@@ -28,7 +28,8 @@ describe("LiveBadge", () => {
     expect(badge).toHaveClass("text-status-nominal");
 
     server.send({ type: "heartbeat", seq: 1 });
-    await waitFor(() => expect(badge).toHaveTextContent(/^Live · updated (now|1 s) ago$/), { timeout: 2000 });
+    await waitFor(() => expect(badge).toHaveTextContent(/^Live · updated (just now|1 s ago)$/), { timeout: 2000 });
+    expect(badge).not.toHaveTextContent("now ago");
     expect(badge.querySelector("svg")).toBeNull(); // a dot, no icon
 
     server.disconnectAll();
@@ -39,14 +40,16 @@ describe("LiveBadge", () => {
     await waitFor(() => expect(badge).toHaveTextContent(/^Live/));
   });
 
-  test("turns amber, with a warning icon, once the last message is older than the stale limit", async () => {
+  test("on a page with a subscription it turns amber, with a warning icon, once the last message is older than the stale limit", async () => {
     vi.useFakeTimers({ toFake: ["Date"] }); // the clock only: the socket and the badge's own timer stay real
     const { server } = installFakeLiveServer(URL);
+    const socket = new LiveSocket(URL);
     render(
-      <LiveSocketProvider url={URL} socket={new LiveSocket(URL)}>
+      <LiveSocketProvider url={URL} socket={socket}>
         <LiveBadge staleMs={10_000} />
       </LiveSocketProvider>,
     );
+    socket.subscribe("fleet", {}, { onEvent: () => {} }); // the page expects data
     const badge = screen.getByRole("status", { name: "Connection" });
     await waitFor(() => expect(badge).toHaveTextContent(/^Live$/));
     server.send({ type: "heartbeat", seq: 1 });
@@ -64,6 +67,23 @@ describe("LiveBadge", () => {
     server.send({ type: "heartbeat", seq: 2 });
     vi.setSystemTime(Date.now() + 1000);
     await waitFor(() => expect(badge).toHaveTextContent("Live · updated 1 s ago"), { timeout: 2000 });
+  });
+
+  test("a page with no subscription expects no data, so it stays Live however old the last message", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { server } = installFakeLiveServer(URL);
+    render(
+      <LiveSocketProvider url={URL} socket={new LiveSocket(URL)}>
+        <LiveBadge staleMs={10_000} />
+      </LiveSocketProvider>,
+    );
+    const badge = screen.getByRole("status", { name: "Connection" });
+    await waitFor(() => expect(badge).toHaveTextContent(/^Live$/));
+    server.send({ type: "heartbeat", seq: 1 });
+    vi.setSystemTime(Date.now() + 30_000);
+    await waitFor(() => expect(badge).toHaveTextContent("Live · updated 30 s ago"), { timeout: 2000 });
+    expect(badge).toHaveAttribute("data-state", "live");
+    expect(badge).toHaveClass("text-status-nominal");
   });
 
   test("shows connecting outside a provider", () => {

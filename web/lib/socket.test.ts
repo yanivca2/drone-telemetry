@@ -85,6 +85,20 @@ describe("LiveSocket", () => {
     expect(a.onEvent).toHaveBeenCalledOnce();
   });
 
+  test("counts its subscriptions", async () => {
+    const { socket } = await start();
+    expect(socket.subscriptions).toBe(0);
+    const stopA = socket.subscribe("fleet", {}, handlers());
+    const stopB = socket.subscribe("fleet", {}, handlers()); // shared: still one
+    const stopC = socket.subscribe("alerts", {}, handlers());
+    expect(socket.subscriptions).toBe(2);
+    stopA();
+    expect(socket.subscriptions).toBe(2);
+    stopB();
+    stopC();
+    expect(socket.subscriptions).toBe(0);
+  });
+
   test("remembers when the last message came, heartbeats included", async () => {
     const { server, socket } = await start();
     expect(socket.lastMessageAt).toBeUndefined();

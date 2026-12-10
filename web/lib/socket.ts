@@ -127,6 +127,11 @@ export class LiveSocket {
     return this.lastMessage;
   }
 
+  /** How many stream subscriptions the views hold: with none, no data is expected, so none can be stale. */
+  get subscriptions(): number {
+    return this.byId.size;
+  }
+
   /** Calls listener whenever the state changes; returns a function that stops it. */
   onState = (listener: () => void): (() => void) => {
     this.stateListeners.add(listener);
