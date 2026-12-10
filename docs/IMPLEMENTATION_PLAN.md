@@ -637,7 +637,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 **Story.** As a reviewer, I read one README that tells me how to run everything, why it is built this way, how it survives failures and how it would scale, then I run it and it matches.
 
-- [ ] **E14.1 Setup section**
+- [x] **E14.1 Setup section**
 
   Prerequisites, `make demo`, the URLs (dashboard, API, control API), every `make` target for tests and drills, the environment variables with their defaults, and every kind of test with how to run it and where the coverage report is (details in `docs/TESTING.md`).
 

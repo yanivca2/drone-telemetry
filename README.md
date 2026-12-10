@@ -1,68 +1,305 @@
 # Drone Telemetry System
 
-Collects kernel logs and telemetry from a fleet of drones, ships them to a central server and shows them live in a web dashboard.
+Collects kernel logs, agent logs and telemetry from a fleet of 1,000 simulated drones, ships them to a central Go server, and shows them live in a Next.js dashboard, where operators handle alerts and send commands.
 
-## Setup
+Each drone runs a C mock kernel that writes fixed-size log records to a Unix socket. A Go agent on the drone reads them, buffers them with priorities, and ships them in gzip JSON batches. The server checks, deduplicates and orders what arrives, keeps each drone's state, raises alerts and routes commands. It stores everything in PostgreSQL and pushes live updates to the dashboard over WebSockets. Docker Compose runs the whole stack with one command.
 
-Install the toolchain (macOS with Homebrew):
+**Contents:** [Quick start](#quick-start) · [Make targets](#make-targets) · [Tests](#tests) · [Configuration](#configuration) · [Using the stack](#using-the-stack) · [Work on the code](#work-on-the-go-code) · [Repository layout](#repository-layout)
+
+The design docs in [docs/design/](docs/design/) describe the design and the reasons for it, starting with [the high-level design](docs/design/01-high-level-design.md). [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) gives the order it was built in.
+
+## Quick start
+
+### 1. Install the prerequisites
+
+| Tool | Minimum | macOS (Homebrew) |
+| --- | --- | --- |
+| Docker with Compose v2 | Compose 2.0 | `brew install --cask orbstack` (or Docker Desktop) |
+| Go | 1.24 | `brew install go` |
+| Node.js | 26 | `brew install node` |
+| pnpm | 9 | `brew install pnpm` |
+| C compiler and make | any | `xcode-select --install` |
+| git, jq | 2.30, 1.6 | `brew install git jq` |
+| golangci-lint | 2.0 | `brew install golangci-lint` |
+| psql, websocat | optional | `brew install libpq websocat` (database and WebSocket debugging; libpq's `psql` is not linked, so add `$(brew --prefix libpq)/bin` to `PATH`) |
+
+Only Docker, make, curl and bash are needed to run the demo; the others are for building and testing. On Linux, install `build-essential`, Docker Engine with the Compose plugin, Go from go.dev and Node via `nvm`. On Windows, do everything inside WSL2 (Ubuntu) with Docker Desktop's WSL integration on.
+
+Check that everything is in place:
 
 ```sh
-xcode-select --install            # clang and make
-brew install git go node pnpm golangci-lint jq
-brew install --cask orbstack      # or Docker Desktop
-brew install libpq websocat       # optional: psql and WebSocket debugging
+./scripts/doctor.sh       # or: make doctor
 ```
 
-On Linux, install `build-essential`, Docker Engine with the Compose plugin, Go from go.dev and Node via `nvm`. On Windows, do everything inside WSL2 (Ubuntu) with Docker Desktop's WSL integration on.
+**Resources.** The default fleet is 1,000 drones, each with its own C generator process. It was built and measured on a Docker VM with 10 CPUs and 7.8 GiB of memory. Once settled, the server takes about 770 MB (most of it per-drone duplicate-detection memory, which fills over the first 35 minutes), the simulator about 300 MB and PostgreSQL about 160 MB. For a lighter run on a smaller machine, see [A lighter run](#a-lighter-run).
 
-Then check that everything is in place:
+### 2. Start the demo
 
 ```sh
-./scripts/doctor.sh
+make demo
 ```
 
-## Build and test
+This deletes any old data, builds the four images, starts PostgreSQL, the server, the simulator and the dashboard, and waits until the server is ready. The first build takes a few minutes. When it finishes it prints the URLs and a guided tour: five `curl` commands that cause a log storm, a flaky network, a drone crash, a command and an anomaly, each to watch in the dashboard.
 
-The Makefile runs everything; `make help` lists the targets.
+On an empty database the server first loads the demo seed: 24 hours of history for every drone, about 200 resolved alerts, three Warning drones with open alerts, and ten Offline drones. The live drones then carry on from that history. See [The demo seed](#the-demo-seed).
+
+### 3. Open it
+
+| What | Where |
+| --- | --- |
+| Fleet Dashboard | http://localhost:3000 |
+| Drone Inspector, a Warning drone mid-breach | http://localhost:3000/drones/drn-0007 |
+| Drone Inspector, an Offline drone | http://localhost:3000/drones/drn-9001 |
+| Server REST API (OpenAPI spec) | http://localhost:8080/api/openapi.json |
+| Server health: alive / ready | http://localhost:8080/healthz, http://localhost:8080/readyz |
+| Prometheus metrics | http://localhost:8080/metrics |
+| Simulator control API (this machine only) | http://localhost:9090/control/drones |
+| PostgreSQL | `docker compose -f deploy/docker-compose.yml exec postgres psql -U fleet fleet`, or `psql postgres://fleet:fleet@localhost:5432/fleet` |
+
+### 4. Stop it
 
 ```sh
-make check        # the gate before a commit: lint, and every test with coverage against the floor, side by side
-make lint         # golangci-lint, go vet, ESLint and the TypeScript check
-make test         # all tests: Go (race detector, integration), C (Linux container) and web, side by side; needs Docker running
-make test-unit    # the fast loop without Docker: no integration tests, C built natively
-make coverage     # all tests (as make test) with coverage; report in coverage/index.html, fails below coverage/floor.txt
-make fuzz         # fuzz the kernel record decoder for 30 s (FUZZTIME=5m for longer)
-make doctor       # check the toolchain
-make images       # build the stack's Docker images
-make load         # load test: the 1,000-drone stack, once up 35 min, for 10 min; writes tests/load/RESULTS.md
-make -C kernel    # build the mock kernel generator into kernel/build/<OS>/mockgen
+make down     # stop, keeping the data; make up starts it again
+make reset    # stop and delete the data; the next start seeds again
 ```
 
-GitHub Actions runs `make lint`, `make coverage`, `make fuzz` and `make images` on every push (`.github/workflows/ci.yml`) and keeps the coverage report as a build artifact. On a push to `main` it also starts the stack (with `DRONE_COUNT=200`) and runs the browser smoke test, `web/e2e/smoke.spec.ts`: the fleet counts appear, an alert is acknowledged and Return to Base reaches Completed. Every night (`.github/workflows/nightly.yml`, or by hand from the Actions tab) CI runs the end-to-end drills at full length with a 300-drone fleet: `make e2e-nightly`, which is `make e2e`'s drills with a 10-minute flaky fleet and no browser tests.
+### A lighter run
 
-[docs/TESTING.md](docs/TESTING.md) explains each kind of test, the test helpers and the coverage floor. In short: Go tests that need Docker start with `//go:build integration`; the C tests run in a Linux container under `make test` (with AddressSanitizer and UBSan) and natively under `make test-unit` (UBSan only on macOS, where Apple clang's AddressSanitizer hangs); browser tests need `pnpm --dir web exec playwright install chromium` once.
-
-## Run the stack
-
-Docker Compose runs four containers from `deploy/docker-compose.yml`: PostgreSQL 16, the central server, the drone simulator (with the C mock kernel) and the web dashboard. Health checks order the start-up.
+Put overrides in `deploy/.env.local`, which git ignores and `make` reads after `deploy/.env`:
 
 ```sh
-make demo     # start afresh with the demo seed, wait until ready, and print the URLs and a guided tour
-make up       # build and start everything; returns once every service is healthy
-make e2e      # end-to-end drills: seed (from an empty database), smoke, ingest (1,000 drones, no duplicates), control (kill/revive), backpressure (storm + 60 s server outage), flaky fleet (2 minutes of the chaos layer), browser tests (with a 2-minute log storm in the dashboard); see tests/e2e/README.md
-make e2e-quick # the same with a 20 s outage, a 1-minute flaky fleet and a 30 s browser log storm, for local iteration (DEBUG shedding reported, not required)
-make e2e-only DRILLS="presence" SPECS="fleet"  # only the named drills and browser specs, against the stack already up (no make up)
-make logs     # follow the logs
-make down     # stop, keeping the data
-make reset    # stop and delete the data volume
+DRONE_COUNT=200        # fewer drones
+C_KERNEL_DRONES=5      # only the first 5 drones run a C generator process; the rest use the in-process Go emitter
 ```
 
-Then open the dashboard at http://localhost:3000: kernel log lines from the simulated drones `drn-0001` … `drn-1000` arrive live (`DRONE_COUNT` and `DRONE_ID_OFFSET` in `deploy/.env` set how many and from which number; set a smaller `DRONE_COUNT` in the untracked `deploy/.env.local` for a lighter run). The server listens on http://localhost:8080 (`/healthz`, `/v1/ingest`, `/ws`, the dashboard API under `/api/`, described by `/api/openapi.json`, and Prometheus metrics at `/metrics`: ingest, shards, database writer, presence, alerts, commands, WebSocket and the agents' reported drops, as listed in the central server design, plus the Go runtime's memory and goroutines). `/healthz` says the process is alive; `/readyz` says whether it is ready (`200`), still starting or stopping, or degraded (`503`, with the reasons: database unreachable, writes failing, backed up or lagging over `DB_WRITE_LAG_MAX`, a shard worker stalled), and drives the server's Compose health check, so `docker compose ps` shows a degraded server as unhealthy. Logs are JSON lines (`make logs`). The Go profiler listens on port 6060 inside the server's container only (`PPROF_ADDR`); for a heap profile, `docker compose -f deploy/docker-compose.yml exec server wget -qO- localhost:6060/debug/pprof/heap > heap.pb.gz`, then `go tool pprof heap.pb.gz`. On every start it first brings the database schema up to date: plain SQL migrations in `internal/store/migrations`, built into the server binary and applied with `golang-migrate` (an already up-to-date database is left as it is). When the database holds no drones, it then loads the demo seed (`SEED=true`): 24 h of per-minute history for every drone, made by fast-forwarding the same drone models the simulator runs (`SIM_SEED`, `DRONE_COUNT`, `DRONE_ID_OFFSET`), with about 200 resolved alerts that each match a breach in the history; the last 15 min of raw telemetry and logs; a dozen commands; the three Warning drones of `WARNING_AT_START`, whose history ends mid-breach with an Active `motor_overheat` and an Acknowledged `low_battery` alert; and ten Offline drones, `drn-9001` … `drn-9010`, silent for about 90 min. It writes everything in one transaction and logs how long it took (about 10 s for the full fleet); a database that already holds drones is not seeded again. The simulator asks the server where the seeded history starts (`GET /v1/seed`) and fast-forwards each drone model from there, so every drone's live data continues its history without a jump, and the Warning drones go on breaching (their seeded alerts keep updating) for about 15 minutes before they recover by themselves.
+Then `make demo` again. Settings that start with `NEXT_PUBLIC_` are built into the dashboard, so they need a rebuild, which `make up` and `make demo` do.
 
-The simulator's control API listens on http://localhost:9090 (reachable from this machine only):
+## Make targets
+
+`make help` lists them all.
+
+**The stack**
+
+| Target | What it does |
+| --- | --- |
+| `make demo` | Start afresh with the demo seed, wait until ready, print the URLs and a guided tour |
+| `make up` | Build and start everything; returns once every service is healthy |
+| `make down` | Stop, keeping the data |
+| `make reset` | Stop and delete the data volume |
+| `make logs` | Follow the logs (JSON lines) |
+| `make images` | Build the Docker images without starting them |
+| `make doctor` | Check the toolchain |
+
+**Tests**
+
+| Target | What it runs | Needs |
+| --- | --- | --- |
+| `make check` | `make lint` and `make coverage` side by side: the gate before every commit | Docker |
+| `make lint` | golangci-lint, `go vet`, ESLint and the TypeScript check | |
+| `make test` | Every test: Go (race detector, integration tests on PostgreSQL in Testcontainers), C (in a Linux container with AddressSanitizer and UBSan) and web | Docker |
+| `make test-unit` | The fast loop: Go without integration tests, C built natively, web | |
+| `make coverage` | Everything `make test` runs, with coverage; report in `coverage/index.html`; fails below `coverage/floor.txt` | Docker |
+| `make fuzz` | Fuzz the kernel record decoder for `FUZZTIME` (default `30s`) | |
+| `make -C kernel test` | Only the C tests, built natively | |
+
+**End-to-end drills and load test** (each starts or needs the stack)
+
+| Target | What it runs | Time |
+| --- | --- | --- |
+| `make e2e` | Start afresh, then every drill (seed, smoke, ingest, control, presence, alerts, commands, metrics, backpressure with a 60 s server outage, a 2-minute flaky fleet) and every browser test (with a 2-minute log storm) | about 14 min |
+| `make e2e-quick` | The same with a 20 s outage, a 1-minute flaky fleet and a 30 s log storm, for iteration | |
+| `make e2e-only DRILLS="presence" SPECS="fleet"` | Only the named drills and browser specs, on the stack already up (`QUICK=1` for the short versions) | |
+| `make e2e-nightly` | Every drill at full length (a 10-minute flaky fleet), no browser tests, as the nightly CI runs it | |
+| `make load` | 1,000 drones for `LOAD_DURATION` (default `10m`) once the server has been up 35 minutes; writes [tests/load/RESULTS.md](tests/load/RESULTS.md) | 10 min on a warm stack, else about 45 |
+
+## Tests
+
+Every kind of test runs with one command. [docs/TESTING.md](docs/TESTING.md) explains each kind, the test helpers and the coverage floor; [tests/e2e/README.md](tests/e2e/README.md) gives each drill's exact checks and which ones to run for a given change.
+
+| Kind | What it checks | Where | Run with |
+| --- | --- | --- | --- |
+| Unit (Go) | Decoder, rings, batcher, backoff, frame classification, alert and command state machines, configuration | `*_test.go` next to the code | `make test-unit`, or `go test -race ./...` |
+| Unit (C) | `mockgen`'s record layout, message templates and control channel | `kernel/tests/` | `make -C kernel test` (in a Linux container with ASan and UBSan under `make test`) |
+| Property and fuzz | Ring drop accounting, shuffled and duplicated frames, decoder robustness | `*_test.go` using `rapid`, `agent/record_fuzz_test.go` | `make test`; `make fuzz` for the fuzzer |
+| Component (web) | Hooks, `logBuffer`, `LiveSocket`, views and controls | `web/**/*.test.ts(x)` | `pnpm --dir web test` |
+| Integration | Batch writer, partitions, rollup, seed, alert and command persistence, crash recovery, the server and simulator as real processes | `*_integration_test.go` (`//go:build integration`) | `make test` (needs Docker) |
+| Contract | Agent–server JSON (golden files), REST responses against the OpenAPI spec, the generated kernel layout matching `kernel_log.h` | `internal/contract`, `internal/api`, `agent/kernelabi`, `tests/kernel` | `make test`; the web's types are regenerated from the spec by `pnpm --dir web typecheck` |
+| End-to-end drills | The whole stack: backpressure, presence, alerts, commands, flaky network, seed, metrics | `tests/e2e/*.sh` | `make e2e` |
+| Browser | User journeys, memory during a log storm, accessibility, layout at three widths | `web/e2e/*.spec.ts` | `make e2e` (once: `pnpm --dir web exec playwright install chromium`) |
+| Load | 1,000 drones for 10 minutes: latency, memory, goroutines | `tests/load/` | `make load` |
+
+**Coverage.** `make coverage` merges Go, C and web coverage into one report, **`coverage/index.html`**, and prints the total. It fails if the total is below `coverage/floor.txt`, which is 100.0. `cmd/` wiring, test helpers and generated code are left out of the count; [docs/TESTING.md](docs/TESTING.md#coverage) lists every exclusion and why.
+
+**CI.** GitHub Actions (`.github/workflows/ci.yml`) runs `make lint`, `make coverage`, `make fuzz` and `make images` on every push and keeps the coverage report as a build artifact. On a push to `main` it also starts the stack with 200 drones and runs the browser smoke test (`web/e2e/smoke.spec.ts`). Every night `.github/workflows/nightly.yml` runs `make e2e-nightly` with 300 drones; it can also be started by hand from the Actions tab.
+
+## Configuration
+
+Every limit, interval and timeout is an environment variable with a default. The shared values live in [deploy/.env](deploy/.env), with a comment on each. To change one on your machine, put it in `deploy/.env.local` (git ignores it), then `make up`.
+
+A setting reaches a container only if [deploy/docker-compose.yml](deploy/docker-compose.yml) passes it to that service under `environment:`. The settings marked "not in Compose" below are read by the program, but Compose leaves them at their defaults. `NEXT_PUBLIC_*` settings are built into the dashboard's JavaScript when the web image is built, so changing one needs a rebuild (`make up` rebuilds), not just a restart.
+
+Durations use Go syntax (`250ms`, `5s`, `1h`), sizes accept `KB` and `MB`, and rates are written `N/s`.
+
+<details>
+<summary><b>Simulator and drone agent</b> (simulator container)</summary>
+
+| Variable | Default | What it sets |
+| --- | --- | --- |
+| `DRONE_COUNT` | `1000` | Drones simulated (the server's seed uses it too) |
+| `DRONE_ID_OFFSET` | `0` | Drone IDs start at `drn-<offset+1>` |
+| `SIM_SEED` | `42` | Seed for all the simulator's randomness; the same seed replays the same fleet, faults and seed data |
+| `FLEET_MIX` | `nominal=85,anomalous=10,flaky=5` | Scenario shares in percent |
+| `WARNING_AT_START` | `drn-0007,drn-0013,drn-0021` | Drones that start in the middle of a breach episode, matching their seeded open alerts |
+| `TELEMETRY_INTERVAL` | `1s` | One telemetry frame per drone this often |
+| `C_KERNEL_DRONES` | `all` | `all`, or how many drones (the first ones) run the C generator; the rest use the Go emitter |
+| `KERNEL_GEN_CMD` | `mockgen --rate {rate} {socket}` in Compose; unset in code | Command that starts a drone's kernel generator; `{socket}` and `{rate}` are filled in |
+| `MOCKGEN_PATH` | `mockgen` | The generator binary, used only when `KERNEL_GEN_CMD` is unset (running without Docker); not in Compose |
+| `KERNEL_LOG_RATE` | `1/s` | Average kernel log events per drone |
+| `KERNEL_SOCKET_DIR` | `/tmp/kernel` | Where the drones' Unix sockets are made; not in Compose |
+| `KERNEL_RECONNECT_MIN` / `_MAX` | `100ms` / `5s` | The agent's reconnect backoff to a closed kernel socket |
+| `GENERATOR_RESTART_DELAY` | `1s` | Wait before restarting a generator that exited; not in Compose |
+| `GENERATOR_STOP_TIMEOUT` | `5s` | Time a generator gets to exit at shutdown before it is killed; not in Compose |
+| `RING_HIGH` | `50000` | Ring for ERROR, CRITICAL and UNKNOWN logs |
+| `RING_LOW` | `10000` | Ring for DEBUG, INFO and WARN logs |
+| `RING_TELEMETRY` | `600` | Ring for telemetry frames (10 minutes at 1 Hz) |
+| `RING_LOW_DEBUG_PCT` | `80` | The low ring refuses DEBUG above this percentage full |
+| `BATCH_MAX_ITEMS` / `BATCH_MAX_BYTES` / `BATCH_MAX_WAIT` | `500` / `256KB` / `1s` | A batch goes out at whichever comes first |
+| `RETRY_BACKOFF_BASE` / `_MAX` | `250ms` / `30s` | Resend backoff for a batch the server did not take (jittered, doubling) |
+| `INGEST_TIMEOUT` | `10s` | Timeout of one ingest request; not in Compose |
+| `COMMAND_POLL_WAIT` | `25s` | How long the agent's command long-poll asks the server to wait |
+| `COMMAND_DEDUP_IDS` / `COMMAND_DEDUP_TTL` | `1000` / `10m` | Commands remembered, so one delivered twice runs once |
+| `COMMAND_OUTBOX_SIZE` | `1000` | Command reports kept until the server confirms them |
+| `SERVER_URL` | `http://server:8080` | The server's address |
+| `CONTROL_ADDR` | `:9090` | Control API listen address (published on 127.0.0.1 only) |
+| `READY_FILE` | empty (Compose: `/tmp/simulator.ready`) | File created once every agent reached its generator, for the health check |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error` |
+
+</details>
+
+<details>
+<summary><b>Central server</b> (server container)</summary>
+
+| Variable | Default | What it sets |
+| --- | --- | --- |
+| `DATABASE_URL` | built from `POSTGRES_*` in Compose | PostgreSQL connection string |
+| `DB_MAX_CONNS` | `20` | Connections in the pool |
+| `DB_FLUSH_INTERVAL` / `DB_FLUSH_ROWS` | `200ms` / `5000` | Telemetry and log rows are written every interval, or sooner at this many rows |
+| `DB_QUEUE_ROWS` | `50000` | Rows queued per table; past it INFO rows are shed, then ingest answers 503 |
+| `DB_WRITE_LAG_MAX` | `10s` | `/readyz` is degraded when the oldest queued row has waited longer |
+| `TELEMETRY_RETENTION` / `LOG_RETENTION` | `6h` / `2h` | Raw rows kept (hourly partitions); older data arriving is dropped and counted |
+| `PARTITIONS_AHEAD` | `3` | Hourly partitions made ahead of now |
+| `PARTITION_UPKEEP_INTERVAL` | `5m` | How often partitions are made and dropped (under `1h`) |
+| `PARTITION_LOCK_TIMEOUT` | `2s` | Upkeep gives up on a table lock after this long |
+| `ROLLUP_INTERVAL` / `ROLLUP_WINDOW` | `60s` / `3m` | The per-minute rollup recomputes the last window every interval (window ≥ interval + 1m) |
+| `ROLLUP_RETENTION` | `168h` | Per-minute rollups kept (7 days) |
+| `EVENT_RETENTION` / `EVENT_RETENTION_INTERVAL` | `720h` / `24h` | Resolved alerts and finished commands kept 30 days; checked daily |
+| `SHARD_COUNT` / `SHARD_INBOX` | `32` / `256` | Shard workers holding drone state, and batches each queues; a full inbox answers 429 |
+| `STALE_AFTER` | `30s` | Older frames update state but skip alerts; such logs are marked late |
+| `DEDUP_KEYS` | `2048` | `(boot_id, seq)` keys remembered per stream per drone |
+| `DRONE_ROW_INTERVAL` | `5s` | A drone's latest state is written to its row at most this often |
+| `OFFLINE_AFTER` / `PRESENCE_SWEEP_INTERVAL` | `10s` / `1s` | Silence before a drone is Offline, and how often shards check |
+| `CLOCK_SKEW_MAX` | `5m` | Items further ahead of the server's clock are dropped (at most `PARTITIONS_AHEAD`−1 hours) |
+| `CLOCK_SKEW_LOG_INTERVAL` | `1h` | At most one CRITICAL clock-skew log per drone per interval |
+| `INGEST_MAX_BODY_BYTES` / `INGEST_MAX_DECOMPRESSED_BYTES` | `1MB` / `16MB` | Ingest body limits, gzipped and unpacked |
+| `INGEST_READ_TIMEOUT` | `10s` | Time to read an ingest body; not in Compose |
+| `HTTP_ADDR` | `:8080` | Listen address; not in Compose |
+| `HTTP_IDLE_TIMEOUT` | `60s` | Keep-alive idle timeout; not in Compose |
+| `SHUTDOWN_TIMEOUT` | `10s` | Graceful-stop budget: stop ingest, drain shards, flush the writer |
+| `ALERT_RULES_FILE` | `/config/alerts.yaml` | Alert rules ([deploy/alerts.yaml](deploy/alerts.yaml), mounted by Compose) |
+| `ALERT_PUBLISH_INTERVAL` | `5s` | An open alert's updates reach the dashboard at most this often |
+| `COMMAND_TIMEOUT` | `30s` | A command not finished by then is Timed Out |
+| `COMMAND_POLL_WAIT` / `COMMAND_POLL_MAX_WAIT` | `25s` / `60s` | Default and longest command long-poll |
+| `COMMAND_SWEEP_INTERVAL` | `1s` | How often overdue commands are timed out |
+| `WS_CLIENT_BUFFER` | `1024` | Messages queued per dashboard socket before drops are reported to it |
+| `WS_PING_INTERVAL` / `WS_WRITE_TIMEOUT` | `15s` / `10s` | Socket heartbeat (two missed pongs close it) and write timeout |
+| `WS_MAX_SUBSCRIPTIONS` | `64` | Subscriptions per socket |
+| `WS_LOG_RATE` | `200/s` | Log lines per second per log subscription; the rest are reported as skipped |
+| `WS_ALLOWED_ORIGINS` | `localhost:3000,127.0.0.1:3000` | Browser origins allowed to open a WebSocket |
+| `FLEET_DELTA_INTERVAL` / `FLEET_SUMMARY_INTERVAL` | `250ms` / `1s` | Fleet stream: changed drones, and the fleet's counts |
+| `API_PAGE_SIZE` | `100` | Drones per page of `GET /api/drones` |
+| `API_DB_TIMEOUT` | `5s` | A dashboard request's query time before 503 |
+| `API_LOG_LIMIT_MAX` | `1000` | Most lines one page of `GET /api/logs` returns |
+| `HEALTH_CHECK_INTERVAL` | `2s` | `/readyz` database ping interval, and the stall limit for a shard worker |
+| `PPROF_ADDR` | `:6060` | Go profiler address inside the container (not published); empty turns it off |
+| `SEED` | `true` | Load the demo seed into a database that holds no drones |
+| `SIM_SEED`, `DRONE_COUNT`, `DRONE_ID_OFFSET`, `KERNEL_LOG_RATE`, `WARNING_AT_START` | as the simulator | Shared with the simulator, so the seed matches the live fleet |
+| `LOG_LEVEL` | `info` | `debug` logs each batch received |
+
+</details>
+
+<details>
+<summary><b>Web dashboard</b> (built into the web image)</summary>
+
+| Variable | Default | What it sets |
+| --- | --- | --- |
+| `NEXT_PUBLIC_API_URL` | `http://localhost:8080` | The server's address as the browser sees it; if changed, update `WS_ALLOWED_ORIGINS` |
+| `NEXT_PUBLIC_WS_BACKOFF_MIN_MS` / `_MAX_MS` | `500` / `10000` | Live socket reconnect backoff (jittered, doubling) |
+| `NEXT_PUBLIC_WS_IDLE_TIMEOUT_MS` | `30000` | A silent socket is taken for dead and reopened |
+| `NEXT_PUBLIC_LOG_BUFFER_LINES` | `5000` | Lines the live log view keeps |
+| `NEXT_PUBLIC_LOG_BACKFILL_LINES` | `200` | Stored lines loaded after a filter change, reconnect or return to the tab |
+| `NEXT_PUBLIC_LOG_RATE_WINDOW_S` / `_SKIPPING_S` | `5` / `3` | When skipping is continuous, one rate line replaces the "lines skipped" dividers |
+| `NEXT_PUBLIC_FLEET_RECONCILE_MS` | `5000` | How long the drone list may disagree with the fleet total before it reloads |
+| `NEXT_PUBLIC_ALERT_FADE_MS` | `5000` | How long a resolved alert stays in the feed, fading |
+| `NEXT_PUBLIC_CHART_RELOAD_MS` | `60000` | How often the 6 h and 24 h chart ranges reload |
+| `NEXT_PUBLIC_CHART_GAP_MIN_MS` | `30000` | Shortest silence drawn as a gap in the chart |
+| `NEXT_PUBLIC_CHART_LIVE_FRAMES` | `4000` | Live frames kept for the 15 min and 1 h ranges |
+| `NEXT_PUBLIC_HEALTH_POLL_MS` | `5000` | How often the dashboard checks `/readyz` for its "Live data may be delayed" banner |
+
+</details>
+
+<details>
+<summary><b>PostgreSQL and test tools</b></summary>
+
+| Variable | Default | What it sets |
+| --- | --- | --- |
+| `POSTGRES_DB` / `POSTGRES_USER` / `POSTGRES_PASSWORD` | `fleet` / `fleet` / `fleet` | Local demo database credentials (not a secret) |
+| `POSTGRES_PORT` | `5432` | Port published on this machine; set e.g. `55432` if 5432 is taken |
+| `FUZZTIME` | `30s` | `make fuzz` duration |
+| `LOAD_DURATION` | `10m` | `make load` measuring time |
+| `DRILLS`, `SPECS`, `QUICK` | empty | `make e2e-only`'s drills, browser specs and short mode |
+| `BASE_URL` | `http://localhost:3000` | Where Playwright points |
+
+The drills' own knobs are in [tests/e2e/README.md](tests/e2e/README.md).
+
+</details>
+
+## Using the stack
+
+### The server
+
+The server listens on http://localhost:8080:
+
+- `POST /v1/ingest` takes the agents' batches. `GET /v1/agents/{id}/commands` is their command long-poll, and `POST /v1/agents/{id}/commands/{cid}/result` takes a command's result. `GET /v1/seed` tells the simulator where the seeded history starts.
+- `/ws` is the dashboard's WebSocket, and the REST API under `/api/` is described by `/api/openapi.json`.
+- `/metrics` serves Prometheus metrics: ingest, shards, database writer, presence, alerts, commands, WebSocket and the agents' reported drops, plus Go's memory and goroutines.
+- `/healthz` says the process is alive. `/readyz` says whether it is ready (`200`), still starting or stopping, or degraded (`503`, with the reasons: database unreachable, writes failing, backed up or lagging over `DB_WRITE_LAG_MAX`, or a shard worker stalled). `/readyz` drives the Compose health check, so `docker compose ps` shows a degraded server as unhealthy, and the dashboard shows a "Live data may be delayed" banner.
+
+Logs are JSON lines (`make logs`). The Go profiler listens on port 6060 inside the server's container only (`PPROF_ADDR`). For a heap profile:
 
 ```sh
-curl localhost:9090/control/drones                      # every drone's state, boot_id and counters
+docker compose -f deploy/docker-compose.yml exec server wget -qO- localhost:6060/debug/pprof/heap > heap.pb.gz
+go tool pprof heap.pb.gz
+```
+
+On every start the server brings the database schema up to date. The migrations are plain SQL files in `internal/store/migrations`, built into the binary and applied with `golang-migrate`.
+
+### The demo seed
+
+When the database holds no drones and `SEED=true`, the server loads the demo seed before it opens ingest, in one transaction (about 10 s for 1,000 drones). It contains:
+
+- 24 h of per-minute history for every drone, made by fast-forwarding the same drone models the simulator runs (`SIM_SEED`, `DRONE_COUNT`, `DRONE_ID_OFFSET`), with about 200 resolved alerts that each match a breach in the history;
+- the last 15 minutes of raw telemetry and logs, and a dozen commands;
+- three Warning drones (`WARNING_AT_START`), whose history ends mid-breach with an Active `motor_overheat` and an Acknowledged `low_battery` alert;
+- ten Offline drones, `drn-9001` … `drn-9010`, silent for about 90 minutes.
+
+The simulator asks the server where the seeded history starts (`GET /v1/seed`) and fast-forwards each drone model from there. Each drone's live data continues its history without a jump, and the Warning drones keep breaching for about 15 minutes before they recover by themselves. A database that already holds drones is not seeded again; `make reset` or `make demo` starts from a fresh seed.
+
+### The simulator's control API
+
+It listens on http://localhost:9090, reachable from this machine only:
+
+```sh
+curl localhost:9090/control/drones                          # every drone's state, boot_id and counters
 curl -X POST localhost:9090/control/drones/drn-0005/kill    # stop a drone: its traffic stops
 curl -X POST localhost:9090/control/drones/drn-0005/revive  # restart it, with a new boot_id
 curl -X POST localhost:9090/control/drones/drn-0005/burst   # a 10 s log storm: its kernel logs 250 times faster
@@ -70,11 +307,17 @@ curl -X POST localhost:9090/control/drones/drn-0005/scenario -d '{"scenario": "a
 curl -X POST localhost:9090/control/fleet/mix -d '{"nominal": 70, "anomalous": 20, "flaky": 10}'  # reassign the whole fleet (as FLEET_MIX does)
 ```
 
-Each drone runs a scenario: `nominal`, `anomalous` (a breach episode every 2–4 minutes: motor overheat, battery sag or weak signal, each with a burst of kernel ERROR logs) or `flaky` (a chaos layer around the drone's HTTP client drops 20% of sends, sends 10% of batches twice, holds 15% back until after the next batch, delays command collection by 0–40 s, and goes silent for 20–40 s every 3–6 minutes; the faults so far show under `counters.chaos` in `/control/drones`, and the same `SIM_SEED` replays the same faults). `FLEET_MIX` in `deploy/.env` shares them out (default 85/10/5 %); `go run ./cmd/simulator --scenario=anomalous` runs every drone in one.
+Each drone runs one of three scenarios:
 
-Shared settings live in `deploy/.env`. To override one on your machine, put it in `deploy/.env.local`, which git ignores; `make up` reads it after `deploy/.env`. A setting reaches a container only once `deploy/docker-compose.yml` passes it to that service under `environment:`; each task wires in the settings its service starts reading. For example, `POSTGRES_PORT=55432` moves PostgreSQL off port 5432 if that port is taken. Connect with `psql postgres://fleet:fleet@localhost:5432/fleet`.
+- `nominal`: normal flight.
+- `anomalous`: a breach episode every 2–4 minutes (motor overheat, battery sag or weak signal), each with a burst of kernel ERROR logs.
+- `flaky`: a chaos layer around the drone's HTTP client drops 20% of sends, sends 10% of batches twice, and holds 15% back until after the next batch. It also delays command collection by 0–40 s, and goes silent for 20–40 s every 3–6 minutes. The faults so far show under `counters.chaos` in `/control/drones`, and the same `SIM_SEED` replays the same faults.
 
-Alert rules live in `deploy/alerts.yaml`: each rule names a metric (`battery_pct`, `motor_temp_c` or `signal_dbm`), a `breach` and a safer `clear` threshold, an optional `for` and a severity (`WARN` or `CRITICAL`). Compose mounts the file into the server, so after an edit `docker compose -f deploy/docker-compose.yml restart server` is enough. An invalid file stops the server at start-up with a message naming the rule and the problem (`docker compose -f deploy/docker-compose.yml logs server`). `curl localhost:8080/api/alert-rules` shows the rules the server loaded.
+`FLEET_MIX` shares them out (default 85/10/5 %); `go run ./cmd/simulator --scenario=anomalous` runs every drone in one.
+
+### Alert rules
+
+Alert rules live in [deploy/alerts.yaml](deploy/alerts.yaml). Each rule names a metric (`battery_pct`, `motor_temp_c` or `signal_dbm`), a `breach` threshold and a safer `clear` threshold, an optional `for` duration, and a severity (`WARN` or `CRITICAL`). Compose mounts the file into the server, so after an edit `docker compose -f deploy/docker-compose.yml restart server` is enough. An invalid file stops the server at start-up with a message naming the rule and the problem (`docker compose -f deploy/docker-compose.yml logs server`). `curl localhost:8080/api/alert-rules` shows the rules the server loaded.
 
 ## Work on the Go code
 
@@ -100,7 +343,7 @@ SERVER_URL=http://localhost:8080 \
   go run ./cmd/simulator
 ```
 
-Every setting is an environment variable with a default; `deploy/.env` lists the shared ones with their defaults, and the Configuration tables of the edge and server design docs (`docs/design/02-edge-layer.md`, `docs/design/03-central-server.md`) describe the main ones.
+Outside Docker every setting keeps its default from the code unless you export it; [Configuration](#configuration) lists them all.
 
 ## Work on the mock kernel
 
@@ -155,7 +398,8 @@ internal/    shared and server packages: contract (agent-server JSON types), ing
 web/         Next.js dashboard
 deploy/      Docker Compose file, shared settings (.env) and alert rules (alerts.yaml)
 docs/        implementation plan and design docs
-scripts/     developer scripts (doctor, coverage)
+tests/       end-to-end drills (e2e), the load test (load) and the kernel header-change test (kernel)
+scripts/     developer scripts (doctor, demo, e2e-only, coverage)
 kernel/      C kernel header, mock log generator and their tests
 coverage/    coverage floor (floor.txt); make coverage writes the report here
 ```
