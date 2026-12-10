@@ -3,7 +3,9 @@ package simulator
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 )
 
 // ControlHandler serves the simulator's control API for f:
@@ -13,11 +15,14 @@ import (
 //	POST /control/drones/{id}/revive  restart a killed drone, with a new boot_id
 //	POST /control/drones/{id}/burst   start a 10 s log storm on its kernel
 //	POST /control/drones/{id}/scenario  {"scenario": "anomalous"}: switch its scenario
+//	POST /control/fleet/mix           {"nominal": 70, "anomalous": 20, "flaky": 10}: reassign the fleet
 //
 // Kill, revive, burst and scenario answer with the drone's new state; an
 // unknown drone is 404, a drone in the wrong state 409, a stopped fleet 503,
-// and an unknown scenario or a body that is not one 400. Errors are
-// {"error": "..."}.
+// and an unknown scenario or a body that is not one 400. The mix answers
+// with how many drones run each scenario, or 400 for a mix that is not one
+// (shares in percent, scenarios left out count 0, adding up to 100). Errors
+// are {"error": "..."}.
 func ControlHandler(f *Fleet) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /control/drones", func(w http.ResponseWriter, _ *http.Request) {
@@ -48,6 +53,23 @@ func ControlHandler(f *Fleet) http.Handler {
 		}
 		info, err := f.SetScenario(r.PathValue("id"), body.Scenario)
 		answer(w, info, err)
+	})
+	mux.HandleFunc("POST /control/fleet/mix", func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]int
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, errorBody{`want {"nominal": 85, "anomalous": 10, "flaky": 5}: whole percent adding up to 100`})
+			return
+		}
+		var mix []Share
+		for _, name := range slices.Sorted(maps.Keys(body)) {
+			mix = append(mix, Share{name, body[name]})
+		}
+		counts, err := f.SetMix(mix)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, errorBody{err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, counts)
 	})
 	return mux
 }

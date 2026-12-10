@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -165,6 +167,121 @@ func TestControlSwitchesScenarios(t *testing.T) {
 	} {
 		if code, out := post(path, c.body); code != c.status || !strings.Contains(fmt.Sprint(out["error"]), c.err) {
 			t.Errorf("%s %s: %d %v", path, c.body, code, out)
+		}
+	}
+}
+
+// A mix names known scenarios, each once, with shares of 0 or more adding up
+// to 100.
+func TestCheckMix(t *testing.T) {
+	for _, c := range []struct {
+		mix  []Share
+		want string
+	}{
+		{[]Share{{ScenarioNominal, 100}}, ""},
+		{[]Share{{ScenarioFlaky, 100}, {ScenarioNominal, 0}}, ""},
+		{[]Share{{"chaotic", 100}}, "unknown scenario"},
+		{[]Share{{ScenarioNominal, 50}, {ScenarioNominal, 50}}, "given twice"},
+		{[]Share{{ScenarioNominal, 110}, {ScenarioFlaky, -10}}, "cannot be over 100"},
+		{[]Share{{ScenarioNominal, 10}, {ScenarioFlaky, -10}, {ScenarioAnomalous, 100}}, "cannot be negative"},
+		// Shares so large their sum wraps around to 100.
+		{[]Share{{ScenarioNominal, math.MaxInt}, {ScenarioAnomalous, math.MaxInt}, {ScenarioFlaky, 102}}, "cannot be over 100"},
+		{[]Share{{ScenarioNominal, 90}}, "add up to 90"},
+	} {
+		if err := CheckMix(c.mix); (c.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v: %v, want %q", c.mix, err, c.want)
+		}
+	}
+}
+
+// The shares' order does not change which drone gets which scenario.
+func TestAssignScenariosIgnoresTheSharesOrder(t *testing.T) {
+	a := assignScenarios(ids(200), []Share{{ScenarioNominal, 85}, {ScenarioAnomalous, 10}, {ScenarioFlaky, 5}}, 42)
+	b := assignScenarios(ids(200), []Share{{ScenarioFlaky, 5}, {ScenarioNominal, 85}, {ScenarioAnomalous, 10}}, 42)
+	if !maps.Equal(a, b) {
+		t.Fatal("the same mix in another order dealt out another fleet")
+	}
+}
+
+// SetMix reassigns the fleet as FLEET_MIX does at start-up: the mix the
+// fleet started with changes no drone; another turns scenarios (and the
+// flaky scenario's chaos) on and off; a bad one changes nothing.
+func TestSetMixReassignsTheFleet(t *testing.T) {
+	mix := []Share{{ScenarioNominal, 85}, {ScenarioAnomalous, 10}, {ScenarioFlaky, 5}}
+	f, err := NewFleet(FleetConfig{Count: 20, Mix: mix}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := map[string]string{}
+	for _, d := range f.Drones() {
+		before[d.DroneID] = d.Scenario
+	}
+	counts, err := f.SetMix([]Share{{ScenarioFlaky, 5}, {ScenarioAnomalous, 10}, {ScenarioNominal, 85}})
+	if err != nil || !maps.Equal(counts, map[string]int{ScenarioNominal: 17, ScenarioAnomalous: 2, ScenarioFlaky: 1}) {
+		t.Fatalf("same mix: %v %v", counts, err)
+	}
+	for _, d := range f.Drones() {
+		if d.Scenario != before[d.DroneID] {
+			t.Fatalf("%s moved from %s to %s under the mix it started with", d.DroneID, before[d.DroneID], d.Scenario)
+		}
+	}
+	if counts, err := f.SetMix([]Share{{ScenarioFlaky, 100}}); err != nil || counts[ScenarioFlaky] != 20 || counts[ScenarioNominal] != 0 {
+		t.Fatalf("all flaky: %v %v", counts, err)
+	}
+	for id, d := range f.byID {
+		if d.lockedInfo().Scenario != ScenarioFlaky || !d.chaos.on.Load() || d.sensors.drone.Anomalous() {
+			t.Fatalf("%s after the all-flaky mix: %+v", id, d.lockedInfo())
+		}
+	}
+	if _, err := f.SetMix([]Share{{ScenarioNominal, 90}}); !errors.Is(err, ErrBadMix) {
+		t.Fatalf("bad mix: %v", err)
+	}
+	if f.Drones()[0].Scenario != ScenarioFlaky {
+		t.Fatal("a bad mix changed the fleet")
+	}
+}
+
+// POST /control/fleet/mix reassigns the running fleet and answers with how
+// many drones run each scenario; a body that is not a mix is 400.
+func TestControlSetsTheFleetMix(t *testing.T) {
+	h := startControl(t, 4, 50*time.Millisecond)
+	post := func(body string) (int, map[string]any) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.api.URL+"/control/fleet/mix", bytes.NewBufferString(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var out map[string]any
+		_ = jsonDecode(resp, &out)
+		return resp.StatusCode, out
+	}
+	if code, out := post(`{"nominal": 50, "flaky": 50}`); code != http.StatusOK ||
+		fmt.Sprint(out) != "map[anomalous:0 flaky:2 nominal:2]" {
+		t.Fatalf("mix: %d %v", code, out)
+	}
+	flaky := 0
+	for _, d := range h.list(t) {
+		if d.Scenario == ScenarioFlaky {
+			flaky++
+		}
+	}
+	if flaky != 2 {
+		t.Fatalf("%d flaky drones listed, want 2", flaky)
+	}
+	for body, want := range map[string]string{
+		`not json`:                       "want {",
+		`{"nominal": 50, "chaotic": 50}`: "unknown scenario",
+		`{"nominal": 90}`:                "add up to 90",
+		`{"nominal": 110, "flaky": -10}`: "cannot be negative",
+		`{"nominal": 110}`:               "cannot be over 100",
+	} {
+		if code, out := post(body); code != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), want) {
+			t.Errorf("%s: %d %v, want 400 %q", body, code, out, want)
 		}
 	}
 }

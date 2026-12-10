@@ -3,9 +3,10 @@
 `make e2e` runs these against the Docker Compose stack, in this order, then
 the browser tests in `web/e2e`. Each script expects the stack to be up;
 `smoke.sh` starts it with `make up`. `make e2e-quick` runs the same with a 20 s
-outage in the backpressure drill (`QUICK=1`) and a 30 s browser log storm, for
-local iteration: too short to fill the low ring at its default size, so DEBUG
-shedding is reported there but only required by the full run.
+outage in the backpressure drill (`QUICK=1`), a 1-minute flaky fleet and a
+30 s browser log storm, for local iteration: too short to fill the low ring at
+its default size, so DEBUG shedding is reported there but only required by
+the full run.
 
 | Drill | What it shows |
 | --- | --- |
@@ -16,14 +17,17 @@ shedding is reported there but only required by the full run.
 | `alerts.sh` | A nominal drone switched to anomalous opens exactly one Active alert within 60 s, whose breach count grows; acknowledging it twice answers 200 and Acknowledged; a reboot mid-breach (kill, revive) keeps that same alert, still Acknowledged and updating; switched back to nominal, the alert resolves by itself and the database holds one alert of that drone and rule. Takes about 1.5 min. Settings: `DRONE` (default: the first running nominal drone), `SERVER_URL`, `CONTROL_URL`, `COMPOSE` |
 | `commands.sh` | Through the dashboard API: Return to Base to a flying drone reaches Completed and the drone's telemetry then shows RETURNING; Return to Base to a charging drone reaches Failed ("already charging at base") and the drone keeps charging; a command to a killed drone reaches Timed Out, and reviving the drone does not change that. Drones are picked from `GET /control/drones` by `flight_status`, `battery_pct` and `home_m` (meters from home), so it works at any fleet age: the flying drone is over 1 km out (waiting up to `STATE_WAIT`, 300 s, for one); the charging drone is one below 95 %, else one the drill sends home to charge (an idle drone below 90 %, else the flying or returning drone nearest home). Takes one to a few minutes. Settings: `SERVER_URL`, `CONTROL_URL`, `STATE_WAIT` |
 | `backpressure.sh` | Under a log storm and a 60 s server outage, a drone sheds DEBUG logs and counts each drop, every ERROR and CRITICAL log of every drone arrives once the server is back, and the simulator's memory stays flat |
+| `flaky.sh` | With the fleet mix `nominal=85,anomalous=10,flaky=5` (set through `POST /control/fleet/mix`; the default changes nothing), the fleet runs for `FLAKY_MINUTES` while every flaky drone gets a harmless command every `COMMAND_EVERY` (10 s). Then: no telemetry frame or agent log of a flaky drone is stored twice, though the chaos layer sends batches twice and out of order; no drone has two open alerts for one rule; flaky drones went Offline in their silences and came back Online (if none had by the end, it waits up to `FLIP_WAIT`, 360 s, as a drone's first silence comes 3–6 min after it turns flaky); some of their commands Timed Out and some Completed; and no container restarted. `make e2e` runs 2 minutes, `make e2e-quick` (`QUICK=1`) 1; the full 10 is for the nightly CI that plan task E13.5 adds. On a stack only minutes old, the `FLIP_WAIT` may add up to 6 minutes. Settings: `FLAKY_MINUTES` (10), `COMMAND_EVERY`, `FLIP_WAIT`, `SETTLE` (60 s for the last commands to end), `SERVER_URL`, `CONTROL_URL`, `COMPOSE` |
 
 `wswait/` is the small WebSocket client the smoke drill uses.
 
 ## Which checks to run
 
-The full `make e2e` takes about 6 minutes: it rebuilds and restarts the stack
+The full `make e2e` takes about 9 minutes: it rebuilds and restarts the stack
 (`make up`), runs every drill above, the 60 s backpressure outage and its
-backlog, then the whole Playwright suite. Run it only:
+backlog, 2 minutes of the flaky fleet and up to a minute for its last
+commands to end, then the whole Playwright suite (with the 30 s database
+outage). Run it only:
 
 - before committing a task tagged [E2E] (use `make e2e-quick` while iterating
   on one);
@@ -42,7 +46,8 @@ names `web/e2e/<name>.spec.ts` or `web/e2e/<name>.drill.spec.ts` files.
 Without `DRILLS` no drill runs, and without `SPECS` no browser test runs. It
 does not rebuild or restart the stack (with it, `smoke.sh` checks the stack
 that is up instead of starting it). `QUICK=1` shortens the backpressure
-outage to 20 s and the browser log storm to 30 s, as `make e2e-quick` does,
+outage to 20 s, the flaky fleet to 1 minute and the browser log storm to 30 s,
+as `make e2e-quick` does,
 and `COMPOSE` reaches the drills as in `make e2e`. An unknown name fails
 before anything runs, listing the known ones.
 
@@ -54,6 +59,7 @@ Pick by what the change touches:
 | A database migration, partition upkeep or the telemetry rollup | `DRILLS="smoke ingest"` |
 | Health (`/readyz`), the database writer's failure handling, or the health banner | `SPECS="home db-outage"` |
 | The simulator, its control API or the C generator | `DRILLS="control" SPECS="kernel-restart"` |
+| The flaky scenario's chaos layer, or anything a flaky network stresses (dedup, presence, command timeouts) | `DRILLS="flaky" FLAKY_MINUTES=2` |
 | Presence, the offline sweep or fleet deltas | `DRILLS="presence" SPECS="presence fleet"` |
 | Alert rules, the alert engine or writer, the alert API, the simulator's scenarios | `DRILLS="alerts" SPECS="fleet"` |
 | Commands: the command service or API, the agent's poller or outbox, the command panel | `DRILLS="commands" SPECS="home"` |
@@ -99,9 +105,11 @@ the agent is really configured, with no test-only settings.
 **What "every ERROR arrives" means here.** The agent counts each level's logs
 as logged, sent (the server answered 2xx) and dropped, and the control API
 reports these with what is buffered and in flight, all read at one moment.
-After the backlog drains, the drill waits (up to 30 s) until each drone's
-high-priority ring and in-flight batch are empty, and requires that in that
-snapshot every ERROR and CRITICAL logged was sent and none was dropped.
+After the backlog drains (every drone but the flaky ones below 100 buffered
+items at once: a flaky drone holds about that many through each of its
+silences), the drill waits (up to 30 s, 120 s for a flaky drone) until each
+drone's high-priority ring and in-flight batch are empty, and requires that in
+that snapshot every ERROR and CRITICAL logged was sent and none was dropped.
 
 Settings: `DRONE` (default `drn-0003`), `QUICK`, `OUTAGE_SECONDS` (60, or 20 with `QUICK=1`), `DRAIN_SECONDS`
 (90), `SETTLE_SECONDS` (30), `FLAKY_SETTLE_SECONDS` (120: a flaky drone can be silent for 40 s, then back off 30 s), `MEM_GROWTH_MAX_MB` (64 plus 0.1 per drone: 164 for 1,000 drones), `CONTROL_URL`,

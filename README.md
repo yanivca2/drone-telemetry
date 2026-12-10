@@ -47,8 +47,8 @@ Docker Compose runs four containers from `deploy/docker-compose.yml`: PostgreSQL
 
 ```sh
 make up       # build and start everything; returns once every service is healthy
-make e2e      # end-to-end drills: smoke, ingest (1,000 drones, no duplicates), control (kill/revive), backpressure (storm + 60 s server outage), browser tests (with a 2-minute log storm in the dashboard); see tests/e2e/README.md
-make e2e-quick # the same with a 20 s outage and a 30 s browser log storm, for local iteration (DEBUG shedding reported, not required)
+make e2e      # end-to-end drills: smoke, ingest (1,000 drones, no duplicates), control (kill/revive), backpressure (storm + 60 s server outage), flaky fleet (2 minutes of the chaos layer), browser tests (with a 2-minute log storm in the dashboard); see tests/e2e/README.md
+make e2e-quick # the same with a 20 s outage, a 1-minute flaky fleet and a 30 s browser log storm, for local iteration (DEBUG shedding reported, not required)
 make e2e-only DRILLS="presence" SPECS="fleet"  # only the named drills and browser specs, against the stack already up (no make up)
 make logs     # follow the logs
 make down     # stop, keeping the data
@@ -65,6 +65,7 @@ curl -X POST localhost:9090/control/drones/drn-0005/kill    # stop a drone: its 
 curl -X POST localhost:9090/control/drones/drn-0005/revive  # restart it, with a new boot_id
 curl -X POST localhost:9090/control/drones/drn-0005/burst   # a 10 s log storm: its kernel logs 250 times faster
 curl -X POST localhost:9090/control/drones/drn-0005/scenario -d '{"scenario": "anomalous"}'  # breach episodes from about 10 s on
+curl -X POST localhost:9090/control/fleet/mix -d '{"nominal": 70, "anomalous": 20, "flaky": 10}'  # reassign the whole fleet (as FLEET_MIX does)
 ```
 
 Each drone runs a scenario: `nominal`, `anomalous` (a breach episode every 2–4 minutes: motor overheat, battery sag or weak signal, each with a burst of kernel ERROR logs) or `flaky` (a chaos layer around the drone's HTTP client drops 20% of sends, sends 10% of batches twice, holds 15% back until after the next batch, delays command collection by 0–40 s, and goes silent for 20–40 s every 3–6 minutes; the faults so far show under `counters.chaos` in `/control/drones`, and the same `SIM_SEED` replays the same faults). `FLEET_MIX` in `deploy/.env` shares them out (default 85/10/5 %); `go run ./cmd/simulator --scenario=anomalous` runs every drone in one.

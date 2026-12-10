@@ -84,6 +84,8 @@ var (
 	ErrUnknownDrone = errors.New("no such drone")
 	ErrDroneState   = errors.New("drone is not in a state that allows this")
 	ErrFleetStopped = errors.New("the fleet is not running (not started yet, or stopped)")
+	// ErrBadMix reports a fleet mix SetMix cannot use.
+	ErrBadMix = errors.New("bad fleet mix")
 )
 
 // Fleet runs Count drones, each in its own goroutines, and can kill and
@@ -93,6 +95,8 @@ type Fleet struct {
 	logger *slog.Logger
 	drones []*fleetDrone
 	byID   map[string]*fleetDrone
+
+	mixMu sync.Mutex // held for a whole SetMix, so two mixes never interleave
 
 	mu   sync.Mutex
 	ctx  context.Context // the fleet's, while Run runs; nil before and after
@@ -253,6 +257,33 @@ func (f *Fleet) SetScenario(id, scenario string) (DroneInfo, error) {
 		f.logger.Info("scenario switched", "drone_id", id, "scenario", scenario)
 	}
 	return d.info(), nil
+}
+
+// SetMix reassigns the whole fleet to mix, the same seeded way FLEET_MIX
+// shares it out at start-up, and returns how many drones now run each
+// scenario. Drones whose scenario stays the same are left alone, so the mix
+// the fleet started with changes nothing.
+func (f *Fleet) SetMix(mix []Share) (map[string]int, error) {
+	if err := CheckMix(mix); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrBadMix, err)
+	}
+	f.mixMu.Lock()
+	defer f.mixMu.Unlock()
+	ids := make([]string, len(f.drones))
+	for i, d := range f.drones {
+		ids[i] = d.cfg.Agent.DroneID
+	}
+	assigned := assignScenarios(ids, mix, f.cfg.Drone.Seed)
+	counts := make(map[string]int, len(Scenarios))
+	for _, s := range Scenarios {
+		counts[s] = 0
+	}
+	for _, id := range ids {
+		counts[assigned[id]]++
+		_, _ = f.SetScenario(id, assigned[id]) // a known drone and scenario: cannot fail
+	}
+	f.logger.Info("fleet mix set", "mix", mix, "drones", counts)
+	return counts, nil
 }
 
 // Run runs every drone until ctx is done. Starts are spread evenly over the

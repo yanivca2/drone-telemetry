@@ -139,7 +139,7 @@ images: ## Build the stack's Docker images without starting them
 # ---- Placeholders --------------------------------------------------------
 
 # Every [E2E] task adds its drill here, so one command runs them all.
-e2e: web-deps ## End-to-end drills: start the stack, then the smoke, ingest, control, presence, alerts, commands and backpressure drills and browser tests (a 2-minute log storm)
+e2e: web-deps ## End-to-end drills: start the stack, then the smoke, ingest, control, presence, alerts, commands, backpressure and flaky-fleet (2 min) drills and browser tests (a 2-minute log storm)
 	tests/e2e/smoke.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/ingest.sh
 	tests/e2e/control.sh
@@ -147,6 +147,7 @@ e2e: web-deps ## End-to-end drills: start the stack, then the smoke, ingest, con
 	COMPOSE="$(COMPOSE)" tests/e2e/alerts.sh
 	tests/e2e/commands.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/backpressure.sh
+	COMPOSE="$(COMPOSE)" FLAKY_MINUTES=2 tests/e2e/flaky.sh
 	pnpm --dir $(WEB) exec playwright install chromium
 	STORM_SECONDS=120 QUIET_SAMPLES=3 pnpm --dir $(WEB) e2e
 
@@ -154,7 +155,7 @@ e2e: web-deps ## End-to-end drills: start the stack, then the smoke, ingest, con
 # too short to fill the low ring at its default size, so DEBUG shedding is
 # reported, not required. The browser's log storm runs 30 s. Use it while
 # iterating; make e2e is the real check.
-e2e-quick: web-deps ## The e2e drills with a short (20 s) server outage and a 30 s log storm, for local iteration
+e2e-quick: web-deps ## The e2e drills with a short (20 s) server outage, a 1-minute flaky fleet and a 30 s log storm, for local iteration
 	tests/e2e/smoke.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/ingest.sh
 	tests/e2e/control.sh
@@ -162,6 +163,7 @@ e2e-quick: web-deps ## The e2e drills with a short (20 s) server outage and a 30
 	COMPOSE="$(COMPOSE)" tests/e2e/alerts.sh
 	tests/e2e/commands.sh
 	COMPOSE="$(COMPOSE)" QUICK=1 tests/e2e/backpressure.sh
+	COMPOSE="$(COMPOSE)" QUICK=1 tests/e2e/flaky.sh
 	pnpm --dir $(WEB) exec playwright install chromium
 	STORM_SECONDS=30 QUIET_SAMPLES=3 pnpm --dir $(WEB) e2e
 

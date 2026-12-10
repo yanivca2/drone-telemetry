@@ -47,26 +47,38 @@ type Share struct {
 // scenario shares in whole percent that add up to 100.
 func ParseFleetMix(s string) ([]Share, error) {
 	var mix []Share
-	total := 0
 	for part := range strings.SplitSeq(s, ",") {
 		name, pct, ok := strings.Cut(strings.TrimSpace(part), "=")
-		name = strings.TrimSpace(name)
 		n, err := strconv.Atoi(strings.TrimSpace(pct))
-		switch {
-		case !ok || err != nil || n < 0:
+		if !ok || err != nil || n < 0 {
 			return nil, fmt.Errorf("%q: want scenario=percent", part)
-		case CheckScenario(name) != nil:
-			return nil, CheckScenario(name)
-		case slices.ContainsFunc(mix, func(sh Share) bool { return sh.Scenario == name }):
-			return nil, fmt.Errorf("%s given twice", name)
 		}
-		mix = append(mix, Share{name, n})
-		total += n
+		mix = append(mix, Share{strings.TrimSpace(name), n})
+	}
+	return mix, CheckMix(mix)
+}
+
+// CheckMix reports an error unless mix names known scenarios, each once,
+// with shares from 0 to 100 that add up to 100.
+func CheckMix(mix []Share) error {
+	total := 0
+	for i, sh := range mix {
+		switch {
+		case CheckScenario(sh.Scenario) != nil:
+			return CheckScenario(sh.Scenario)
+		case slices.ContainsFunc(mix[:i], func(o Share) bool { return o.Scenario == sh.Scenario }):
+			return fmt.Errorf("%s given twice", sh.Scenario)
+		case sh.Percent < 0:
+			return fmt.Errorf("%s: a share cannot be negative", sh.Scenario)
+		case sh.Percent > 100:
+			return fmt.Errorf("%s: a share cannot be over 100", sh.Scenario)
+		}
+		total += sh.Percent
 	}
 	if total != 100 {
-		return nil, fmt.Errorf("the shares add up to %d, not 100", total)
+		return fmt.Errorf("the shares add up to %d, not 100", total)
 	}
-	return mix, nil
+	return nil
 }
 
 // mix64 is the splitmix64 finalizer: every input bit flips about half the
@@ -79,11 +91,18 @@ func mix64(x uint64) uint64 {
 	return x ^ x>>31
 }
 
+// scenarioRank is a known scenario's place in Scenarios.
+func scenarioRank(name string) int { return slices.Index(Scenarios, name) }
+
 // assignScenarios gives each drone a scenario so the fleet matches mix as
 // closely as whole drones allow (largest remainder). Which drones get which
 // scenario follows a seeded order, so the same seed gives the same fleet and
-// the scenarios are spread over the drone IDs.
+// the scenarios are spread over the drone IDs. The shares are taken in
+// Scenarios order, whatever order mix lists them in, so FLEET_MIX and the
+// control API's mix deal out the same fleet.
 func assignScenarios(ids []string, mix []Share, seed uint64) map[string]string {
+	mix = slices.Clone(mix)
+	slices.SortStableFunc(mix, func(a, b Share) int { return scenarioRank(a.Scenario) - scenarioRank(b.Scenario) })
 	counts := make([]int, len(mix))
 	type rem struct{ i, r int }
 	var rems []rem

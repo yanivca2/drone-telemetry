@@ -112,11 +112,15 @@ say "starting the server again"
 "${compose[@]}" start server >/dev/null
 server_up
 
+# A flaky drone (E11.1) holds about 100 items through each of its 20-40 s
+# silences, whatever the outage, so only the other drones must all be below
+# 100 at once; the next step still checks every flaky drone, at its own quiet
+# moment.
 say "waiting up to ${drain}s for the backlog"
 deadline=$((SECONDS + drain))
-until [ "$(drones | jq '[.drones[].counters.buffered < 100] | all')" = true ]; do
+until [ "$(drones | jq '[.drones[] | select(.scenario != "flaky") | .counters.buffered < 100] | all')" = true ]; do
   if [ "$SECONDS" -ge "$deadline" ]; then
-    drones | jq -c '.drones[] | {drone_id, buffered: .counters.buffered}' >&2
+    drones | jq -c '.drones[] | select(.scenario != "flaky" and .counters.buffered >= 100) | {drone_id, buffered: .counters.buffered}' >&2
     fail "the backlog did not drain within ${drain}s"
   fi
   sleep 2

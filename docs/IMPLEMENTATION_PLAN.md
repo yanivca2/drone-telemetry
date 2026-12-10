@@ -551,7 +551,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   After `kill -9` on the server: drones reload as `UNKNOWN` and return Online, open alerts and pending commands are restored, and no alert is duplicated.
 
   *Done when:* an integration test crashes and restarts the server mid-run and checks those three outcomes. *Commit:* `test(server): crash recovery`
-- [ ] **E11.5 Flaky fleet drill \[E2E\]**
+- [x] **E11.5 Flaky fleet drill \[E2E\]**
 
   `tests/e2e/flaky.sh`: run with `FLEET_MIX=nominal=85,anomalous=10,flaky=5` for 10 minutes (`make e2e` runs a 2-minute version with `FLAKY_MINUTES=2`; the nightly CI runs the full length). Then check: no duplicate keys in the database, at most one open alert per drone and rule, recorded Offline/Online flips for flaky drones, some Timed Out commands, and zero container restarts.
 
