@@ -139,7 +139,7 @@ Changing a server-side filter resubscribes, clears the buffer and backfills the 
 | Drone logs | The live log view, locked to this drone | `logs` stream, filtered |
 
 - **Thresholds come from the server.** The chart reads them from `GET /api/alert-rules`, so its dashed lines always match what the alert engine uses.
-- **Chart library.** Recharts: at most 500 points per series, which it draws comfortably, and it is easy to read and theme.
+- **Chart library.** Recharts: at most 500 points per series, which it draws comfortably, and it is easy to read and theme. Its times are UTC, as the live log view's.
 - **Gaps stay visible.** An Offline period shows as a break in the line, not a straight segment across the gap. The operator can see when the drone was silent. The line breaks wherever two points are more than three buckets apart (at least `NEXT_PUBLIC_CHART_GAP_MIN_MS`, 30 s).
 - **Late frames fill in, in place.** The `telemetry` stream carries every accepted frame with its `class` (`current`, `stale` or `history`). The chart takes all three and inserts each point at its timestamp, deduplicated by `(boot_id, seq)`, so a backlog arriving after a reconnect fills the gap instead of being appended at the end. Live frames are folded into the history's buckets (each history point carries its `samples`, so the average stays exact), so the line never holds more points than buckets; only frames that arrived after the history was read are added, as it counts the earlier ones. A skip, resync or reconnect reloads the history. The 6 h and 24 h ranges take no live frames and reload their history every `NEXT_PUBLIC_CHART_RELOAD_MS` (1 min). Cards and header take only `current` and `stale` frames.
 

@@ -14,6 +14,8 @@ export type LogToolbarProps = {
   device: string;
   /** Drone IDs the device search suggests. */
   droneIds: readonly string[];
+  /** The view is locked to one drone: no device search. */
+  deviceLocked?: boolean;
   paused: boolean;
   /** Lines received while paused. */
   newLines: number;
@@ -58,15 +60,17 @@ export function LogToolbar(p: LogToolbarProps) {
           </Button>
         ))}
       </div>
-      <div className="relative w-full sm:w-48">
-        <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
-        <Input type="search" aria-label="Filter logs by device" placeholder="Device" list={options} value={p.device} onChange={(e) => p.onDevice(e.target.value)} className="h-8 pl-8" />
-        <datalist id={options}>
-          {p.droneIds.map((id) => (
-            <option key={id} value={id} />
-          ))}
-        </datalist>
-      </div>
+      {!p.deviceLocked && (
+        <div className="relative w-full sm:w-48">
+          <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Input type="search" aria-label="Filter logs by device" placeholder="Device" list={options} value={p.device} onChange={(e) => p.onDevice(e.target.value)} className="h-8 pl-8" />
+          <datalist id={options}>
+            {p.droneIds.map((id) => (
+              <option key={id} value={id} />
+            ))}
+          </datalist>
+        </div>
+      )}
     </div>
   );
 }

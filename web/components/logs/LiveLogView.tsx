@@ -1,7 +1,7 @@
 "use client";
 
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { Button } from "@/components/ui/button";
@@ -58,16 +58,17 @@ function LogViewFailed() {
 
 /**
  * The fleet's live log lines, with pause, severity, source and device
- * filters kept in the URL. If it fails to render, it shows a panel to reload
- * the page rather than take the page down.
+ * filters kept in the URL; with droneId, one drone's lines only (the Drone
+ * Inspector), and no device search. If it fails to render, it shows a panel
+ * to reload the page rather than take the page down.
  */
-export function LiveLogView(props: { droneIds?: readonly string[] }) {
+export const LiveLogView = memo(function LiveLogView(props: { droneIds?: readonly string[]; droneId?: string }) {
   return (
     <ErrorBoundary fallback={<LogViewFailed />}>
       <LogView {...props} />
     </ErrorBoundary>
   );
-}
+});
 
 /**
  * Severity, source and a device search that names a drone filter on the
@@ -79,20 +80,21 @@ export function LiveLogView(props: { droneIds?: readonly string[] }) {
  * coming back reloads the same way. A reconnect reloads with a divider
  * saying lines may be missing; a gap in seq adds such a divider in place.
  */
-function LogView({ droneIds }: { droneIds?: readonly string[] }) {
+function LogView({ droneIds, droneId: locked }: { droneIds?: readonly string[]; droneId?: string }) {
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
   const filters = useMemo(() => parseLogFilters(new URLSearchParams(params.toString())), [params]);
   const update = (change: Partial<LogFilters>) => {
-    const next = writeLogFilters(new URLSearchParams(params.toString()), { ...filters, ...change }).toString();
+    // Locked to a drone, a device filter (say, from a link) has no say: drop it.
+    const next = writeLogFilters(new URLSearchParams(params.toString()), { ...filters, ...change, ...(locked !== undefined && { device: "" }) }).toString();
     router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false });
   };
   const [text, type] = useDebouncedText(filters.device, (device) => update({ device }));
 
   const known = useMemo(() => new Set(droneIds), [droneIds]);
-  const device = filters.device.trim();
-  const isDrone = droneIds === undefined ? device !== "" && isDroneId(device) : known.has(device);
+  const device = locked ?? filters.device.trim();
+  const isDrone = locked !== undefined || (droneIds === undefined ? device !== "" && isDroneId(device) : known.has(device));
   const droneId = isDrone ? device : undefined;
   // The subscription keys on the filter's JSON, so a new object each render
   // does not resubscribe; the reload below keys on it the same way.
@@ -147,6 +149,7 @@ function LogView({ droneIds }: { droneIds?: readonly string[] }) {
         source={filters.source}
         device={text}
         droneIds={droneIds ?? []}
+        deviceLocked={locked !== undefined}
         paused={feed.paused}
         newLines={feed.newWhilePaused}
         onLevel={(level) => update({ level })}

@@ -13,6 +13,10 @@ vi.mock("next/navigation", () => ({
   useRouter: () => router,
   usePathname: () => location.pathname,
   useSearchParams: () => location.searchParams,
+  // Next's own throws a signal its not-found boundary catches; tests see this one.
+  notFound: () => {
+    throw new Error("NEXT_NOT_FOUND");
+  },
 }));
 
 // jsdom has no matchMedia; next-themes and sonner query the colour scheme.

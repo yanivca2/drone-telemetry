@@ -233,6 +233,18 @@ describe("LiveLogView", () => {
       await waitFor(() => expect(live.filter).toEqual({ source: "agent" }));
     });
 
+    test("locked to one drone, it shows only that drone's lines, ignores a device in the URL and offers no device search", async () => {
+      location.searchParams = new URLSearchParams("device=drn-0002&severity=warn");
+      const asked = stored();
+      const { live } = await renderLive(<LiveLogView droneId="drn-0001" />);
+      expect(live.filter).toEqual({ drone_id: "drn-0001", severity: ["WARN", "ERROR", "CRITICAL"] });
+      expect(asked).toEqual([{ drone_id: "drn-0001", severity: "WARN,ERROR,CRITICAL", limit: "200" }]);
+      expect(screen.queryByRole("combobox", { name: "Filter logs by device" })).not.toBeInTheDocument();
+      // A filter change keeps the URL's severity and source, and drops its device.
+      await userEvent.click(within(screen.getByRole("group", { name: "Source" })).getByRole("button", { name: "Kernel" }));
+      expect(router.replace).toHaveBeenLastCalledWith("/?severity=warn&source=kernel", { scroll: false });
+    });
+
     test("filters in the URL apply from the start; other params are kept", async () => {
       location.searchParams = new URLSearchParams("status=online&severity=critical&source=agent&device=drn-0002");
       const asked = stored();

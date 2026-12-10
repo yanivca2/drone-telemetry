@@ -1,9 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { notFound } from "next/navigation";
 import { useCallback, useMemo } from "react";
 
 import { AlertFeedView } from "@/components/fleet/AlertFeed";
+import { LiveLogView } from "@/components/logs/LiveLogView";
 import { Button } from "@/components/ui/button";
 import { type Alert, ApiError } from "@/lib/api";
 import { ALERT_FADE_MS } from "@/lib/config";
@@ -16,9 +18,11 @@ import { MetricCards, newestFrame } from "./MetricCards";
 import { TelemetryChart } from "./TelemetryChart";
 
 /**
- * The drone page as the Drone Inspector takes shape (E10): header, metric
- * cards, the drone's open alerts, its telemetry chart and command panel. An unknown drone
- * gets a not-found message with a way back to the fleet.
+ * The Drone Inspector (web dashboard design, "View 2"): header, metric
+ * cards, the telemetry chart, the drone's open alerts, its command panel
+ * and its live logs. On a wide screen the chart sits beside the alerts and
+ * commands; narrow screens stack everything in one column. A drone the
+ * server does not know gets the not-found page.
  */
 export function DroneView({ droneId }: { droneId: string }) {
   const drone = useDroneState(droneId);
@@ -34,16 +38,7 @@ export function DroneView({ droneId }: { droneId: string }) {
       Back to the fleet
     </Link>
   );
-  if (drone.error instanceof ApiError && drone.error.status === 404) {
-    return (
-      <>
-        <p role="alert" className="text-muted-foreground">
-          No drone {droneId} has reported.
-        </p>
-        {back}
-      </>
-    );
-  }
+  if (drone.error instanceof ApiError && drone.error.status === 404) notFound();
   const frame = newestFrame(live, snapshot?.latest);
   return (
     <>
@@ -68,18 +63,25 @@ export function DroneView({ droneId }: { droneId: string }) {
         </p>
       )}
       <MetricCards frame={frame} alerts={alerts ?? []} rules={feed.rules} />
-      <AlertFeedView
-        alerts={alerts}
-        rules={feed.rules}
-        error={feed.error}
-        onRetry={feed.refetch}
-        pending={feed.pending}
-        onAcknowledge={onAcknowledge}
-        announcements={announcements}
-        fadeMs={ALERT_FADE_MS}
-      />
-      <TelemetryChart droneId={droneId} rules={feed.rules} />
-      <CommandPanel droneId={droneId} status={drone.data?.status} />
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+        <div className="min-w-0 lg:col-span-2">
+          <TelemetryChart droneId={droneId} rules={feed.rules} />
+        </div>
+        <div className="flex min-w-0 flex-col gap-6">
+          <AlertFeedView
+            alerts={alerts}
+            rules={feed.rules}
+            error={feed.error}
+            onRetry={feed.refetch}
+            pending={feed.pending}
+            onAcknowledge={onAcknowledge}
+            announcements={announcements}
+            fadeMs={ALERT_FADE_MS}
+          />
+          <CommandPanel droneId={droneId} status={drone.data?.status} />
+        </div>
+      </div>
+      <LiveLogView droneId={droneId} />
       {back}
     </>
   );

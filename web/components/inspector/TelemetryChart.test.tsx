@@ -13,7 +13,7 @@ import { testRules } from "@/test/msw/handlers";
 import { server as msw } from "@/test/msw/server";
 import { renderWithShell } from "@/test/renderWithShell";
 
-import { TelemetryChart, clock } from "./TelemetryChart";
+import { TelemetryChart } from "./TelemetryChart";
 
 const now = "2026-12-09T10:15:00Z";
 
@@ -182,7 +182,7 @@ test("hovering the line shows the time and value of the point under the pointer"
   await waitFor(() => expect(segments()[0]).toHaveLength(3));
   const [, middle] = segments()[0];
   fireEvent.mouseMove(document.querySelector(".recharts-wrapper")!, { clientX: middle[0], clientY: middle[1] });
-  await waitFor(() => expect(document.querySelector(".recharts-tooltip-wrapper")).toHaveTextContent(clock(Date.parse("2026-12-09T10:14:10Z"), "15m")));
+  await waitFor(() => expect(document.querySelector(".recharts-tooltip-wrapper")).toHaveTextContent("10:14:10")); // UTC, as the log view
   expect(document.querySelector(".recharts-tooltip-wrapper")).toHaveTextContent("45");
 });
 

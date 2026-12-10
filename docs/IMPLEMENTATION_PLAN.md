@@ -519,7 +519,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   Recharts, styled through shadcn/ui's chart components, with tabs for temperature, battery and signal, and ranges of 15 min, 1 h, 6 h and 24 h. Dashed lines mark each threshold from `/api/alert-rules`. For the 15 min and 1 h ranges, live frames of every class (`current`, `stale` and `history`) are inserted at their timestamp, deduplicated by `(boot_id, seq)`, so a late backlog fills gaps instead of being appended at the end. Offline periods show as gaps in the line.
 
   *Done when:* component tests cover the threshold lines, a gap, and an out-of-order frame landing in the right place. *Commit:* `feat(web): telemetry history chart`
-- [ ] **E10.6 Assemble the Inspector \[E2E\]**
+- [x] **E10.6 Assemble the Inspector \[E2E\]**
 
   Lay out header, cards, alerts, chart, command panel (from E9.6) and the live log view locked to this drone. Handle unknown IDs with a not-found page.
 

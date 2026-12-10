@@ -60,6 +60,7 @@ Pick by what the change touches:
 | The REST API | `SPECS="fleet home"`, plus the drill for the feature behind the endpoint |
 | The Fleet Dashboard, the drone list or filters | `SPECS="fleet"` |
 | The app shell, top bar, themes or drone search | `SPECS="home"` |
+| The Drone Inspector: header, cards, chart, alerts, layout, not-found | `SPECS="inspector"` (plus `DRILLS="commands"` for the command panel) |
 | The live log view | `SPECS="live logstorm kernel-restart"` |
 | A new or changed setting in `deploy/` (`.env`, a Compose `environment:` or build-arg line) | `DRILLS="smoke"` plus the row of the feature that reads the setting |
 | How a service builds or starts: Dockerfile steps, Compose services, volumes, health checks, dependencies | the full `make e2e`: every service may have changed |
@@ -71,7 +72,8 @@ it.
 
 Browser specs: `fleet` (counts, list, filters, layouts), `home` (shell,
 themes, drone search, accessibility), `live` (log lines and telemetry
-arriving), and the drills `kernel-restart` (kill drn-0001's generator),
+arriving), `inspector` (an overheating drone's chart crossing its threshold
+with its alert, accessibility, layout, not-found), and the drills `kernel-restart` (kill drn-0001's generator),
 `presence` (drn-0011 Offline and back) and `logstorm` (memory and frames
 under a storm). Regular specs run first, then the drill specs one at a time.
 

@@ -21,9 +21,14 @@ const noSubscribe = () => () => {};
 
 const rangeLabels: Record<ChartRange, string> = { "15m": "15 min", "1h": "1 h", "6h": "6 h", "24h": "24 h" };
 
-/** A time on the chart, in the browser's zone: seconds for the short ranges. */
+/** A time on the chart in UTC, as the log view shows times: seconds for the short ranges. */
 export const clock = (t: number, range: ChartRange) =>
-  new Date(t).toLocaleTimeString("en-GB", range === "24h" || range === "6h" ? { hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  new Date(t).toLocaleTimeString("en-GB", {
+    timeZone: "UTC",
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(range === "24h" || range === "6h" ? {} : { second: "2-digit" }),
+  });
 
 /**
  * The Drone Inspector's telemetry chart: tabs for temperature, battery and
@@ -43,8 +48,8 @@ export function TelemetryChart({ droneId, rules }: { droneId: string; rules: Ale
   const points = useMemo(() => mergeSeries(history, fetchedAt, live.values(), metric, from), [history, fetchedAt, live, metric, from]);
   // A drone's clock a little ahead of the browser's still shows its newest point.
   const end = Math.max(now, points.at(-1)?.t ?? now);
-  // Ticks are times in the browser's zone: drawn on the client only, so the
-  // server's render cannot disagree with them.
+  // The axis follows the browser's clock: drawn on the client only, so the
+  // server's render cannot disagree with it.
   const mounted = useSyncExternalStore(noSubscribe, () => true, () => false);
   const meta = metrics.find((m) => m.metric === metric)!;
   const thresholds = (rules ?? []).filter((r) => r.metric === metric);

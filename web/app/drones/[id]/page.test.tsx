@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { axe } from "vitest-axe";
 
 import { API_URL } from "@/lib/config";
@@ -9,7 +9,12 @@ import { testDrones } from "@/test/msw/handlers";
 import { server as msw } from "@/test/msw/server";
 import { renderWithShell } from "@/test/renderWithShell";
 
+import { ErrorBoundary } from "@/components/common/ErrorBoundary";
+
+import DroneNotFound from "./not-found";
 import DronePage from "./page";
+
+afterEach(() => vi.restoreAllMocks());
 
 async function renderPage(id: string) {
   // The page suspends on its params, so React must finish rendering inside an awaited act.
@@ -30,16 +35,39 @@ test("the drone page names the drone, shows its header, cards, alerts and comman
       ["alerts", undefined],
       ["commands", { drone_id: "drn-0001" }],
       ["fleet", { drone_id: "drn-0001" }],
+      ["logs", { drone_id: "drn-0001" }],
       ["telemetry", { drone_id: "drn-0001" }],
     ]),
   );
   expect(await axe(document.body)).toHaveNoViolations();
 });
 
-test("an unknown drone gets a not-found message", async () => {
-  await renderPage("drn-0999");
-  expect(await screen.findByRole("alert")).toHaveTextContent("No drone drn-0999 has reported.");
+/** Renders the page under a boundary standing in for Next's not-found one. */
+async function renderCaught(id: string) {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  return act(async () =>
+    renderWithShell(
+      <ErrorBoundary fallback={<DroneNotFound />}>
+        <DronePage params={Promise.resolve({ id })} searchParams={Promise.resolve({})} />
+      </ErrorBoundary>,
+    ),
+  );
+}
+
+test("a drone the server does not know gets the not-found page", async () => {
+  await renderCaught("drn-0999");
+  expect(await screen.findByRole("heading", { level: 1, name: "Drone not found" })).toBeInTheDocument();
+  expect(console.error).toHaveBeenCalledWith("A view failed to render:", expect.objectContaining({ message: "NEXT_NOT_FOUND" }), expect.anything());
   expect(screen.getByRole("link", { name: "Back to the fleet" })).toHaveAttribute("href", "/");
+  expect(await axe(document.body)).toHaveNoViolations();
+});
+
+test("a malformed ID gets the not-found page without asking the server", async () => {
+  let asked = false;
+  msw.use(http.get(`${API_URL}/api/drones/:id`, () => ((asked = true), HttpResponse.json({}))));
+  await renderCaught("not a drone!");
+  expect(await screen.findByRole("heading", { level: 1, name: "Drone not found" })).toBeInTheDocument();
+  expect(asked).toBe(false);
 });
 
 test("a drone that fails to load says so, with Retry", async () => {
