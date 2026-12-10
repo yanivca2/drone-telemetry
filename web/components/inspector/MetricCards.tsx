@@ -6,6 +6,7 @@ import type { FrameClass } from "@/lib/live";
 import { ago } from "@/lib/time";
 import { ruleLabel } from "@/lib/useAlerts";
 import { useNow } from "@/lib/useNow";
+import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 
 /**
@@ -69,8 +70,11 @@ export function MetricCards({
   offline,
   alerts,
   rules,
+  loading = false,
 }: {
   frame: ShownFrame | undefined;
+  /** Whether the drone is still loading: the cards pulse instead of showing a dash. */
+  loading?: boolean;
   /** Whether the drone is Offline. */
   offline: boolean;
   /** The drone's alerts. */
@@ -111,7 +115,16 @@ export function MetricCards({
                 stale && "opacity-60",
               )}
             >
-              {frame ? c.value(frame) : "—"}
+              {frame ? (
+                c.value(frame)
+              ) : loading ? (
+                <>
+                  <span className="sr-only">Loading</span>
+                  <Skeleton className="mt-1 h-6 w-20" />
+                </>
+              ) : (
+                "—"
+              )}
             </span>
             {alert && (
               <span className={cn("flex items-center gap-1 text-xs", severity === "CRITICAL" ? "text-status-critical" : "text-status-warning")}>

@@ -6,6 +6,7 @@ import { axe } from "vitest-axe";
 
 import { API_URL } from "@/lib/config";
 import { alert } from "@/test/fixtures";
+import { testDrones, testSummary } from "@/test/msw/handlers";
 import { server as msw } from "@/test/msw/server";
 import { location, router } from "@/test/navigation";
 import { renderWithShell } from "@/test/renderWithShell";
@@ -126,15 +127,58 @@ describe("FleetDashboard", () => {
     expect(router.replace).toHaveBeenLastCalledWith("/", { scroll: false });
   });
 
-  test("shows loading, then an error if the drones cannot be loaded", async () => {
-    msw.use(http.get(`${API_URL}/api/drones`, () => HttpResponse.json({ type: "x", title: "Database down", status: 503 }, { status: 503 })));
+  test("shows skeleton rows, then an error with Retry if the drones cannot be loaded; Retry loads them", async () => {
+    let down = true;
+    msw.use(
+      http.get(`${API_URL}/api/drones`, () =>
+        down
+          ? HttpResponse.json({ type: "x", title: "Database down", status: 503 }, { status: 503 })
+          : HttpResponse.json({ drones: testDrones, next_cursor: null }),
+      ),
+    );
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       renderWithShell(<FleetDashboard />);
-      expect(screen.getByText("Loading drones…")).toBeInTheDocument();
+      expect(screen.getByLabelText("Loading drones")).toHaveAttribute("aria-busy", "true");
+      expect(await axe(document.body)).toHaveNoViolations(); // the skeletons too
       // The query retries three times with backoff (1, 2, 4 s) before it gives up.
       await vi.advanceTimersByTimeAsync(10_000);
-      expect(await screen.findByRole("alert")).toHaveTextContent("Could not load the drones: Database down");
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Could not load the drones: Database down");
+      down = false;
+      await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(within(alert).getByRole("button", { name: "Retry" }));
+      expect(await screen.findByText("drn-0001", {}, { timeout: 5000 })).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("counts that cannot be loaded get their own error and Retry; Retry shows them loading again", async () => {
+    let down = true;
+    let release = () => {};
+    msw.use(
+      http.get(`${API_URL}/api/fleet/summary`, async () => {
+        if (down) return HttpResponse.json({ type: "x", title: "Summary down", status: 503 }, { status: 503 });
+        await new Promise<void>((r) => (release = r));
+        return HttpResponse.json(testSummary);
+      }),
+    );
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      renderWithShell(<FleetDashboard />);
+      await vi.advanceTimersByTimeAsync(10_000); // past the query's retries
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Could not load the fleet counts: Summary down");
+      expect(await screen.findByText("drn-0001")).toBeInTheDocument(); // the drones loaded: no drones error
+      expect(within(screen.getByRole("region", { name: "Fleet summary" })).getAllByText("—")).toHaveLength(4);
+      down = false;
+      await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(within(alert).getByRole("button", { name: "Retry" }));
+      // The error gives way to the tiles' skeletons while they load again.
+      await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+      expect(within(screen.getByRole("region", { name: "Fleet summary" })).getAllByText("Loading")).toHaveLength(4);
+      release();
+      await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+      expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Total3");
     } finally {
       vi.useRealTimers();
     }

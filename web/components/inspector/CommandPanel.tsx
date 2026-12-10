@@ -4,6 +4,7 @@ import { TriangleAlert } from "lucide-react";
 import { memo, useId, useState } from "react";
 
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { Input } from "@/components/ui/input";
 import type { Command, CommandRequest, DroneState } from "@/lib/api";
 import { type LocalCommand, useCommands } from "@/lib/useCommands";
@@ -111,9 +112,9 @@ export function CommandPanel({ droneId, status }: { droneId: string; status?: Dr
           </Button>
         </div>
       ) : !commands ? (
-        <div aria-busy="true" aria-label="Loading commands" className="flex flex-col gap-2">
+        <div role="status" aria-busy="true" aria-label="Loading commands" className="flex flex-col gap-2">
           {[0, 1].map((i) => (
-            <div key={i} className="h-12 animate-pulse rounded-lg border bg-muted" />
+            <Skeleton key={i} className="h-12 rounded-lg border" />
           ))}
         </div>
       ) : (

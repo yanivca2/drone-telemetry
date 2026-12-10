@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { type DroneState, type FleetSummary, api } from "./api";
 import { FLEET_RECONCILE_MS } from "./config";
@@ -48,7 +48,13 @@ const byId = (d: DroneState) => d.drone_id;
 export function useFleet(reconcileMs: number = FLEET_RECONCILE_MS): {
   drones: Drones | undefined;
   summary: FleetSummary | undefined;
+  /** Why the drone list could not be loaded, if it could not. */
   error: Error | null;
+  /** Why the summary could not be loaded, if it could not. */
+  summaryError: Error | null;
+  /** Loads the drones and the summary again, after a failed load: the
+   * error clears and they show as loading until the answer comes. */
+  refetch: () => void;
 } {
   const qc = useQueryClient();
   // Events that came before the first snapshot: the newest per drone, so it
@@ -135,7 +141,9 @@ export function useFleet(reconcileMs: number = FLEET_RECONCILE_MS): {
     return () => clearTimeout(timer);
   }, [held, total, loading, round, reconcileMs, qc]);
 
-  return { drones: drones.data, summary: summary.data, error: drones.error ?? summary.error };
+  // Retry after a failed load: both calls again.
+  const refetch = useCallback(() => void qc.invalidateQueries({ queryKey: fleetKeys.all }), [qc]);
+  return { drones: drones.data, summary: summary.data, error: drones.error, summaryError: summary.error, refetch };
 }
 
 /** Runs fn before the next repaint (or soon, where there is no rendering). */

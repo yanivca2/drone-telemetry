@@ -122,6 +122,13 @@
   body {
     @apply bg-background text-foreground;
   }
+  /* Every control shows where the keyboard is (web dashboard design,
+     "Accessibility"). The kit's buttons and inputs draw their own ring;
+     links and anything else focusable get this outline. Kit components
+     (data-slot) draw their own. */
+  :where(a, [tabindex], summary, [role="button"]):not([data-slot]):focus-visible {
+    @apply rounded-sm outline-2 outline-offset-2 outline-ring;
+  }
 }
 /* A resolved alert fades out of the feed (its duration is NEXT_PUBLIC_ALERT_FADE_MS). */
 @keyframes alert-fade {

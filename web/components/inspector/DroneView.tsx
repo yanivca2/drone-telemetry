@@ -7,6 +7,7 @@ import { useCallback, useMemo } from "react";
 import { AlertFeedView } from "@/components/fleet/AlertFeed";
 import { LiveLogView } from "@/components/logs/LiveLogView";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { type Alert, ApiError } from "@/lib/api";
 import { ALERT_FADE_MS } from "@/lib/config";
 import { useAlerts } from "@/lib/useAlerts";
@@ -52,7 +53,11 @@ export function DroneView({ droneId }: { droneId: string }) {
           </Button>
         </span>
       ) : (
-        <span className="text-sm text-muted-foreground">Loading…</span>
+        <div role="status" aria-busy="true" aria-label="Loading the drone" className="flex flex-wrap gap-3">
+          {[0, 1, 2, 3].map((i) => (
+            <Skeleton key={i} className="h-6 w-32" />
+          ))}
+        </div>
       )}
       {feed.rulesError && (
         <p role="alert" className="flex items-center gap-2 text-sm text-status-critical">
@@ -62,7 +67,13 @@ export function DroneView({ droneId }: { droneId: string }) {
           </Button>
         </p>
       )}
-      <MetricCards frame={frame} offline={drone.data?.status === "OFFLINE"} alerts={alerts ?? []} rules={feed.rules} />
+      <MetricCards
+        frame={frame}
+        offline={drone.data?.status === "OFFLINE"}
+        alerts={alerts ?? []}
+        rules={feed.rules}
+        loading={!drone.data && !drone.error}
+      />
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
         <div className="min-w-0 lg:col-span-2">
           <TelemetryChart droneId={droneId} rules={feed.rules} />

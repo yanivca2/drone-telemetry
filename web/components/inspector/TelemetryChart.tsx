@@ -4,6 +4,7 @@ import { useMemo, useState, useSyncExternalStore } from "react";
 import { Area, CartesianGrid, ComposedChart, ErrorBar, Line, ReferenceLine, XAxis, YAxis } from "recharts";
 
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import { type ChartConfig, ChartContainer, ChartTooltip } from "@/components/ui/chart";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { AlertRule, Metric } from "@/lib/api";
@@ -101,7 +102,7 @@ export function TelemetryChart({ droneId, rules }: { droneId: string; rules: Ale
                 </Button>
               </div>
             ) : !mounted || (data.loading && !history) ? (
-              <div aria-busy="true" aria-label="Loading the history" className="h-64 w-full animate-pulse rounded-lg bg-muted" />
+              <Skeleton role="status" aria-busy="true" aria-label="Loading the history" className="h-64 w-full rounded-lg" />
             ) : (
               <figure aria-label={`${meta.label} over the last ${rangeLabels[range]}`} className="m-0">
                 <ChartContainer config={config} className="aspect-auto h-64 w-full" initialDimension={{ width: 640, height: 256 }}>

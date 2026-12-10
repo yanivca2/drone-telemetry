@@ -17,7 +17,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Drone Fleet",
+  // Each page names itself before the product: "drn-0007 · Drone Fleet".
+  title: { default: "Fleet Dashboard · Drone Fleet", template: "%s · Drone Fleet" },
   description: "Live telemetry and logs from the drone fleet",
 };
 

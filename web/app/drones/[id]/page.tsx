@@ -1,8 +1,15 @@
+import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { Suspense, use } from "react";
 
 import { DroneView } from "@/components/inspector/DroneView";
 import { isDroneId } from "@/lib/droneId";
+
+/** The tab names the drone. */
+export async function generateMetadata({ params }: PageProps<"/drones/[id]">): Promise<Metadata> {
+  const { id } = await params;
+  return { title: isDroneId(id) ? id : "Drone not found" };
+}
 
 /** The Drone Inspector: one drone in depth. An unknown ID gets the not-found page. */
 export default function DronePage({ params }: PageProps<"/drones/[id]">) {

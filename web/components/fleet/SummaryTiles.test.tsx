@@ -20,8 +20,15 @@ test("the open alerts tile shows how many are still unacknowledged", () => {
   expect(screen.getByText("3 unacknowledged")).toBeInTheDocument();
 });
 
-test("summary tiles show dashes until the counts load", () => {
-  render(<SummaryTiles summary={undefined} />);
-  expect(screen.getAllByText("—")).toHaveLength(4);
+test("summary tiles show skeletons until the counts load", () => {
+  const { container } = render(<SummaryTiles summary={undefined} />);
+  expect(container.querySelectorAll('[data-slot="skeleton"]')).toHaveLength(4);
+  expect(screen.getAllByText("Loading")).toHaveLength(4); // for screen readers
   expect(screen.queryByText(/unacknowledged/)).not.toBeInTheDocument();
+});
+
+test("summary tiles show dashes, not skeletons, when the counts could not be loaded", () => {
+  const { container } = render(<SummaryTiles summary={undefined} failed />);
+  expect(screen.getAllByText("—")).toHaveLength(4);
+  expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
 });

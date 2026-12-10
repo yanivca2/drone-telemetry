@@ -5,6 +5,7 @@ import { memo } from "react";
 
 import { SeverityBadge } from "@/components/common/SeverityBadge";
 import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/ui/skeleton";
 import type { Alert, AlertRule } from "@/lib/api";
 import { ALERT_FADE_MS } from "@/lib/config";
 import { ago } from "@/lib/time";
@@ -81,9 +82,9 @@ export function AlertFeedView({ alerts, rules, error, onRetry, pending, onAcknow
           </Button>
         </div>
       ) : !alerts ? (
-        <div aria-busy="true" aria-label="Loading alerts" className="flex flex-col gap-2">
+        <div role="status" aria-busy="true" aria-label="Loading alerts" className="flex flex-col gap-2">
           {[0, 1, 2].map((i) => (
-            <div key={i} className="h-24 animate-pulse rounded-lg border bg-muted" />
+            <Skeleton key={i} className="h-24 rounded-lg border" />
           ))}
         </div>
       ) : alerts.length === 0 ? (

@@ -588,7 +588,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `make demo` runs `make reset up`, waits for health, and prints the URLs plus copy-paste commands for a guided tour: storm a drone, make one flaky, kill and revive one, send a command. `tests/e2e/seed.sh` checks the dashboard API shows 1,010 drones, 10 Offline and 3 Active alerts within 5 s of the web app being healthy.
 
   *Done when:* both pass from a fresh clone, and `seed.sh` runs in `make e2e`. *Commit:* `feat: one-command demo with seed check`
-- [ ] **E12.6 UI polish pass**
+- [x] **E12.6 UI polish pass**
 
   Time-boxed to one day; anything left over goes in the README's trade-offs. Add loading skeletons, empty states and error states from the web layer doc's table, consistent toasts, visible keyboard focus, a favicon and page titles. Check the Fleet Dashboard and Drone Inspector at phone (375 px), tablet (768 px) and desktop (1,440 px) widths.
 

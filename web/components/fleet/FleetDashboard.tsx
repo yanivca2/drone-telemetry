@@ -7,6 +7,7 @@ import { useMemo } from "react";
 import { LiveLogView } from "@/components/logs/LiveLogView";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Skeleton } from "@/components/ui/skeleton";
 import { type FleetFilters, type Presence, parseFilters, visibleDrones, writeFilters } from "@/lib/fleetFilters";
 import { useDebouncedText } from "@/lib/useDebouncedText";
 import { useFleet } from "@/lib/useFleet";
@@ -27,7 +28,12 @@ const chips: { status: Presence; label: string }[] = [
  * logs. Filters live in the URL, so a view can be shared or reloaded as it is.
  */
 export function FleetDashboard() {
-  const { drones, summary, error } = useFleet();
+  const { drones, summary, error, summaryError, refetch } = useFleet();
+  const retry = (
+    <Button size="sm" variant="outline" onClick={refetch}>
+      Retry
+    </Button>
+  );
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -55,7 +61,13 @@ export function FleetDashboard() {
 
   return (
     <div className="flex flex-col gap-6">
-      <SummaryTiles summary={summary} />
+      {summaryError && !summary && (
+        <div role="alert" className="flex flex-wrap items-center gap-2 rounded-lg border p-4 text-sm text-status-critical">
+          Could not load the fleet counts: {summaryError.message}
+          {retry}
+        </div>
+      )}
+      <SummaryTiles summary={summary} failed={summaryError !== null} />
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]">
         <section aria-labelledby="drones-heading" className="flex min-w-0 flex-col gap-3">
@@ -79,11 +91,16 @@ export function FleetDashboard() {
             </div>
           </div>
           {error && !drones ? (
-            <p role="alert" className="rounded-lg border p-4 text-sm text-status-critical">
+            <div role="alert" className="flex flex-col items-start gap-2 rounded-lg border p-4 text-sm text-status-critical">
               Could not load the drones: {error.message}
-            </p>
+              {retry}
+            </div>
           ) : !drones ? (
-            <p className="rounded-lg border p-6 text-center text-sm text-muted-foreground">Loading drones…</p>
+            <div role="status" aria-busy="true" aria-label="Loading drones" className="flex flex-col gap-2 rounded-lg border p-3">
+              {[0, 1, 2, 3, 4, 5].map((i) => (
+                <Skeleton key={i} className="h-8 w-full" />
+              ))}
+            </div>
           ) : (
             <DroneTable drones={shown} />
           )}

@@ -12,7 +12,7 @@ import { renderWithShell } from "@/test/renderWithShell";
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 
 import DroneNotFound from "./not-found";
-import DronePage from "./page";
+import DronePage, { generateMetadata } from "./page";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -85,3 +85,9 @@ test("a drone that fails to load says so, with Retry", async () => {
   await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
   expect(await screen.findByText("Online")).toBeInTheDocument();
 }, 15_000);
+
+test("the tab names the drone, or says it is not found for a malformed ID", async () => {
+  const title = async (id: string) => (await generateMetadata({ params: Promise.resolve({ id }) } as PageProps<"/drones/[id]">)).title;
+  expect(await title("drn-0007")).toBe("drn-0007");
+  expect(await title("not a drone")).toBe("Drone not found");
+});
