@@ -119,6 +119,17 @@ func TestSourceStormTakesEffectAtOnce(t *testing.T) {
 	}
 }
 
+// The test above only sometimes sends the second switch before the stream has
+// taken the first, so this one covers a full wake channel without a stream.
+func TestSourceSetModeTwiceBeforeTheStreamLooksKeepsOneWake(t *testing.T) {
+	src := NewSource(1, 1, clock.Real()) // not opened: nothing drains wake
+	src.SetMode(ModeStorm)
+	src.SetMode(ModeStorm)
+	if len(src.wake) != 1 {
+		t.Fatalf("wake holds %d signals, want 1", len(src.wake))
+	}
+}
+
 func TestSourceSkipsAheadInsteadOfBurstingAfterAStall(t *testing.T) {
 	const rate = 100.0
 	r, _ := NewSource(2, rate, clock.Real()).Open(t.Context())
