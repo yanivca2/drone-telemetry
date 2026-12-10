@@ -113,13 +113,13 @@ beforeEach(() => installScrollBox(600));
 
 describe("LogsPanel", () => {
   test("shows the backfill oldest first, then live lines from the socket", async () => {
-    location.searchParams = new URLSearchParams("severity=all");
+    location.searchParams = new URLSearchParams("severity=info");
     const asked = stored([logLine("stored 2"), logLine("stored 1")]);
     const { live } = await renderLive();
     expect(screen.getByRole("heading", { name: "Logs" })).toBeInTheDocument();
     expect(screen.getByText("Streaming")).toBeInTheDocument();
-    expect(asked).toEqual([{ limit: "200" }]);
-    expect(live.filter).toBeUndefined(); // All, both sources, no device: no filter
+    expect(asked).toEqual([{ severity: "INFO,WARN,ERROR,CRITICAL", limit: "200" }]);
+    expect(live.filter).toEqual({ severity: ["INFO", "WARN", "ERROR", "CRITICAL"] }); // Info+, both sources, no device
 
     live.line(logLine("boot ok"));
     live.line(logLine("dma timeout", { level: "ERROR", source: "agent" }));
@@ -214,22 +214,20 @@ describe("LogsPanel", () => {
       live.line(logLine("before", { level: "WARN" }));
       await screen.findByText("before");
 
-      await user.click(level("All"));
-      expect(router.replace).toHaveBeenLastCalledWith("/?severity=all", { scroll: false });
+      expect(within(levelGroup()).queryByRole("radio", { name: "All" })).not.toBeInTheDocument(); // Info+ is the lowest level
+      await user.click(level("Info+"));
+      expect(router.replace).toHaveBeenLastCalledWith("/?severity=info", { scroll: false });
       followUrl(rerender);
-      expect(level("All")).toHaveAttribute("aria-checked", "true");
+      expect(level("Info+")).toHaveAttribute("aria-checked", "true");
       expect(level("Warn+")).toHaveAttribute("aria-checked", "false");
-      await waitFor(() => expect(live.filter).toBeUndefined());
-      await waitFor(() => expect(asked.at(-1)).toEqual({ limit: "200" }));
+      await waitFor(() => expect(live.filter).toEqual({ severity: ["INFO", "WARN", "ERROR", "CRITICAL"] }));
+      await waitFor(() => expect(asked.at(-1)).toEqual({ severity: "INFO,WARN,ERROR,CRITICAL", limit: "200" }));
       await waitFor(() => expect(screen.queryByText("before")).not.toBeInTheDocument());
 
       await user.click(level("Error+"));
       expect(router.replace).toHaveBeenLastCalledWith("/?severity=err", { scroll: false });
       followUrl(rerender);
       await waitFor(() => expect(live.filter).toEqual({ severity: ["ERROR", "CRITICAL"] }));
-      await user.click(level("Info+"));
-      followUrl(rerender);
-      await waitFor(() => expect(live.filter).toEqual({ severity: ["INFO", "WARN", "ERROR", "CRITICAL"] }));
       // Back to the default: out of the URL. Pressing the chosen level again changes nothing.
       await user.click(level("Warn+"));
       expect(router.replace).toHaveBeenLastCalledWith("/", { scroll: false });
@@ -239,26 +237,28 @@ describe("LogsPanel", () => {
       expect(router.replace.mock.calls).toHaveLength(calls);
     });
 
-    test("one drone's view starts at All, and keeps Warn+ in the URL", async () => {
+    test("one drone's view starts at Info+, and keeps Warn+ in the URL", async () => {
       const user = userEvent.setup();
-      const { live } = await renderLive(<LogsPanel device="drn-0001" defaultLevel="all" />);
-      expect(level("All")).toHaveAttribute("aria-checked", "true");
-      expect(live.filter).toEqual({ drone_id: "drn-0001" });
+      const { live } = await renderLive(<LogsPanel device="drn-0001" defaultLevel="info" />);
+      expect(level("Info+")).toHaveAttribute("aria-checked", "true");
+      expect(live.filter).toEqual({ drone_id: "drn-0001", severity: ["INFO", "WARN", "ERROR", "CRITICAL"] });
       await user.click(level("Warn+"));
       expect(router.replace).toHaveBeenLastCalledWith("/?severity=warn", { scroll: false });
     });
 
-    test("defaultLevel sets where a view starts; without it, one drone's view starts at All", async () => {
+    test("defaultLevel sets where a view starts; without it, one drone's view starts at Info+; the old \"all\" in a link reads as Info+", async () => {
       const { live, rerender } = await renderLive(<LogsPanel droneIds={[]} defaultLevel="err" />);
       expect(level("Error+")).toHaveAttribute("aria-checked", "true");
       expect(live.filter).toEqual({ severity: ["ERROR", "CRITICAL"] });
       rerender(view(<LogsPanel device="drn-0002" />));
-      await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-0002" }));
-      expect(level("All")).toHaveAttribute("aria-checked", "true");
+      await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-0002", severity: ["INFO", "WARN", "ERROR", "CRITICAL"] }));
+      expect(level("Info+")).toHaveAttribute("aria-checked", "true");
+      location.searchParams = new URLSearchParams("severity=all");
+      rerender(view(<LogsPanel droneIds={[]} />));
+      await waitFor(() => expect(level("Info+")).toHaveAttribute("aria-checked", "true"));
     });
 
     test("source goes to the server", async () => {
-      location.searchParams = new URLSearchParams("severity=all");
       const asked = stored();
       const user = userEvent.setup();
       const { live, rerender } = await renderLive();
@@ -266,11 +266,11 @@ describe("LogsPanel", () => {
       await user.click(within(group).getByRole("radio", { name: "Kernel" }));
       followUrl(rerender);
       expect(within(group).getByRole("radio", { name: "Kernel" })).toHaveAttribute("aria-checked", "true");
-      await waitFor(() => expect(live.filter).toEqual({ source: "kernel" }));
-      await waitFor(() => expect(asked.at(-1)).toEqual({ source: "kernel", limit: "200" }));
+      await waitFor(() => expect(live.filter).toEqual({ severity: ["WARN", "ERROR", "CRITICAL"], source: "kernel" }));
+      await waitFor(() => expect(asked.at(-1)).toEqual({ severity: "WARN,ERROR,CRITICAL", source: "kernel", limit: "200" }));
       await user.click(within(group).getByRole("radio", { name: "Agent" }));
       followUrl(rerender);
-      await waitFor(() => expect(live.filter).toEqual({ source: "agent" }));
+      await waitFor(() => expect(live.filter).toEqual({ severity: ["WARN", "ERROR", "CRITICAL"], source: "agent" }));
     });
 
     test("locked to one drone, it shows only that drone's lines, ignores a device in the URL, and its device filter shows the drone and cannot be edited", async () => {
@@ -279,9 +279,12 @@ describe("LogsPanel", () => {
       const { live } = await renderLive(<LogsPanel device="drn-0001" />);
       expect(live.filter).toEqual({ drone_id: "drn-0001", severity: ["WARN", "ERROR", "CRITICAL"] });
       expect(asked).toEqual([{ drone_id: "drn-0001", severity: "WARN,ERROR,CRITICAL", limit: "200" }]);
-      const box = screen.getByRole("searchbox", { name: "Filter by device or text" });
+      const box = screen.getByRole("textbox", { name: "Filter by device or text" }); // plain text, read-only, muted, out of the tab order
       expect(box).toHaveValue("drn-0001");
       expect(box).toHaveAttribute("readonly");
+      expect(box).toHaveAttribute("aria-readonly", "true");
+      expect(box).toHaveAttribute("tabindex", "-1");
+      expect(box).toHaveClass("bg-muted", "font-mono");
       expect(box).not.toHaveAttribute("list");
       // A filter change keeps the URL's severity and source, and drops its device.
       await userEvent.click(within(screen.getByRole("radiogroup", { name: "Source" })).getByRole("radio", { name: "Kernel" }));
@@ -303,7 +306,6 @@ describe("LogsPanel", () => {
 
   describe("device search", () => {
     test("a known drone ID becomes a server filter once typing pauses for 250 ms", async () => {
-      location.searchParams = new URLSearchParams("severity=all");
       const user = userEvent.setup();
       const { live, rerender } = await renderLive();
       const box = screen.getByRole("combobox", { name: "Filter by device or text" });
@@ -314,19 +316,19 @@ describe("LogsPanel", () => {
       await user.type(box, "drn-0002");
       expect(box).toHaveValue("drn-0002");
       expect(router.replace).not.toHaveBeenCalled(); // still typing
-      await waitFor(() => expect(router.replace).toHaveBeenCalledExactlyOnceWith("/?severity=all&device=drn-0002", { scroll: false }), { timeout: 1000 });
+      await waitFor(() => expect(router.replace).toHaveBeenCalledExactlyOnceWith("/?device=drn-0002", { scroll: false }), { timeout: 1000 });
       followUrl(rerender);
-      await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-0002" }));
+      await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-0002", severity: ["WARN", "ERROR", "CRITICAL"] }));
     });
 
     test("a drone ID in the URL goes to the server at once; the drone list, when it comes, settles it", async () => {
-      location.searchParams = new URLSearchParams("severity=all&device=drn-0002");
+      location.searchParams = new URLSearchParams("device=drn-0002");
       const asked = stored();
       const { server } = installFakeLiveServer(WS);
       const { rerender } = render(view(<LogsPanel />)); // the drone list has not loaded
       const live = new Live(server);
-      await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-0002" }));
-      await waitFor(() => expect(asked).toEqual([{ drone_id: "drn-0002", limit: "200" }]));
+      await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-0002", severity: ["WARN", "ERROR", "CRITICAL"] }));
+      await waitFor(() => expect(asked).toEqual([{ drone_id: "drn-0002", severity: "WARN,ERROR,CRITICAL", limit: "200" }]));
       const sent = server.received.length;
 
       rerender(view(<LogsPanel droneIds={["drn-0001", "drn-0002"]} />)); // a known drone: nothing changes
@@ -336,15 +338,15 @@ describe("LogsPanel", () => {
     });
 
     test("drone-shaped text the drone list does not know becomes a browser filter once it loads", async () => {
-      location.searchParams = new URLSearchParams("severity=all&device=drn-00");
+      location.searchParams = new URLSearchParams("device=drn-00");
       const asked = stored();
       const { server } = installFakeLiveServer(WS);
       const { rerender } = render(view(<LogsPanel />));
       const live = new Live(server);
-      await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-00" }));
+      await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-00", severity: ["WARN", "ERROR", "CRITICAL"] }));
       rerender(view(<LogsPanel droneIds={["drn-0001"]} />));
-      await waitFor(() => expect(live.filter).toBeUndefined());
-      await waitFor(() => expect(asked.at(-1)).toEqual({ limit: "200" }));
+      await waitFor(() => expect(live.filter).toEqual({ severity: ["WARN", "ERROR", "CRITICAL"] }));
+      await waitFor(() => expect(asked.at(-1)).toEqual({ severity: "WARN,ERROR,CRITICAL", limit: "200" }));
       live.line(logLine("kept", { drone_id: "drn-0001" }));
       live.line(logLine("hidden", { drone_id: "drn-1001" }));
       await screen.findByText("kept");
@@ -352,9 +354,9 @@ describe("LogsPanel", () => {
     });
 
     test("text that is no drone ID filters in the browser from the start", async () => {
-      location.searchParams = new URLSearchParams("severity=all&device=drn 1");
+      location.searchParams = new URLSearchParams("device=drn 1");
       const { live } = await renderLive(<LogsPanel />);
-      expect(live.filter).toBeUndefined();
+      expect(live.filter).toEqual({ severity: ["WARN", "ERROR", "CRITICAL"] });
     });
 
     test("other text keeps the lines whose device or message contains it, in the browser, without resubscribing", async () => {

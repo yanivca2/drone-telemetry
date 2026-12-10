@@ -121,7 +121,7 @@ export function FleetDashboard() {
         </>
       ) : (
         <Tabs defaultValue="alerts" className="gap-4">
-          <TabsList aria-label="Sections" className="grid h-auto w-full grid-cols-3 rounded-[10px] p-1">
+          <TabsList aria-label="Sections" className="grid w-full grid-cols-3 rounded-[10px] p-1 group-data-[orientation=horizontal]/tabs:h-auto">
             <TabsTrigger value="alerts" className="h-[38px] text-sm tabular-nums">
               {open === undefined ? "Alerts" : `Alerts ${open.toLocaleString("en-US")}`}
             </TabsTrigger>

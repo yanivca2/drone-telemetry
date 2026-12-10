@@ -261,15 +261,18 @@ function LogsView({ device: locked, defaultLevel, defaultCollapsed = false, dron
               </span>
               <div className="relative w-full sm:w-44">
                 <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                {/* Locked to a drone, the filter only shows it: read-only, muted, out of the tab order. */}
                 <Input
-                  type="search"
+                  type={locked === undefined ? "search" : "text"}
                   aria-label="Filter by device or text"
                   placeholder="Device or text"
                   list={locked === undefined ? options : undefined}
                   readOnly={locked !== undefined}
+                  aria-readonly={locked !== undefined || undefined}
+                  tabIndex={locked === undefined ? undefined : -1}
                   value={locked ?? text}
                   onChange={(e) => type(e.target.value)}
-                  className="h-8 pl-8 text-[13px] md:text-[13px]"
+                  className={cn("h-8 pl-8 text-[13px] md:text-[13px]", locked !== undefined && "cursor-default bg-muted font-mono text-muted-foreground focus-visible:ring-0")}
                 />
                 {locked === undefined && (
                   <datalist id={options}>

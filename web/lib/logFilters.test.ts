@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import { type LogFilters, defaultLevel, parseLogFilters, serverFilter, writeLogFilters } from "./logFilters";
 
-const all: LogFilters = { level: "all", source: "all", device: "" };
+const all: LogFilters = { level: "info", source: "all", device: "" };
 
 describe("log filters in the URL", () => {
   test("default to everything", () => {
@@ -28,23 +28,24 @@ describe("log filters in the URL", () => {
 });
 
 describe("a view's default level", () => {
-  test("is Warn fleet-wide and All for one drone", () => {
+  test("is Warn+ fleet-wide and Info+ for one drone", () => {
     expect(defaultLevel(false)).toBe("warn");
-    expect(defaultLevel(true)).toBe("all");
+    expect(defaultLevel(true)).toBe("info");
   });
 
   test("applies when the URL names none, and stays out of the URL", () => {
     expect(parseLogFilters(new URLSearchParams(), "warn").level).toBe("warn");
-    expect(parseLogFilters(new URLSearchParams("severity=all"), "warn").level).toBe("all");
+    expect(parseLogFilters(new URLSearchParams("severity=info"), "warn").level).toBe("info");
+    expect(parseLogFilters(new URLSearchParams("severity=all"), "warn").level).toBe("info"); // the old name of the lowest level
     expect(parseLogFilters(new URLSearchParams("severity=loud"), "warn").level).toBe("warn");
     expect(writeLogFilters(new URLSearchParams(), { ...all, level: "warn" }, "warn").toString()).toBe("");
-    expect(writeLogFilters(new URLSearchParams(), all, "warn").toString()).toBe("severity=all");
+    expect(writeLogFilters(new URLSearchParams(), all, "warn").toString()).toBe("severity=info");
   });
 });
 
 describe("serverFilter", () => {
-  test("All sends no filter", () => {
-    expect(serverFilter(all, undefined)).toEqual({});
+  test("the lowest level, Info+, still sends a filter: DEBUG lines never show", () => {
+    expect(serverFilter(all, undefined)).toEqual({ severity: ["INFO", "WARN", "ERROR", "CRITICAL"] });
   });
 
   test.each([
@@ -56,6 +57,6 @@ describe("serverFilter", () => {
   });
 
   test("a source and a known drone go to the server", () => {
-    expect(serverFilter({ ...all, source: "kernel", device: "drn-0001" }, "drn-0001")).toEqual({ drone_id: "drn-0001", source: "kernel" });
+    expect(serverFilter({ ...all, source: "kernel", device: "drn-0001" }, "drn-0001")).toEqual({ drone_id: "drn-0001", severity: ["INFO", "WARN", "ERROR", "CRITICAL"], source: "kernel" });
   });
 });

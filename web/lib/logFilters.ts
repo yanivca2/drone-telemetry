@@ -1,7 +1,7 @@
 import type { StreamFilter } from "./socket";
 
-/** The log view's minimum level: All, Info+, Warn+ or Error+. */
-export type MinLevel = "all" | "info" | "warn" | "err";
+/** The log view's minimum level: Info+, Warn+ or Error+. DEBUG lines, which the server never stores, are not shown. */
+export type MinLevel = "info" | "warn" | "err";
 /** The log view's source filter: both, kernel only or agent only. */
 export type SourceFilter = "all" | "kernel" | "agent";
 
@@ -18,7 +18,6 @@ export type LogFilters = {
 };
 
 export const minLevels: { level: MinLevel; label: string }[] = [
-  { level: "all", label: "All" },
   { level: "info", label: "Info+" },
   { level: "warn", label: "Warn+" },
   { level: "err", label: "Error+" },
@@ -30,12 +29,8 @@ export const sources: { source: SourceFilter; label: string }[] = [
   { source: "agent", label: "Agent" },
 ];
 
-/**
- * The levels each minimum keeps. All sends no severity, so DEBUG and UNKNOWN
- * lines come too; Error+ keeps ERROR and CRITICAL.
- */
-const severities: Record<MinLevel, string[] | undefined> = {
-  all: undefined,
+/** The levels each minimum keeps; Error+ keeps ERROR and CRITICAL. */
+const severities: Record<MinLevel, string[]> = {
   info: ["INFO", "WARN", "ERROR", "CRITICAL"],
   warn: ["WARN", "ERROR", "CRITICAL"],
   err: ["ERROR", "CRITICAL"],
@@ -43,19 +38,19 @@ const severities: Record<MinLevel, string[] | undefined> = {
 
 /**
  * The minimum level a view starts at: WARN and up fleet-wide, where every
- * level together is far more than the stream sends; everything for one
- * drone (the Drone Inspector).
+ * level together is far more than the stream sends; INFO and up for one
+ * drone (its page).
  */
-export const defaultLevel = (oneDrone: boolean): MinLevel => (oneDrone ? "all" : "warn");
+export const defaultLevel = (oneDrone: boolean): MinLevel => (oneDrone ? "info" : "warn");
 
 /**
  * Reads the filters from URL search params, ignoring values it does not
- * know; a missing or unknown severity is level. "critical", the old name of
- * Error+, still reads as it (links from before the rename).
+ * know; a missing or unknown severity is level. The old names still read:
+ * "critical" as Error+, "all" as Info+ (links from before the rename).
  */
-export function parseLogFilters(params: URLSearchParams, level: MinLevel = "all"): LogFilters {
+export function parseLogFilters(params: URLSearchParams, level: MinLevel = "info"): LogFilters {
   const raw = params.get("severity") ?? "";
-  const severity = raw === "critical" ? "err" : raw;
+  const severity = raw === "critical" ? "err" : raw === "all" ? "info" : raw;
   const source = params.get("source") ?? "";
   return {
     level: minLevels.some((m) => m.level === severity) ? (severity as MinLevel) : level,
@@ -65,7 +60,7 @@ export function parseLogFilters(params: URLSearchParams, level: MinLevel = "all"
 }
 
 /** Writes the filters into params, leaving other params alone and defaults (level, the view's minimum) out. */
-export function writeLogFilters(params: URLSearchParams, f: LogFilters, level: MinLevel = "all"): URLSearchParams {
+export function writeLogFilters(params: URLSearchParams, f: LogFilters, level: MinLevel = "info"): URLSearchParams {
   const next = new URLSearchParams(params);
   const set = (key: string, value: string, unset: string) => (value === unset ? next.delete(key) : next.set(key, value));
   set("severity", f.level, level);
@@ -82,8 +77,7 @@ export function writeLogFilters(params: URLSearchParams, f: LogFilters, level: M
 export function serverFilter(f: LogFilters, droneId: string | undefined): StreamFilter {
   const filter: StreamFilter = {};
   if (droneId) filter.drone_id = droneId;
-  const severity = severities[f.level];
-  if (severity) filter.severity = severity;
+  filter.severity = severities[f.level];
   if (f.source !== "all") filter.source = f.source;
   return filter;
 }

@@ -129,6 +129,10 @@
   :where(a, [tabindex], summary, [role="button"]):not([data-slot]):focus-visible {
     @apply rounded-sm outline-2 outline-offset-2 outline-ring;
   }
+  /* Tailwind v4 leaves buttons with the default cursor; anything that acts on a click gets the pointer. */
+  :where(button, [role="button"], [role="option"], [role="tab"], [role="radio"], [role="menuitemcheckbox"], label[for]):not(:disabled):not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
 }
 /* A resolved alert fades out of the feed (its duration is NEXT_PUBLIC_ALERT_FADE_MS). */
 @keyframes alert-fade {

@@ -72,12 +72,12 @@ export function DroneView({ droneId }: { droneId: string }) {
               <CommandPanel droneId={droneId} status={drone.data?.status} commands={commands} />
             </div>
           </div>
-          <LogsPanel device={droneId} defaultLevel="all" />
+          <LogsPanel device={droneId} defaultLevel="info" />
         </>
       ) : (
         <>
           <Tabs defaultValue="overview" className="gap-4">
-            <TabsList aria-label="Sections" className="grid h-auto w-full grid-cols-3 rounded-[10px] p-1">
+            <TabsList aria-label="Sections" className="grid w-full grid-cols-3 rounded-[10px] p-1 group-data-[orientation=horizontal]/tabs:h-auto">
               <TabsTrigger value="overview" className="h-[38px] text-sm">
                 Overview
               </TabsTrigger>
@@ -97,7 +97,7 @@ export function DroneView({ droneId }: { droneId: string }) {
               <DroneDetails firmware={snapshot?.firmware_ver} frame={frame} lastSeenAt={drone.data?.last_seen_at} />
             </TabsContent>
             <TabsContent value="logs">
-              <LogsPanel device={droneId} defaultLevel="all" />
+              <LogsPanel device={droneId} defaultLevel="info" />
             </TabsContent>
           </Tabs>
           {/* Within thumb reach whatever is scrolled; the page leaves room for it at its foot. */}

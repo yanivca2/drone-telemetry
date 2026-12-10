@@ -95,7 +95,7 @@ export function TelemetryChart({ droneId, rules, compact = false }: { droneId: s
           {ranges}
         </div>
         {compact && (
-          <TabsList aria-label="Metric" className="grid w-full grid-cols-3">
+          <TabsList aria-label="Metric" className="grid w-full grid-cols-3 group-data-[orientation=horizontal]/tabs:h-auto">
             {metrics.map((m) => (
               <TabsTrigger key={m.metric} value={m.metric} className="h-8 text-[13px]">
                 {m.label}

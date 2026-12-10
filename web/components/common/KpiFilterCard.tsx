@@ -43,7 +43,7 @@ export function KpiFilterCard({
       onClick={onClick}
       data-slot="card"
       className={cn(
-        "flex flex-col gap-1.5 rounded-xl border bg-card p-3 text-left text-card-foreground shadow-sm transition-colors hover:bg-accent/40 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none sm:gap-2 sm:px-4 sm:py-3.5",
+        "flex cursor-pointer flex-col gap-1.5 rounded-xl border bg-card p-3 text-left text-card-foreground shadow-sm transition-colors hover:bg-accent/40 focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none sm:gap-2 sm:px-4 sm:py-3.5",
         pressed && "border-foreground ring-1 ring-foreground",
       )}
     >

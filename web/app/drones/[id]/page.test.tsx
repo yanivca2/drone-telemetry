@@ -36,7 +36,7 @@ test("the drone page names the drone, shows its header, cards, alerts and comman
       ["alerts", undefined],
       ["commands", { drone_id: "drn-0001" }],
       ["fleet", { drone_id: "drn-0001" }],
-      ["logs", { drone_id: "drn-0001" }],
+      ["logs", { drone_id: "drn-0001", severity: ["INFO", "WARN", "ERROR", "CRITICAL"] }],
       ["telemetry", { drone_id: "drn-0001" }],
     ]),
   );

@@ -119,7 +119,7 @@ The log view's cost is fixed no matter how fast logs arrive: memory is capped at
 | --- | --- |
 | Pause / Resume | Paused, the view freezes. New lines collect in a second ring (5,000), and a counter shows "N new lines". Resume appends them and jumps to the newest |
 | Auto-scroll | On while the view is at the bottom. Scrolling up turns it off and shows a "Jump to latest" button |
-| Severity: All / Info / Warn / Critical | Minimum level: All shows everything, Info shows INFO and up, Warn shows WARN and up, Critical shows ERROR and CRITICAL. Sent to the server as the subscription filter, so filtered-out lines never cross the network. The fleet-wide view starts at Warn: all levels together run to thousands of lines a second, far past what the stream sends. The Inspector's one-drone view starts at All. A level other than its view's default is kept in the URL (`?severity=all` fleet-wide, `?severity=warn` in the Inspector) |
+| Level: Info+ / Warn+ / Error+ | Minimum level: Info+ shows INFO and up, Warn+ shows WARN and up, Error+ shows ERROR and CRITICAL; DEBUG lines, which the server never stores, are not shown. Sent to the server as the subscription filter, so filtered-out lines never cross the network. The fleet-wide view starts at Warn+: all levels together run to thousands of lines a second, far past what the stream sends. The drone page's one-drone view starts at Info+. A level other than its view's default is kept in the URL (`?severity=info` fleet-wide, `?severity=warn` on the drone page) |
 | Device search | A drone ID (with autocomplete) becomes a server-side filter. Any other text filters the buffered lines in the browser, debounced by 250 ms |
 | Source | Kernel, Agent or both; also a server-side filter |
 
