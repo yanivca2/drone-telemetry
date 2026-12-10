@@ -80,6 +80,7 @@ Defaults are from [../cmd/simulator/main.go](../cmd/simulator/main.go). The agen
 
 ## Implementation notes
 
+- **Settings beyond the design's table.** `KERNEL_GEN_CMD`, `MOCKGEN_PATH`, `KERNEL_SOCKET_DIR`, `KERNEL_RECONNECT_MIN` / `KERNEL_RECONNECT_MAX`, `GENERATOR_RESTART_DELAY`, `GENERATOR_STOP_TIMEOUT`, `INGEST_TIMEOUT`, `READY_FILE` and `LOG_LEVEL` are settings too (see [Configuration](#configuration)): the design names the limits they carry (the reconnect backoff, the 10 s request timeout) without naming variables, and the generator command, socket directory and ready file came with running `mockgen` as a child process in Compose.
 - **One flag.** The edge design says every setting also has a command-line flag. Only `--scenario` does: Compose passes environment variables, and one configuration route is simpler to document and test.
 - **1,000 generator processes are fine.** E5.8 measured the default (every drone on C) at under one core and about 300 MiB for the container ([../tests/load/RESULTS.md](../tests/load/RESULTS.md)), so the edge design's fallback, one C process for the whole fleet, was not built.
 - **A held batch is acknowledged by the chaos layer.** The flaky scenario holds 15% of batches back and sends them after the next one. The chaos layer answers the agent `202` itself and keeps the batch until a later batch has been taken, so a held batch is never lost while its drone runs. A flaky drone killed and never revived loses the batch it held.

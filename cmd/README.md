@@ -13,3 +13,7 @@ go run ./cmd/simulator    # needs a server (SERVER_URL) and mockgen (MOCKGEN_PAT
 ```
 
 Both are built into their Docker images by [../deploy/docker](../deploy/docker/). `cmd/` is wiring and is left out of the coverage total; the integration tests next to each `main.go` run it in-process and as a real process.
+
+## Implementation notes
+
+The wiring follows the design docs' module layouts; where it departs, the departure is noted with the package it concerns. The server's start-up, seed, health and shutdown notes are under [../internal/README.md](../internal/README.md#implementation-notes) ("The seed and restarts", "A failed start shares no deadline"); the simulator's flags and settings under [../simulator/README.md](../simulator/README.md#implementation-notes).
