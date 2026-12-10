@@ -40,17 +40,21 @@ Work through the tasks top to bottom. Each task is one commit that leaves the sy
 - No `kernel_log.h` or mock generator is provided. The team confirmed on Dec 8 that we define both from the fields in the brief's section 2A (`timestamp`, `log_level`, `error_code`, `flow_id`, `message`) and document the struct layout and framing in the README (E14.2). The kernel boundary stays easy to change because the decoder layout is generated from the header (E2.4) and everything after the decoder works on Go structs, not raw bytes.
 - The team's priorities (Dec 8): first the end-to-end slice with backpressure, then resilience and state integrity, then one-command reproducibility with realistic seed data and automated tests. Visual polish and scale beyond 1,000 drones are lower priority: the UI is built on a standard component kit for a clean, modern look within a fixed time budget (E6.0, E12.6), and 10,000+ drones is covered in the README (E14.4).
 
-**Repository layout** (created in E0.3)
+**Repository layout** (created in E0.3; as built)
 
 ```text
-kernel/      kernel_log.h, mockgen.c, Makefile, golden records
-agent/       Go: decoder, rings, shipper, command poller
-simulator/   Go: drone model, fleet, scenarios, chaos layer, control API
-cmd/         Go: entry points (server, simulator)
-internal/    Go: contract, ingest, shard, fleet, alerts, commands, stream, api, store, seed, obs, testutil
-web/         Next.js dashboard
-deploy/      docker-compose.yml, .env, alerts.yaml
-tests/       end-to-end and load tests
+kernel/      C: kernel_log.h, mockgen (gen.c, mockgen.c), Makefile, C tests, golden records
+agent/       Go: decoder, rings, shipper, command poller; kernelabi/ (layout generated from kernel_log.h)
+simulator/   Go: fleet, drones, scenarios, chaos layer, control API; model/ (flight model), kernelgen/ (Go emitter)
+cmd/         Go: entry points (server, simulator) and their in-process and process tests
+internal/    Go: the central server (ingest, shard, fleet, alerts, commands, stream, api, store, seed, obs), shared packages (contract, clock, config) and testutil
+web/         Next.js dashboard: app/, components/, lib/, component tests, e2e/ (Playwright)
+deploy/      docker-compose.yml, .env, alerts.yaml, docker/ (one Dockerfile per image)
+tests/       e2e/ (drills), load/ (load test and RESULTS.md), kernel/ (mockgen and header-change tests)
+docs/        IMPLEMENTATION_PLAN.md, TESTING.md, design/ (the five design docs)
+scripts/     doctor, demo, e2e-only, coverage merge and floor, parallel runner
+coverage/    floor.txt; make coverage writes the merged report here
+.github/     CI and nightly workflows
 ```
 
 ## Testing strategy
@@ -657,7 +661,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   The Compose services and the single command, what was prioritised and what was left out (authentication, high availability, disk spooling on drones), and the path to 10,000+ drones. Include the load-test results from E13.4, and explain `C_KERNEL_DRONES` with the simulator's resource use when every drone runs the C generator (E5.8). Among the trade-offs, record the clock assumption (drone clocks are roughly right, and keep running across a reboot) and its guard: items more than `CLOCK_SKEW_MAX` ahead of the server or older than `TELEMETRY_RETENTION` are dropped and counted by reason, with a CRITICAL server log naming the reason at most once per drone per `CLOCK_SKEW_LOG_INTERVAL`, so a reset clock is a visible error rather than a silently frozen state.
 
   *Done when:* the brief's five README requirements each have a section. *Commit:* `docs: containers, trade-offs and scaling`
-- [ ] **E14.5 Component READMEs**
+- [x] **E14.5 Component READMEs**
 
   A short README in each component folder (`kernel/`, `agent/`, `simulator/`, `cmd/`, `internal/`, `web/`, `deploy/`, `tests/`): what the component does, how to build, run and test it on its own, its settings, and links to the design doc sections and tests that cover it. Keep the root README as the entry point and link each component README from it.
 

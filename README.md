@@ -4,7 +4,7 @@ Collects kernel logs, agent logs and telemetry from a fleet of 1,000 simulated d
 
 Each drone runs a C mock kernel that writes fixed-size log records to a Unix socket. A Go agent on the drone reads them, buffers them with priorities, and ships them in gzip JSON batches. The server checks, deduplicates and orders what arrives, keeps each drone's state, raises alerts and routes commands. It stores everything in PostgreSQL and pushes live updates to the dashboard over WebSockets. Docker Compose runs the whole stack with one command.
 
-**Contents:** [Quick start](#quick-start) · [Make targets](#make-targets) · [Tests](#tests) · [Configuration](#configuration) · [Using the stack](#using-the-stack) · [Architecture decisions](#architecture-decisions) · [Resilience strategy](#resilience-strategy) · [Containers](#containers) · [Trade-offs](#trade-offs) · [Load test results](#load-test-results) · [Scaling past 10,000 drones](#scaling-past-10000-drones) · [Work on the code](#work-on-the-go-code) · [Repository layout](#repository-layout)
+**Contents:** [Quick start](#quick-start) · [Make targets](#make-targets) · [Tests](#tests) · [Configuration](#configuration) · [Using the stack](#using-the-stack) · [Architecture decisions](#architecture-decisions) · [Resilience strategy](#resilience-strategy) · [Containers](#containers) · [Trade-offs](#trade-offs) · [Load test results](#load-test-results) · [Scaling past 10,000 drones](#scaling-past-10000-drones) · [Components](#components) · [Work on the code](#work-on-the-go-code) · [Repository layout](#repository-layout)
 
 The design docs in [docs/design/](docs/design/) describe the design and the reasons for it, starting with [the high-level design](docs/design/01-high-level-design.md). [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) gives the order it was built in.
 
@@ -628,6 +628,19 @@ At 10,000 drones and 1 Hz the server takes about 10,000 frames a second, and at 
 
 The schema carries over unchanged, and so do the contracts: every message has a version number (`"v": 1`), so drones, servers and dashboards can be upgraded one at a time.
 
+## Components
+
+Each component folder has a README with its job, design doc, commands, settings, tests, coverage and how it differs from the design:
+
+- [kernel/](kernel/README.md): the C kernel header and the `mockgen` mock kernel that writes 128-byte log records to a Unix socket.
+- [agent/](agent/README.md): the Go edge agent on each drone: decoder, priority rings, batching shipper, command poller.
+- [simulator/](simulator/README.md): the fleet of 1,000 virtual drones, their flight model, scenarios, chaos layer and control API.
+- [internal/](internal/README.md): the central server's packages (ingest, shards, alerts, commands, WebSocket, REST, storage, seed) and the shared ones.
+- [cmd/](cmd/README.md): the two entry points, the server and the simulator.
+- [web/](web/README.md): the Next.js dashboard: Fleet Dashboard, live log view and Drone Inspector.
+- [deploy/](deploy/README.md): Docker Compose, the shared settings, alert rules and Dockerfiles.
+- [tests/](tests/README.md): end-to-end drills, the load test and the mock-kernel process tests.
+
 ## Work on the Go code
 
 The Go code is one module, `drone-telemetry`, at the repository root. To work on it directly:
@@ -666,7 +679,7 @@ go generate ./agent/kernelabi               # regenerate the decoder's layout fr
 kernel/build/$(uname -s)/mockgen [--rate <events/s>] [--seed <n>] <socket-path>
 ```
 
-`--rate` is the average number of events per second (default 1) and `--seed` fixes the randomness, so a seed replays the same levels, messages and flows. `mockgen --golden <n> --seed <s> <file>` writes n records to a file without a socket and prints the JSON they must decode to; `kernel/testdata/records.bin` and `records.json` come from it. Single characters on stdin switch the mode: `n` normal, `e` a 5 s error episode (ERROR and CRITICAL only, in one flow), `s` a 10 s log storm (50 times the rate), `q` quit. Closing stdin leaves the mode as it is. To watch the messages, start the generator in one terminal and connect to its socket from another, then type `e` and Enter in the first for an error burst:
+`--rate` is the average number of events per second (default 1) and `--seed` fixes the randomness, so a seed replays the same levels, messages and flows. `mockgen --golden <n> --seed <s> <file>` writes n records to a file without a socket and prints the JSON they must decode to; `kernel/testdata/records.bin` and `records.json` come from it. Single characters on stdin switch the mode: `n` normal, `e` a 5 s error episode (ERROR and CRITICAL only, in one flow), `s` a 10 s log storm (250 times the rate), `q` quit. Closing stdin leaves the mode as it is. To watch the messages, start the generator in one terminal and connect to its socket from another, then type `e` and Enter in the first for an error burst:
 
 ```sh
 kernel/build/$(uname -s)/mockgen /tmp/k.sock                          # terminal 1
@@ -711,4 +724,5 @@ tests/       end-to-end drills (e2e), the load test (load) and the kernel header
 scripts/     developer scripts (doctor, demo, e2e-only, coverage)
 kernel/      C kernel header, mock log generator and their tests
 coverage/    coverage floor (floor.txt); make coverage writes the report here
+.github/     CI (every push) and nightly drill workflows
 ```
