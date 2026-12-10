@@ -259,6 +259,7 @@ Four containers start with one command, `docker compose up --build`. Health chec
 | `NEXT_PUBLIC_FLEET_RECONCILE_MS` | web | `5000` | How long the drone list may hold a different number of drones than the fleet summary's total before it reloads |
 | `NEXT_PUBLIC_ALERT_FADE_MS` | web | `5000` | How long a resolved alert stays in the alert feed, fading out |
 | `NEXT_PUBLIC_CHART_RELOAD_MS` / `NEXT_PUBLIC_CHART_GAP_MIN_MS` / `NEXT_PUBLIC_CHART_LIVE_FRAMES` | web | `60000` / `30000` / `4000` | The Inspector chart: how often the 6 h and 24 h ranges reload their history; the shortest silence drawn as a gap (a gap is also at least three buckets); the live frames kept for the 15 min and 1 h ranges |
+| `NEXT_PUBLIC_LOG_RATE_WINDOW_S` / `NEXT_PUBLIC_LOG_RATE_SKIPPING_S` | web | `5` / `3` | The live log view: skipping is continuous when skipped markers came in at least this many of the last window's seconds; the view then shows one rate line instead of "lines skipped" dividers |
 
 **Seed data.** On first start, the server loads a seed set: drones that are Nominal, Warning (an open alert) and Offline (seed-only, with no live simulator), 24 h of historical telemetry, and alerts in every state. The data layer doc lists the exact set.
 

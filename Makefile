@@ -148,7 +148,7 @@ e2e: web-deps ## End-to-end drills: start the stack, then the smoke, ingest, con
 	tests/e2e/commands.sh
 	COMPOSE="$(COMPOSE)" tests/e2e/backpressure.sh
 	pnpm --dir $(WEB) exec playwright install chromium
-	STORM_SECONDS=120 pnpm --dir $(WEB) e2e
+	STORM_SECONDS=120 QUIET_SAMPLES=3 pnpm --dir $(WEB) e2e
 
 # The same drills, with a 20 s outage in the backpressure drill: quicker, but
 # too short to fill the low ring at its default size, so DEBUG shedding is
@@ -163,7 +163,7 @@ e2e-quick: web-deps ## The e2e drills with a short (20 s) server outage and a 30
 	tests/e2e/commands.sh
 	COMPOSE="$(COMPOSE)" QUICK=1 tests/e2e/backpressure.sh
 	pnpm --dir $(WEB) exec playwright install chromium
-	STORM_SECONDS=30 pnpm --dir $(WEB) e2e
+	STORM_SECONDS=30 QUIET_SAMPLES=3 pnpm --dir $(WEB) e2e
 
 # Only the named drills and browser specs, against the stack that is already
 # up (it does not run make up): for changes that touch part of the running

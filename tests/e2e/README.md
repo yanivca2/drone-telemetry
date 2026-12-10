@@ -107,38 +107,82 @@ passes.
 ## Log storm in the browser
 
 `web/e2e/logstorm.drill.spec.ts` opens the Fleet Dashboard, whose live log
-view tails the whole fleet, and storms 20 drones (drn-0101 to drn-0120, which no other drill uses) through
-`POST /control/drones/{id}/burst` every 10 s (a refused burst fails the
-drill). The fleet already sends more than the fleet-wide stream's cap of
-`WS_LOG_RATE` (200) lines a second, so the view takes a steady flood plus a
-"lines skipped" divider about once a second. The server may report one gap in
-several `skipped` markers; the view merges markers with no line between them
-into one divider. After a 30 s warm-up, which fills the 5,000-line ring, the
-drill takes the JavaScript heap after a forced garbage collection (Chrome
-DevTools Protocol), keeps the storm going for `STORM_SECONDS` (300 by default,
-120 in `make e2e`, 30 in `make e2e-quick`), and checks that:
+view tails the whole fleet, and storms 20 drones (drn-0101 to drn-0120, which
+no other drill uses) through `POST /control/drones/{id}/burst` every 10 s (a
+refused burst fails the drill). The view sends more than the fleet-wide
+stream's cap of `WS_LOG_RATE` (200) lines a second, even at its default of
+WARN and up, so the view skips continuously: instead of "lines skipped"
+dividers it shows one line, "Live rate ~N lines/s, showing 200/s", and the
+drill requires it at every check during the storm.
 
-- the heap, again after a forced collection, is within 20% of the baseline;
-- frames keep up (the design's frame budget): no main-thread task of 50 ms
+The drill warms up for 30 s, which fills the 5,000-line ring. Then it leaves
+for the not-found page in-app, through the top bar's search, and takes a
+baseline there. It comes back, storms for `STORM_SECONDS` (300 by default,
+120 in `make e2e`, 30 in `make e2e-quick`), and takes `QUIET_SAMPLES`
+samples a minute apart (10 by default, 3 in `make e2e` and `make e2e-only`).
+Each sample is taken after a forced garbage collection, through the Chrome
+DevTools Protocol, and records the JavaScript heap, event listeners and DOM
+nodes. Finally the drill leaves again and checks that:
+
+- memory levels off after the storm. The plateau is the mean of the first
+  two samples. The last heap sample is at most 3 MB above it, and the last
+  listener and DOM-node counts at most 25% above theirs. With more than three
+  samples, the least-squares trend must also stay under 250 KB a minute for
+  the heap, 15 listeners and 150 DOM nodes;
+- leaving the view leaves nothing behind. Against the baseline, listeners
+  outside the hidden dashboard are exactly the same; the hidden dashboard's
+  own listeners are within 20% and the page's DOM nodes within 10%; the heap
+  is within 3 MB; the same subscriptions are open; and no log line arrives;
+- frames keep up (the design's frame budget). No main-thread task takes 50 ms
   or more (a long task), and 95% of frames come within 25 ms of the one
-  before (60 Hz is one frame every 16.7 ms; the slack is for busy CI
-  machines);
-- the list never holds more than 60 rows in the DOM;
-- dividers appear, Pause shows within a second at the end, and its "N new
-  lines" counter is counting within two.
+  before. At 60 Hz a frame comes every 16.7 ms; the slack is for busy CI
+  machines;
+- the list never holds more than 60 rows in the DOM, and Pause shows within
+  a second at the end, with its "N new lines" counter counting within two.
+
+**Why the baseline includes the hidden dashboard.** With `cacheComponents`,
+Next.js keeps a route the user leaves mounted but hidden (React Activity,
+`display: none`). Its DOM and its listeners stay, while its effects and
+subscriptions are cleaned up. So the not-found page always holds the
+dashboard, with a full ring, and the baseline is taken there after the
+warm-up, not on a fresh page. A reload would wipe any leak, so the drill
+moves in-app. A leaked handler sits on `window`, `document`, the shell or a
+socket, outside the hidden dashboard, which is why those counts must match
+exactly. The hidden dashboard's own counts depend on what it showed when it
+was hidden: which rows, how many of them (25 to 35), and whether the rate
+line or a divider showed. Its listeners have moved by up to 10.3%
+(165 → 148) between two leaves, so they get 20%. The whole page's DOM nodes
+have moved by less than 4%, so they get 10%.
+
+**Why bounds and trends, not a fixed percentage.** The post-GC heap moves by
+about 1 MB from minute to minute, and listeners and DOM nodes by about 10%.
+With 10 samples, this noise alone gives a trend an uncertainty of about
+45 KB, 3.5 listeners and 40 DOM nodes a minute. So the trend limits sit 3 to
+4 times above it. A real leak, such as one listener kept per arriving line,
+would add thousands a minute.
 
 The page records frame times in a fixed-size histogram, so the probe does not
-grow the heap it helps measure. `Runtime.getHeapUsage` reports the V8
-(JavaScript) heap; DOM nodes live in Blink's own heap and are covered by the
-row count instead.
+grow the heap it helps measure. It also keeps the longest animation frame
+of 50 ms or more, with the scripts that ran in it (Chrome's Long Animation
+Frames API), as `longestFrame` in the drill's numbers. A long task has shown
+in two runs out of about ten (68 and 118 ms), never in a Chrome trace, where
+the view's own tasks stay under 7 ms; if one fails the drill, `longestFrame`
+says what ran.
 
-Measured on 2026-12-09 (macOS, OrbStack, headless Chromium, 1,000 drones):
+Measured on 2026-12-10 (macOS, OrbStack, headless Chromium, 1,000 drones,
+`STORM_SECONDS=300 QUIET_SAMPLES=10`):
 
-| Storm | Heap before → after | Frames within 17 ms | Longest gap | Long tasks | Most rows in the DOM | Dividers per second | Pause shown in |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| 30 s | 8.3 → 9.2 MB (+11.1%) | 100% | 16.8 ms | 0 | 35 | 1.03 | 109 ms |
-| 120 s | 8.3 → 9.3 MB (+12.3%) | 100% | 16.8 ms | 0 | 35 | 1.24 | 82 ms |
-| 300 s | 8.3 → 8.7 MB (+4.7%) | 100% | 16.8 ms | 0 | 35 | 1.87 | 76 ms |
+| Measure | Result |
+| --- | --- |
+| Heap after the storm, MB, one a minute | 14.65, 15.17, 15.23, 14.85, 14.72, 15.40, 14.81, 15.21, 15.13, 15.19 (+0.28 MB over the plateau; trend +31 KB/min) |
+| Event listeners | 546, 591, 601, 541, 546, 637, 556, 602, 583, 533 (trend −0.2/min) |
+| DOM nodes | 10,652, 11,042, 11,720, 10,391, 10,445, 10,631, 10,817, 10,193, 10,139, 10,826 (trend −66/min) |
+| Not-found page, before → after | heap 12.41 → 14.84 MB; listeners outside 341 → 341, hidden dashboard 156 → 169; DOM nodes 10,075 → 10,459; no subscriptions, no log lines |
+| Frames | 18,002, all within 17 ms; longest gap 16.8 ms; no long task |
+| Rows in the DOM | at most 35 |
+| Rate line | shown at 30 of 30 checks; no dividers |
+| Pause shown in | 74 ms |
 
-The heap does not grow with the length of the storm: the ring holds at most
-5,000 items, and the DOM about 25 visible rows plus overscan.
+An earlier run, with tighter limits, measured a heap trend of +102 KB/min and
+a listener trend of +5.4/min. It also saw the hidden dashboard's listeners
+fall 7% (161 → 149), with no growth. That is the noise the limits allow for.

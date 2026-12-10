@@ -57,6 +57,15 @@ export const CHART_RELOAD_MS = intFrom(process.env.NEXT_PUBLIC_CHART_RELOAD_MS, 
 export const CHART_GAP_MIN_MS = intFrom(process.env.NEXT_PUBLIC_CHART_GAP_MIN_MS, 30_000);
 export const CHART_LIVE_FRAMES = intFrom(process.env.NEXT_PUBLIC_CHART_LIVE_FRAMES, 4000);
 
+/**
+ * The live log view's rate line (NEXT_PUBLIC_LOG_RATE_*; inlined at build
+ * time): skipping is continuous when skipped markers came in at least
+ * LOG_RATE_SKIPPING_S of the last LOG_RATE_WINDOW_S seconds; the view then
+ * shows the stream's rate over that window instead of dividers.
+ */
+export const LOG_RATE_WINDOW_S = intFrom(process.env.NEXT_PUBLIC_LOG_RATE_WINDOW_S, 5);
+export const LOG_RATE_SKIPPING_S = intFrom(process.env.NEXT_PUBLIC_LOG_RATE_SKIPPING_S, 3);
+
 /** A positive whole number from value (milliseconds, lines), or def if it is not one. */
 export function intFrom(value: string | undefined, def: number): number {
   const n = Number(value?.trim() || NaN);

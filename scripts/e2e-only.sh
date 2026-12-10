@@ -64,6 +64,7 @@ done
 if [ "${#regular[@]}" -gt 0 ] || [ "${#drill_specs[@]}" -gt 0 ]; then
   pnpm --dir "$web" exec playwright install chromium
   export STORM_SECONDS=${STORM_SECONDS:-$([ -n "${QUICK:-}" ] && echo 30 || echo 120)}
+  export QUIET_SAMPLES=${QUIET_SAMPLES:-3}
   if [ "${#regular[@]}" -gt 0 ]; then
     echo "e2e-only: browser specs: ${regular[*]}"
     pnpm --dir "$web" exec playwright test --project=chromium ${regular[@]+"${regular[@]}"}

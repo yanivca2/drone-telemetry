@@ -1,6 +1,9 @@
-import { LOG_BUFFER_LINES } from "./config";
+import { LOG_BUFFER_LINES, LOG_RATE_SKIPPING_S, LOG_RATE_WINDOW_S } from "./config";
 import type { LogEntry, LogLine } from "./live";
 import { LogBuffer } from "./logBuffer";
+
+/** The stream's rate while it skips continuously: lines a second in all, and those it sends. */
+export type LiveRate = { total: number; shown: number };
 
 /** A "N lines skipped" divider in the log view. */
 export type SkippedMarker = { id: number; skipped: number };
@@ -36,6 +39,11 @@ const lineKey = (l: LogLine) => `${l.drone_id}\u0000${l.boot_id}\u0000${l.seq}\u
  * get their IDs as they enter lines, so IDs grow from oldest to newest there
  * (the view relies on it). Every change bumps version, which the view polls
  * once per animation frame.
+ *
+ * Bursts of skipping show as dividers. When skipping is continuous (skipped
+ * markers in at least skippingS of the last windowS whole seconds, checked
+ * by tick once a second), rate says so instead and skipped markers make no
+ * divider, until skipping stops being continuous.
  */
 export class LogFeed {
   readonly lines: LogBuffer<LogItem>;
@@ -47,8 +55,16 @@ export class LogFeed {
   private gen = 0;
   private lead: string | undefined;
   private state: { paused: boolean; loading: boolean; failed: boolean } = { paused: false, loading: false, failed: false };
+  /** Per whole second (epoch seconds): stream lines, lines skipped, and whether a skipped marker came. */
+  private seconds = new Map<number, { lines: number; skipped: number; marked: boolean }>();
+  private live: LiveRate | undefined;
 
-  constructor(readonly capacity: number = LOG_BUFFER_LINES) {
+  constructor(
+    readonly capacity: number = LOG_BUFFER_LINES,
+    private readonly now: () => number = Date.now,
+    private readonly windowS: number = LOG_RATE_WINDOW_S,
+    private readonly skippingS: number = LOG_RATE_SKIPPING_S,
+  ) {
     this.lines = new LogBuffer(capacity);
     this.held = new LogBuffer(capacity);
     this.pending = new LogBuffer(capacity);
@@ -77,6 +93,11 @@ export class LogFeed {
     return this.state.failed;
   }
 
+  /** The stream's rate while skipping is continuous; undefined otherwise. */
+  get rate(): LiveRate | undefined {
+    return this.live;
+  }
+
   /** Log lines received while paused, all of them, even past the ring's size. */
   get newWhilePaused(): number {
     return this.heldLines;
@@ -85,6 +106,7 @@ export class LogFeed {
   /** A live log line from the stream. */
   line(line: LogLine): void {
     // A retried batch can deliver the same line again, so key on a local ID.
+    this.second().lines++;
     this.route({ ...line, id: -1 });
   }
 
@@ -94,7 +116,41 @@ export class LogFeed {
    * several markers (their counts add up).
    */
   skipped(count: number): void {
-    this.route({ id: -1, skipped: count });
+    const s = this.second();
+    s.skipped += count;
+    s.marked = true;
+    if (!this.live) this.route({ id: -1, skipped: count });
+  }
+
+  /**
+   * Once a second: whether skipping is continuous over the last windowS
+   * whole seconds, and the rate over them if so.
+   */
+  tick(): void {
+    const current = Math.floor(this.now() / 1000);
+    let lines = 0;
+    let skipped = 0;
+    let marked = 0;
+    for (const [at, s] of this.seconds) {
+      if (at < current - this.windowS) this.seconds.delete(at);
+      else if (at < current) {
+        lines += s.lines;
+        skipped += s.skipped;
+        if (s.marked) marked++;
+      }
+    }
+    const next = marked >= this.skippingS ? { total: Math.round((lines + skipped) / this.windowS), shown: Math.round(lines / this.windowS) } : undefined;
+    if (next?.total === this.live?.total && next?.shown === this.live?.shown) return;
+    this.live = next;
+    this.changes++;
+  }
+
+  /** This second's tally. */
+  private second() {
+    const at = Math.floor(this.now() / 1000);
+    let s = this.seconds.get(at);
+    if (!s) this.seconds.set(at, (s = { lines: 0, skipped: 0, marked: false }));
+    return s;
   }
 
   /**
@@ -117,6 +173,8 @@ export class LogFeed {
     this.held.clear();
     this.pending.clear();
     this.heldLines = 0;
+    this.seconds.clear();
+    this.live = undefined;
     this.state = { paused: false, loading: true, failed: false };
     this.changes++;
     return ++this.gen;

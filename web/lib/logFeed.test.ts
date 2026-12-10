@@ -254,3 +254,70 @@ describe("LogFeed", () => {
     });
   });
 });
+
+describe("LogFeed rate while skipping is continuous", () => {
+  /** A live feed on a clock the test moves, a second at a time. */
+  function clocked() {
+    let now = 1_000_000_000_000; // a whole second
+    const f = new LogFeed(100, () => now, 5, 3);
+    f.backfilled(f.reset(), []);
+    return { f, next: () => ((now += 1000), f.tick()) };
+  }
+  /** One second of stream: n lines and, if skip, a marker for skip lines. */
+  function second(f: LogFeed, n: number, skip = 0) {
+    for (let i = 0; i < n; i++) f.line(line(`l${i}`));
+    if (skip) f.skipped(skip);
+  }
+
+  test("markers in 3 of the last 5 seconds replace dividers with the rate; dividers return once skipping stops", () => {
+    const { f, next } = clocked();
+    second(f, 2, 98);
+    next();
+    second(f, 2, 98);
+    next();
+    expect(f.rate).toBeUndefined(); // two seconds of skipping: still bursts
+    expect(shown(f).filter((s) => s.endsWith("skipped]"))).toEqual(["[98 skipped]", "[98 skipped]"]);
+    second(f, 2, 98);
+    next();
+    // 3 × 100 lines over a 5-second window.
+    expect(f.rate).toEqual({ total: 60, shown: 1 });
+    const before = f.lines.size;
+    second(f, 2, 98);
+    second(f, 0, 50); // a second marker in the same second
+    expect(f.lines.size).toBe(before + 2); // the lines, no divider
+    next();
+    second(f, 2, 98);
+    next();
+    expect(f.rate).toEqual({ total: 110, shown: 2 });
+
+    // No more markers: after the window holds fewer than 3 marked seconds, bursts show again.
+    for (let i = 0; i < 3; i++) {
+      second(f, 2);
+      next();
+    }
+    expect(f.rate).toBeUndefined();
+    f.skipped(7);
+    expect(shown(f).at(-1)).toBe("[7 skipped]");
+  });
+
+  test("a tick with nothing new changes nothing; a reset forgets the rate", () => {
+    const { f, next } = clocked();
+    const version = f.version;
+    next();
+    expect(f.version).toBe(version);
+    for (let i = 0; i < 3; i++) {
+      second(f, 1, 9);
+      next();
+    }
+    expect(f.rate).toBeDefined();
+    f.reset();
+    expect(f.rate).toBeUndefined();
+  });
+
+  test("uses the real clock and the configured window by default", () => {
+    const f = live();
+    f.skipped(5);
+    f.tick();
+    expect(f.rate).toBeUndefined();
+  });
+});

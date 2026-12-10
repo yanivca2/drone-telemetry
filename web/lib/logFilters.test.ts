@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { type LogFilters, parseLogFilters, serverFilter, writeLogFilters } from "./logFilters";
+import { type LogFilters, defaultLevel, parseLogFilters, serverFilter, writeLogFilters } from "./logFilters";
 
 const all: LogFilters = { level: "all", source: "all", device: "" };
 
@@ -20,6 +20,21 @@ describe("log filters in the URL", () => {
     expect(written.toString()).toBe("status=online&severity=critical&source=agent&device=drn");
     expect(parseLogFilters(written)).toEqual(f);
     expect(writeLogFilters(written, all).toString()).toBe("status=online");
+  });
+});
+
+describe("a view's default level", () => {
+  test("is Warn fleet-wide and All for one drone", () => {
+    expect(defaultLevel(false)).toBe("warn");
+    expect(defaultLevel(true)).toBe("all");
+  });
+
+  test("applies when the URL names none, and stays out of the URL", () => {
+    expect(parseLogFilters(new URLSearchParams(), "warn").level).toBe("warn");
+    expect(parseLogFilters(new URLSearchParams("severity=all"), "warn").level).toBe("all");
+    expect(parseLogFilters(new URLSearchParams("severity=loud"), "warn").level).toBe("warn");
+    expect(writeLogFilters(new URLSearchParams(), { ...all, level: "warn" }, "warn").toString()).toBe("");
+    expect(writeLogFilters(new URLSearchParams(), all, "warn").toString()).toBe("severity=all");
   });
 });
 

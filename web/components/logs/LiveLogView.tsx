@@ -10,7 +10,7 @@ import { LOG_BACKFILL_LINES } from "@/lib/config";
 import { isDroneId } from "@/lib/droneId";
 import type { LogEntry, LogLine } from "@/lib/live";
 import { LogFeed } from "@/lib/logFeed";
-import { type LogFilters, parseLogFilters, serverFilter, writeLogFilters } from "@/lib/logFilters";
+import { type LogFilters, defaultLevel, parseLogFilters, serverFilter, writeLogFilters } from "@/lib/logFilters";
 import { useLiveStream } from "@/lib/liveSocket";
 import type { ResyncReason, StreamFilter } from "@/lib/socket";
 import { useBufferVersion } from "@/lib/useBufferVersion";
@@ -84,10 +84,11 @@ function LogView({ droneIds, droneId: locked }: { droneIds?: readonly string[]; 
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
-  const filters = useMemo(() => parseLogFilters(new URLSearchParams(params.toString())), [params]);
+  const startLevel = defaultLevel(locked !== undefined);
+  const filters = useMemo(() => parseLogFilters(new URLSearchParams(params.toString()), startLevel), [params, startLevel]);
   const update = (change: Partial<LogFilters>) => {
     // Locked to a drone, a device filter (say, from a link) has no say: drop it.
-    const next = writeLogFilters(new URLSearchParams(params.toString()), { ...filters, ...change, ...(locked !== undefined && { device: "" }) }).toString();
+    const next = writeLogFilters(new URLSearchParams(params.toString()), { ...filters, ...change, ...(locked !== undefined && { device: "" }) }, startLevel).toString();
     router.replace(next ? `${pathname}?${next}` : pathname, { scroll: false });
   };
   const [text, type] = useDebouncedText(filters.device, (device) => update({ device }));
@@ -139,6 +140,12 @@ function LogView({ droneIds, droneId: locked }: { droneIds?: readonly string[]; 
     return () => abort.abort();
   }, [feed, filterKey, visible, resyncs]);
 
+  // The rate line follows the stream once a second.
+  useEffect(() => {
+    const timer = setInterval(() => feed.tick(), 1000);
+    return () => clearInterval(timer);
+  }, [feed]);
+
   return (
     <section aria-labelledby="logs-heading" className="flex flex-col gap-3">
       <h2 id="logs-heading" className="text-lg font-semibold">
@@ -164,6 +171,12 @@ function LogView({ droneIds, droneId: locked }: { droneIds?: readonly string[]; 
       {visible && <LogStream filter={filter} feed={feed} onResync={onResync} />}
       {feed.loading && <p className="text-sm text-muted-foreground">Loading earlier lines…</p>}
       {feed.backfillFailed && <p className="text-sm text-muted-foreground">Could not load earlier lines; showing live lines only.</p>}
+      {/* Not a live region: it changes every second. */}
+      {feed.rate && (
+        <p className="text-sm text-muted-foreground tabular-nums">
+          Live rate ~{feed.rate.total.toLocaleString("en-US")} lines/s, showing {feed.rate.shown.toLocaleString("en-US")}/s; narrow the filter to see every line
+        </p>
+      )}
       <LogTail key={feed.generation} ref={tail} buffer={feed.lines} match={match} />
     </section>
   );

@@ -38,7 +38,7 @@ web/
 ```
 
 - **Contract types are generated.** The server publishes an OpenAPI spec, and `openapi-typescript` turns it into `types.ts` at build time. A field renamed on the server fails the web build, not the demo.
-- **Filters live in the URL** (`?status=offline&severity=warn&q=drn-00`), so a view can be shared or reloaded without losing its filters.
+- **Filters live in the URL** (`?status=offline&severity=critical&q=drn-00`), so a view can be shared or reloaded without losing its filters.
 - **Production build** uses `output: 'standalone'` for a small container image.
 
 ## Data and state management
@@ -77,7 +77,7 @@ useLiveStream('commands', { droneId }, onCommandUpdate);
 | Gap in `seq` | Treats state streams as stale and refetches their snapshots. The log view keeps its lines, pause and scroll position and adds a divider: "Some live lines may be missing" |
 | Malformed message | Every message is checked against the protocol before any view sees it (`messages.ts`); one that fails is dropped, counted and reported on the console (at most every 10 s). Its `seq` still counts. The log view also sits in an error boundary, which shows a reload panel instead of a broken page |
 | `resync` message | Refetches that stream's snapshot |
-| `skipped` message | Inserts a "N lines skipped" marker in the log view |
+| `skipped` message | Inserts a "N lines skipped" marker in the log view, merged with the marker before it if no line came between. While skipping is continuous (markers in at least `NEXT_PUBLIC_LOG_RATE_SKIPPING_S` (3) of the last `NEXT_PUBLIC_LOG_RATE_WINDOW_S` (5) seconds), the view adds no markers and instead shows one line above the list, updated once a second: "Live rate \~N lines/s, showing M/s; narrow the filter to see every line". Markers return for bursts once skipping stops being continuous |
 | No message for 30 s (`NEXT_PUBLIC_WS_IDLE_TIMEOUT_MS`) | Assumes a dead connection and reconnects. Every message counts, and the server sends a `heartbeat` every 15 s, so a page subscribed only to quiet streams stays connected |
 | `error` message | The server refused that subscription (for example `telemetry_requires_drone_id`). Its hook gets the error to show; the subscription is not retried, and the connection and other subscriptions carry on |
 | Tab hidden | Pauses the `logs` subscription to save bandwidth; on return it resubscribes and backfills |
@@ -111,7 +111,7 @@ The log view's cost is fixed no matter how fast logs arrive: memory is capped at
 - **One render per frame.** A `requestAnimationFrame` loop checks whether the buffer changed, and if so bumps a single version number in state. At most 60 renders per second, however many lines arrived.
 - **Virtualized rows.** TanStack Virtual renders only the visible rows plus a small overscan. Rows have a fixed 24 px height and are memoised by line ID.
 - **Details on demand.** A row shows time, drone, source, level and message on one line. Clicking it opens a side panel with every field (`error_code`, `flow_id`, firmware, location).
-- **No leaks.** Subscriptions and the animation loop are cleaned up when the component unmounts. The load test checks that the heap is flat after 10 minutes at 500 lines per second.
+- **No leaks.** Subscriptions and the animation loop are cleaned up when the component unmounts or is hidden. Next.js keeps a route the user left mounted but hidden (`cacheComponents`), so its DOM stays while its subscriptions end. The log storm drill checks that memory does not grow after a storm, and that leaving the view leaves nothing behind (see Testing).
 
 **Controls**
 
@@ -119,7 +119,7 @@ The log view's cost is fixed no matter how fast logs arrive: memory is capped at
 | --- | --- |
 | Pause / Resume | Paused, the view freezes. New lines collect in a second ring (5,000), and a counter shows "N new lines". Resume appends them and jumps to the newest |
 | Auto-scroll | On while the view is at the bottom. Scrolling up turns it off and shows a "Jump to latest" button |
-| Severity: All / Info / Warn / Critical | Minimum level: All shows everything, Info shows INFO and up, Warn shows WARN and up, Critical shows ERROR and CRITICAL. Sent to the server as the subscription filter, so filtered-out lines never cross the network |
+| Severity: All / Info / Warn / Critical | Minimum level: All shows everything, Info shows INFO and up, Warn shows WARN and up, Critical shows ERROR and CRITICAL. Sent to the server as the subscription filter, so filtered-out lines never cross the network. The fleet-wide view starts at Warn: all levels together run to thousands of lines a second, far past what the stream sends. The Inspector's one-drone view starts at All. A level other than its view's default is kept in the URL (`?severity=all` fleet-wide, `?severity=warn` in the Inspector) |
 | Device search | A drone ID (with autocomplete) becomes a server-side filter. Any other text filters the buffered lines in the browser, debounced by 250 ms |
 | Source | Kernel, Agent or both; also a server-side filter |
 
@@ -185,7 +185,7 @@ The operator can always tell whether what they see is live. Every failure has a 
 | Acknowledge on a resolved alert (`409`) | Toast: "Already resolved" | Alert refetched; resolved state shown |
 | Acknowledge fails otherwise | Optimistic change rolled back; toast with Retry | Manual retry |
 | Command POST fails | Row shows "Not sent" with Retry | Retry reuses the idempotency key |
-| Logs skipped | Divider row: "312 lines skipped to keep up" | None needed |
+| Logs skipped | A burst: divider row, "312 lines skipped". Continuous skipping: the rate line above the list instead | Narrow the filter to see every line |
 | Unknown drone ID | Not-found page with a link to the fleet | — |
 
 ## Visual design
@@ -211,7 +211,7 @@ The UI tests focus on the two hardest requirements: the log view under heavy loa
 | Late telemetry | An out-of-order frame lands in the right place in the chart; a `history` frame never changes a card; a `stale` value, and an Offline drone's value until a `current` frame, is dimmed with its age | Vitest |
 | Optimistic actions | Acknowledge rolls back on error; command rows reach every final state; retry reuses the idempotency key | Vitest + MSW |
 | End-to-end smoke | Against the Compose stack: counts appear, an alert is acknowledged, Return to Base reaches Completed | Playwright |
-| Performance budget | During a log storm against the running stack (5 minutes; 2 in make e2e), the main thread runs no task of 50 ms or more (a long task, which would hold up frames) and 95% of animation frames come within 25 ms of the one before (60 Hz is one every 16.7 ms; the slack absorbs a busy test machine), the DOM holds a bounded number of rows, and the JavaScript heap, measured after a forced garbage collection, returns to within 20% of its starting size | Playwright with Chrome DevTools Protocol heap metrics (automated); React Profiler for investigation |
+| Performance budget | During a log storm against the running stack (5 minutes; 2 in make e2e), the main thread runs no task of 50 ms or more (a long task, which would hold up frames) and 95% of animation frames come within 25 ms of the one before (60 Hz is one every 16.7 ms; the slack absorbs a busy test machine), and the DOM holds a bounded number of rows. Memory does not grow: after the storm, sampled after a forced garbage collection once a minute (10 samples; 3 in make e2e), the last heap is no more than 3 MB above the plateau (the mean of the first two samples) and event listeners and DOM nodes no more than 25% above theirs, with no upward trend in the 10-sample run (heap under 250 KB a minute, listeners under 15, DOM nodes under 150). Leaving the view leaves nothing behind: against the same page before the storm, event listeners outside the hidden dashboard match exactly, its own listeners within 20% and the DOM nodes within 10%, the heap within 3 MB, the open subscriptions are the same and no log line arrives | Playwright with Chrome DevTools Protocol heap metrics (automated); React Profiler for investigation |
 | Accessibility | No axe violations on the app shell, the Fleet Dashboard and the Drone Inspector, in both themes | vitest-axe; axe-core in Playwright |
 | Visual layout | Screenshots at phone (375 px), tablet (768 px) and desktop (1,440 px) widths match the approved baselines, using mocked API data with live values masked | Playwright screenshot comparison + MSW |
 | Coverage | Aim for 100% of hand-written components, hooks and stores; the report joins the project-wide make coverage report | Vitest with V8 coverage |

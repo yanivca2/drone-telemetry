@@ -104,6 +104,7 @@ beforeEach(() => installScrollBox(600));
 
 describe("LiveLogView", () => {
   test("shows the backfill oldest first, then live lines from the socket", async () => {
+    location.searchParams = new URLSearchParams("severity=all");
     const asked = stored([logLine("stored 2"), logLine("stored 1")]);
     const { live } = await renderLive();
     expect(screen.getByRole("heading", { name: "Live logs" })).toBeInTheDocument();
@@ -192,21 +193,24 @@ describe("LiveLogView", () => {
   });
 
   describe("server-side filters", () => {
-    test("severity is a minimum level, sent to the server; a change resubscribes, clears and backfills", async () => {
+    test("severity is a minimum level, sent to the server, Warn by default fleet-wide; a change resubscribes, clears and backfills", async () => {
       const asked = stored();
       const user = userEvent.setup();
       const { live, rerender } = await renderLive();
-      live.line(logLine("before"));
-      await screen.findByText("before");
+      // Fleet-wide, the view starts at Warn, with nothing in the URL.
       const group = screen.getByRole("group", { name: "Minimum severity" });
-      expect(within(group).getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
-
-      await user.click(within(group).getByRole("button", { name: "Warn" }));
-      expect(router.replace).toHaveBeenLastCalledWith("/?severity=warn", { scroll: false });
-      followUrl(rerender);
       expect(within(group).getByRole("button", { name: "Warn" })).toHaveAttribute("aria-pressed", "true");
-      await waitFor(() => expect(live.filter).toEqual({ severity: ["WARN", "ERROR", "CRITICAL"] }));
-      await waitFor(() => expect(asked.at(-1)).toEqual({ severity: "WARN,ERROR,CRITICAL", limit: "200" }));
+      expect(live.filter).toEqual({ severity: ["WARN", "ERROR", "CRITICAL"] });
+      expect(asked).toEqual([{ severity: "WARN,ERROR,CRITICAL", limit: "200" }]);
+      live.line(logLine("before", { level: "WARN" }));
+      await screen.findByText("before");
+
+      await user.click(within(group).getByRole("button", { name: "All" }));
+      expect(router.replace).toHaveBeenLastCalledWith("/?severity=all", { scroll: false });
+      followUrl(rerender);
+      expect(within(group).getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+      await waitFor(() => expect(live.filter).toBeUndefined());
+      await waitFor(() => expect(asked.at(-1)).toEqual({ limit: "200" }));
       await waitFor(() => expect(screen.queryByText("before")).not.toBeInTheDocument());
 
       await user.click(within(group).getByRole("button", { name: "Critical" }));
@@ -215,11 +219,23 @@ describe("LiveLogView", () => {
       await user.click(within(group).getByRole("button", { name: "Info" }));
       followUrl(rerender);
       await waitFor(() => expect(live.filter).toEqual({ severity: ["INFO", "WARN", "ERROR", "CRITICAL"] }));
-      await user.click(within(group).getByRole("button", { name: "All" }));
+      // Back to the default: out of the URL.
+      await user.click(within(group).getByRole("button", { name: "Warn" }));
       expect(router.replace).toHaveBeenLastCalledWith("/", { scroll: false });
     });
 
+    test("one drone's view starts at All, and keeps Warn in the URL", async () => {
+      const user = userEvent.setup();
+      const { live } = await renderLive(<LiveLogView droneId="drn-0001" />);
+      const group = screen.getByRole("group", { name: "Minimum severity" });
+      expect(within(group).getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
+      expect(live.filter).toEqual({ drone_id: "drn-0001" });
+      await user.click(within(group).getByRole("button", { name: "Warn" }));
+      expect(router.replace).toHaveBeenLastCalledWith("/?severity=warn", { scroll: false });
+    });
+
     test("source goes to the server", async () => {
+      location.searchParams = new URLSearchParams("severity=all");
       const asked = stored();
       const user = userEvent.setup();
       const { live, rerender } = await renderLive();
@@ -260,6 +276,7 @@ describe("LiveLogView", () => {
 
   describe("device search", () => {
     test("a known drone ID becomes a server filter once typing pauses for 250 ms", async () => {
+      location.searchParams = new URLSearchParams("severity=all");
       const user = userEvent.setup();
       const { live, rerender } = await renderLive();
       const box = screen.getByRole("combobox", { name: "Filter logs by device" });
@@ -270,13 +287,13 @@ describe("LiveLogView", () => {
       await user.type(box, "drn-0002");
       expect(box).toHaveValue("drn-0002");
       expect(router.replace).not.toHaveBeenCalled(); // still typing
-      await waitFor(() => expect(router.replace).toHaveBeenCalledExactlyOnceWith("/?device=drn-0002", { scroll: false }), { timeout: 1000 });
+      await waitFor(() => expect(router.replace).toHaveBeenCalledExactlyOnceWith("/?severity=all&device=drn-0002", { scroll: false }), { timeout: 1000 });
       followUrl(rerender);
       await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-0002" }));
     });
 
     test("a drone ID in the URL goes to the server at once; the drone list, when it comes, settles it", async () => {
-      location.searchParams = new URLSearchParams("device=drn-0002");
+      location.searchParams = new URLSearchParams("severity=all&device=drn-0002");
       const asked = stored();
       const { server } = installFakeLiveServer(WS);
       const { rerender } = render(view(<LiveLogView />)); // the drone list has not loaded
@@ -292,7 +309,7 @@ describe("LiveLogView", () => {
     });
 
     test("drone-shaped text the drone list does not know becomes a browser filter once it loads", async () => {
-      location.searchParams = new URLSearchParams("device=drn-00");
+      location.searchParams = new URLSearchParams("severity=all&device=drn-00");
       const asked = stored();
       const { server } = installFakeLiveServer(WS);
       const { rerender } = render(view(<LiveLogView />));
@@ -308,7 +325,7 @@ describe("LiveLogView", () => {
     });
 
     test("text that is no drone ID filters in the browser from the start", async () => {
-      location.searchParams = new URLSearchParams("device=drn 1");
+      location.searchParams = new URLSearchParams("severity=all&device=drn 1");
       const { live } = await renderLive(<LiveLogView />);
       expect(live.filter).toBeUndefined();
     });
@@ -518,6 +535,72 @@ describe("LiveLogView", () => {
     expect(server.connections).toBe(1); // the app's socket stays up
     rerender(page("visible"));
     await waitFor(() => expect(live.sub).not.toBe(first));
+  });
+
+  // Real waits for each simulated second, and axe: slow on a loaded machine.
+  describe("skipping", { timeout: 20_000 }, () => {
+    /**
+     * One second of stream: n lines and a skipped marker for skip lines, then
+     * the clock moves on a second. That also runs the view's animation
+     * frames, which jsdom drives from the setInterval these tests fake.
+     */
+    async function second(live: Live, n: number, skip = 0) {
+      for (let i = 0; i < n; i++) live.line(logLine(`line ${i}`));
+      if (skip) live.skipped(skip);
+      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20))); // delivered
+      await act(() => vi.advanceTimersByTimeAsync(1000));
+    }
+    const dividers = () => screen.queryAllByRole("separator", { name: /lines skipped$/ });
+    const rateLine = () => screen.queryByText(/^Live rate/);
+    /** Waits, on real timeouts (up to 5 s), until done holds: waitFor polls on setInterval, which these tests own. */
+    async function until(done: () => boolean) {
+      for (const end = performance.now() + 5000; !done() && performance.now() < end; ) await act(() => new Promise<void>((resolve) => setTimeout(resolve, 10)));
+      expect(done()).toBe(true);
+    }
+    /** The fleet view, live, on a clock that moves only when a test moves it. */
+    async function renderClocked() {
+      const { server } = installFakeLiveServer(WS);
+      const result = render(view());
+      await until(() => server.received.length === 1 && screen.queryByText("Loading earlier lines…") === null);
+      return { live: new Live(server), ...result };
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now: new Date("2026-12-09T12:00:00Z") });
+      return () => vi.useRealTimers();
+    });
+
+    test("bursts show as dividers, with no rate line", async () => {
+      const { live } = await renderClocked();
+      await second(live, 2, 40);
+      await second(live, 2);
+      await second(live, 2);
+      await second(live, 2, 60);
+      await second(live, 2);
+      expect(dividers().map((d) => d.getAttribute("aria-label"))).toEqual(["40 lines skipped", "60 lines skipped"]);
+      expect(rateLine()).toBeNull();
+    });
+
+    test("continuous skipping shows one rate line instead of dividers, updated each second; dividers return after it", async () => {
+      const { live, container } = await renderClocked();
+      await second(live, 2, 98);
+      await second(live, 2, 98);
+      await second(live, 2, 98);
+      // Markers in 3 of the last 5 seconds: 300 lines over 5 s, 6 of them sent.
+      expect(rateLine()).toHaveTextContent("Live rate ~60 lines/s, showing 1/s; narrow the filter to see every line");
+      const shown = dividers().length;
+      await second(live, 2, 98);
+      await second(live, 2, 98);
+      expect(dividers()).toHaveLength(shown); // no new divider while it lasts
+      expect(rateLine()).toHaveTextContent("Live rate ~100 lines/s, showing 2/s");
+      expect(await axe(container)).toHaveNoViolations();
+
+      // Skipping stops: once fewer than 3 of the last 5 seconds had markers, the line goes.
+      for (let i = 0; i < 3; i++) await second(live, 2);
+      expect(rateLine()).toBeNull();
+      await second(live, 0, 5); // its frames run on the fake clock: jsdom drives them from setInterval
+      expect(screen.getByRole("separator", { name: "5 lines skipped" })).toBeInTheDocument();
+    });
   });
 
   test("has no accessibility violations, paused with lines", async () => {

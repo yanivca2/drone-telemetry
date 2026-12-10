@@ -5,7 +5,11 @@ export type MinLevel = "all" | "info" | "warn" | "critical";
 /** The log view's source filter: both, kernel only or agent only. */
 export type SourceFilter = "all" | "kernel" | "agent";
 
-/** The live log view's filters, as kept in the URL (?severity=warn&source=kernel&device=drn-0042). */
+/**
+ * The live log view's filters, as kept in the URL
+ * (?severity=all&source=kernel&device=drn-0042). A value at its view's
+ * default stays out of the URL.
+ */
 export type LogFilters = {
   level: MinLevel;
   source: SourceFilter;
@@ -37,22 +41,29 @@ const severities: Record<MinLevel, string[] | undefined> = {
   critical: ["ERROR", "CRITICAL"],
 };
 
-/** Reads the filters from URL search params, ignoring values it does not know. */
-export function parseLogFilters(params: URLSearchParams): LogFilters {
-  const level = params.get("severity") ?? "";
+/**
+ * The minimum level a view starts at: WARN and up fleet-wide, where every
+ * level together is far more than the stream sends; everything for one
+ * drone (the Drone Inspector).
+ */
+export const defaultLevel = (oneDrone: boolean): MinLevel => (oneDrone ? "all" : "warn");
+
+/** Reads the filters from URL search params, ignoring values it does not know; a missing or unknown severity is level. */
+export function parseLogFilters(params: URLSearchParams, level: MinLevel = "all"): LogFilters {
+  const severity = params.get("severity") ?? "";
   const source = params.get("source") ?? "";
   return {
-    level: minLevels.some((m) => m.level === level) ? (level as MinLevel) : "all",
+    level: minLevels.some((m) => m.level === severity) ? (severity as MinLevel) : level,
     source: sources.some((s) => s.source === source) ? (source as SourceFilter) : "all",
     device: params.get("device") ?? "",
   };
 }
 
-/** Writes the filters into params, leaving other params alone and defaults out. */
-export function writeLogFilters(params: URLSearchParams, f: LogFilters): URLSearchParams {
+/** Writes the filters into params, leaving other params alone and defaults (level, the view's minimum) out. */
+export function writeLogFilters(params: URLSearchParams, f: LogFilters, level: MinLevel = "all"): URLSearchParams {
   const next = new URLSearchParams(params);
   const set = (key: string, value: string, unset: string) => (value === unset ? next.delete(key) : next.set(key, value));
-  set("severity", f.level, "all");
+  set("severity", f.level, level);
   set("source", f.source, "all");
   set("device", f.device, "");
   return next;
