@@ -485,10 +485,11 @@
       "HistoryPoint": {
         "description": "One bucket: its start, the average, and the extreme on the metric's alert side: min for battery_pct and signal_dbm, max for motor_temp_c",
         "type": "object",
-        "required": ["t", "avg"],
+        "required": ["t", "avg", "samples"],
         "properties": {
           "t": { "type": "string", "format": "date-time" },
           "avg": { "type": "number" },
+          "samples": { "type": "integer", "minimum": 1, "description": "Frames the bucket averages, so a chart can fold later frames into it" },
           "min": { "type": "number" },
           "max": { "type": "number" }
         },

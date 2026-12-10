@@ -25,20 +25,20 @@ func TestReadHistoryFromRawTelemetry(t *testing.T) {
 
 	q := HistoryQuery{DroneID: "drn-a", Metric: MetricBattery, From: atSec(10, 0, 0), To: atSec(10, 1, 0), Bucket: 10 * time.Second}
 	got, err := ReadHistory(t.Context(), pool, q)
-	want := []HistoryPoint{{At: atSec(10, 0, 0), Avg: 75, Peak: 70}, {At: atSec(10, 0, 40), Avg: 60, Peak: 60}}
+	want := []HistoryPoint{{At: atSec(10, 0, 0), Avg: 75, Peak: 70, Samples: 2}, {At: atSec(10, 0, 40), Avg: 60, Peak: 60, Samples: 1}}
 	if err != nil || !samePoints(got, want) {
 		t.Fatalf("battery = %v, %v; want %v", got, err, want)
 	}
 	q.Metric = MetricTemp
 	got, err = ReadHistory(t.Context(), pool, q)
-	want = []HistoryPoint{{At: atSec(10, 0, 0), Avg: 45, Peak: 50}, {At: atSec(10, 0, 10), Avg: 45, Peak: 45}, {At: atSec(10, 0, 40), Avg: 90, Peak: 90}}
+	want = []HistoryPoint{{At: atSec(10, 0, 0), Avg: 45, Peak: 50, Samples: 2}, {At: atSec(10, 0, 10), Avg: 45, Peak: 45, Samples: 1}, {At: atSec(10, 0, 40), Avg: 90, Peak: 90, Samples: 1}}
 	if err != nil || !samePoints(got, want) {
 		t.Fatalf("temperature = %v, %v; want %v", got, err, want)
 	}
 	// Buckets align to a fixed origin, not to from.
 	q = HistoryQuery{DroneID: "drn-a", Metric: MetricSignal, From: atSec(10, 0, 5), To: atSec(10, 1, 0), Bucket: 30 * time.Second}
 	got, err = ReadHistory(t.Context(), pool, q)
-	want = []HistoryPoint{{At: atSec(10, 0, 0), Avg: -75, Peak: -80}, {At: atSec(10, 0, 30), Avg: -90, Peak: -90}}
+	want = []HistoryPoint{{At: atSec(10, 0, 0), Avg: -75, Peak: -80, Samples: 2}, {At: atSec(10, 0, 30), Avg: -90, Peak: -90, Samples: 1}}
 	if err != nil || !samePoints(got, want) {
 		t.Fatalf("signal = %v, %v; want %v", got, err, want)
 	}
@@ -60,13 +60,13 @@ func TestReadHistoryFromTheRollup(t *testing.T) {
 	q := HistoryQuery{DroneID: "drn-a", Metric: MetricBattery, From: atSec(10, 0, 30), To: atSec(10, 10, 0), Bucket: 5 * time.Minute, Rollup: true}
 	got, err := ReadHistory(t.Context(), pool, q)
 	// 10:00 to 10:05: (80×60 + 50×20) / 80 = 72.5, minimum 40.
-	want := []HistoryPoint{{At: atSec(10, 0, 0), Avg: 72.5, Peak: 40}, {At: atSec(10, 5, 0), Avg: 30, Peak: 25}}
+	want := []HistoryPoint{{At: atSec(10, 0, 0), Avg: 72.5, Peak: 40, Samples: 80}, {At: atSec(10, 5, 0), Avg: 30, Peak: 25, Samples: 60}}
 	if err != nil || !samePoints(got, want) {
 		t.Fatalf("battery = %v, %v; want %v", got, err, want)
 	}
 	q.Metric = MetricTemp
 	got, err = ReadHistory(t.Context(), pool, q)
-	want = []HistoryPoint{{At: atSec(10, 0, 0), Avg: 47.5, Peak: 95}, {At: atSec(10, 5, 0), Avg: 30, Peak: 31}}
+	want = []HistoryPoint{{At: atSec(10, 0, 0), Avg: 47.5, Peak: 95, Samples: 80}, {At: atSec(10, 5, 0), Avg: 30, Peak: 31, Samples: 60}}
 	if err != nil || !samePoints(got, want) {
 		t.Fatalf("temperature = %v, %v; want %v", got, err, want)
 	}
@@ -88,5 +88,7 @@ func TestReadHistoryErrors(t *testing.T) {
 }
 
 func samePoints(got, want []HistoryPoint) bool {
-	return slices.EqualFunc(got, want, func(a, b HistoryPoint) bool { return a.At.Equal(b.At) && a.Avg == b.Avg && a.Peak == b.Peak })
+	return slices.EqualFunc(got, want, func(a, b HistoryPoint) bool {
+		return a.At.Equal(b.At) && a.Avg == b.Avg && a.Peak == b.Peak && a.Samples == b.Samples
+	})
 }

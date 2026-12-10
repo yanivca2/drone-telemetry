@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { ALERT_FADE_MS, FLEET_RECONCILE_MS, LOG_BACKFILL_LINES, LOG_BUFFER_LINES, WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS, apiUrlFrom, intFrom, liveSocketUrl } from "./config";
+import { ALERT_FADE_MS, CHART_GAP_MIN_MS, CHART_LIVE_FRAMES, CHART_RELOAD_MS, FLEET_RECONCILE_MS, LOG_BACKFILL_LINES, LOG_BUFFER_LINES, WS_BACKOFF_MAX_MS, WS_BACKOFF_MIN_MS, apiUrlFrom, intFrom, liveSocketUrl } from "./config";
 
 describe("intFrom", () => {
   test("takes a positive whole number of milliseconds, else the default", () => {
@@ -24,6 +24,7 @@ describe("intFrom", () => {
 
   test("a resolved alert fades out of the feed over 5 s by default", () => {
     expect(ALERT_FADE_MS).toBe(5000);
+    expect([CHART_RELOAD_MS, CHART_GAP_MIN_MS, CHART_LIVE_FRAMES]).toEqual([60_000, 30_000, 4000]);
   });
 });
 

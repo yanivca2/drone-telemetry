@@ -53,12 +53,14 @@ type HistoryQuery struct {
 	Rollup   bool
 }
 
-// HistoryPoint is one bucket: its start, the average, and the extreme on
-// the metric's alert side (Metric.Peak).
+// HistoryPoint is one bucket: its start, the average, the extreme on the
+// metric's alert side (Metric.Peak), and how many frames it averages, so a
+// chart can fold later frames into it.
 type HistoryPoint struct {
-	At   time.Time
-	Avg  float32
-	Peak float32
+	At      time.Time
+	Avg     float32
+	Peak    float32
+	Samples int
 }
 
 // bucketOrigin aligns buckets, as the rollup aligns minutes.
@@ -80,12 +82,12 @@ func ReadHistory(ctx context.Context, db *pgxpool.Pool, q HistoryQuery) ([]Histo
 	if q.Rollup {
 		// A minute partly before From still belongs to the range.
 		sql = fmt.Sprintf(`SELECT date_bin($4, bucket, $5) AS b,
-			(sum(%[1]s * samples) / sum(samples))::real, %[3]s(%[2]s)
+			(sum(%[1]s * samples) / sum(samples))::real, %[3]s(%[2]s), sum(samples)::int
 			  FROM telemetry_1m
 			 WHERE drone_id = $1 AND bucket >= date_bin('1 minute', $2::timestamptz, $5) AND bucket < $3 AND %[1]s IS NOT NULL
 			 GROUP BY b ORDER BY b`, cols[1], cols[2], peak)
 	} else {
-		sql = fmt.Sprintf(`SELECT date_bin($4, timestamp, $5) AS b, avg(%[1]s)::real, %[2]s(%[1]s)
+		sql = fmt.Sprintf(`SELECT date_bin($4, timestamp, $5) AS b, avg(%[1]s)::real, %[2]s(%[1]s), count(*)::int
 			  FROM telemetry
 			 WHERE drone_id = $1 AND timestamp >= $2 AND timestamp < $3 AND %[1]s IS NOT NULL
 			 GROUP BY b ORDER BY b`, cols[0], peak)
@@ -94,7 +96,7 @@ func ReadHistory(ctx context.Context, db *pgxpool.Pool, q HistoryQuery) ([]Histo
 	rows, _ := db.Query(ctx, sql, q.DroneID, q.From, q.To, q.Bucket, bucketOrigin)
 	points, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (HistoryPoint, error) {
 		var p HistoryPoint
-		err := row.Scan(&p.At, &p.Avg, &p.Peak)
+		err := row.Scan(&p.At, &p.Avg, &p.Peak, &p.Samples)
 		return p, err
 	})
 	if err != nil {

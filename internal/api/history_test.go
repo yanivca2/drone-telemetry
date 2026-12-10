@@ -51,14 +51,14 @@ func getHistory(t *testing.T, h http.Handler, query string) historyBody {
 // Without a range the last hour is read raw in 10 s buckets; each point
 // carries the extreme on the metric's alert side.
 func TestHistoryDefaults(t *testing.T) {
-	h := &fakeHistory{points: []store.HistoryPoint{{At: t0.Add(-time.Minute), Avg: 41.5, Peak: 44}, {At: t0.Add(-50 * time.Second), Avg: 42, Peak: 43}}}
+	h := &fakeHistory{points: []store.HistoryPoint{{At: t0.Add(-time.Minute), Avg: 41.5, Peak: 44, Samples: 10}, {At: t0.Add(-50 * time.Second), Avg: 42, Peak: 43, Samples: 9}}}
 	got := getHistory(t, historyAPI(h), "?metric=motor_temp_c")
 	q := h.asked
 	if q.DroneID != "drn-0001" || q.Metric != store.MetricTemp || !q.To.Equal(t0) || !q.From.Equal(t0.Add(-time.Hour)) || q.Rollup || q.Bucket != 10*time.Second {
 		t.Fatalf("query = %+v", q)
 	}
 	if got.DroneID != "drn-0001" || got.Metric != "motor_temp_c" || got.Source != "raw" || got.BucketMS != 10000 || !got.From.Equal(t0.Add(-time.Hour)) || !got.To.Equal(t0) ||
-		len(got.Points) != 2 || got.Points[0]["avg"] != 41.5 || got.Points[0]["max"] != 44.0 || got.Points[0]["min"] != nil {
+		len(got.Points) != 2 || got.Points[0]["avg"] != 41.5 || got.Points[0]["max"] != 44.0 || got.Points[0]["min"] != nil || got.Points[1]["samples"] != 9.0 {
 		t.Fatalf("answer = %+v", got)
 	}
 	// Battery and signal carry their minimum instead.

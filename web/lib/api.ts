@@ -17,6 +17,9 @@ export type AlertQuery = NonNullable<operations["listAlerts"]["parameters"]["que
 export type Command = components["schemas"]["Command"];
 export type CommandRequest = components["schemas"]["CommandRequest"];
 export type CommandStatus = Command["status"];
+export type TelemetryHistory = components["schemas"]["TelemetryHistory"];
+export type HistoryQuery = operations["getTelemetryHistory"]["parameters"]["query"];
+export type Metric = components["schemas"]["Metric"];
 
 /** A request the server answered with an error: its RFC 9457 problem. */
 export class ApiError extends Error {
@@ -95,6 +98,11 @@ export class ApiClient {
   /** A drone's newest commands, newest first. */
   async droneCommands(droneId: string, limit = 20, signal?: AbortSignal): Promise<Command[]> {
     return (await this.get<{ commands: Command[] }>(`/api/drones/${encodeURIComponent(droneId)}/commands`, { limit }, signal)).commands;
+  }
+
+  /** One metric of one drone over a time range, bucketed by the server (at most 500 points). */
+  telemetryHistory(droneId: string, query: HistoryQuery, signal?: AbortSignal): Promise<TelemetryHistory> {
+    return this.get(`/api/drones/${encodeURIComponent(droneId)}/telemetry`, query, signal);
   }
 
   /** Stored log lines (INFO and up), newest first. */

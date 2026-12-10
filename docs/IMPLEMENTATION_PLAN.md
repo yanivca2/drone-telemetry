@@ -514,7 +514,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   A header with drone ID, status pill, last seen, firmware, current location and boot ID. Metric cards for battery, motor temperature, signal, flight status and location, each turning amber or red while its rule is breached. Cards and header update only from `current` and `stale` frames of the `telemetry` stream (E10.3); a `stale` value is shown dimmed, with its age. Below them, the drone's open alerts with Acknowledge.
 
   *Done when:* component tests cover a breached card, an Offline header, a dimmed stale value with its age, and a `history` frame that never changes a card. *Commit:* `feat(web): Drone Inspector header, cards and alerts`
-- [ ] **E10.5 Telemetry chart**
+- [x] **E10.5 Telemetry chart**
 
   Recharts, styled through shadcn/ui's chart components, with tabs for temperature, battery and signal, and ranges of 15 min, 1 h, 6 h and 24 h. Dashed lines mark each threshold from `/api/alert-rules`. For the 15 min and 1 h ranges, live frames of every class (`current`, `stale` and `history`) are inserted at their timestamp, deduplicated by `(boot_id, seq)`, so a late backlog fills gaps instead of being appended at the end. Offline periods show as gaps in the line.
 

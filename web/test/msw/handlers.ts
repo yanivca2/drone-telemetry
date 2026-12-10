@@ -40,4 +40,10 @@ export const handlers: RequestHandler[] = [
       : HttpResponse.json({ type: "urn:drone-telemetry:problem:drone-not-found", title: "Drone not found", status: 404 }, { status: 404 });
   }),
   http.get(`${API_URL}/api/drones/:id/commands`, () => HttpResponse.json({ commands: [] })),
+  http.get(`${API_URL}/api/drones/:id/telemetry`, ({ params, request }) => {
+    const q = new URL(request.url).searchParams;
+    return HttpResponse.json({
+      drone_id: params.id, metric: q.get("metric"), source: "raw", from: q.get("from"), to: q.get("to"), bucket_ms: 10_000, points: [],
+    });
+  }),
 ];

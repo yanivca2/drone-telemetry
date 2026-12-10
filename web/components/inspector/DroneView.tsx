@@ -13,10 +13,11 @@ import { useDroneFrame, useDroneSnapshot, useDroneState } from "@/lib/useDrone";
 import { CommandPanel } from "./CommandPanel";
 import { DroneHeader } from "./DroneHeader";
 import { MetricCards, newestFrame } from "./MetricCards";
+import { TelemetryChart } from "./TelemetryChart";
 
 /**
  * The drone page as the Drone Inspector takes shape (E10): header, metric
- * cards, the drone's open alerts and its command panel. An unknown drone
+ * cards, the drone's open alerts, its telemetry chart and command panel. An unknown drone
  * gets a not-found message with a way back to the fleet.
  */
 export function DroneView({ droneId }: { droneId: string }) {
@@ -77,6 +78,7 @@ export function DroneView({ droneId }: { droneId: string }) {
         announcements={announcements}
         fadeMs={ALERT_FADE_MS}
       />
+      <TelemetryChart droneId={droneId} rules={feed.rules} />
       <CommandPanel droneId={droneId} status={drone.data?.status} />
       {back}
     </>

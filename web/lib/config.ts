@@ -47,6 +47,16 @@ export const FLEET_RECONCILE_MS = intFrom(process.env.NEXT_PUBLIC_FLEET_RECONCIL
  */
 export const ALERT_FADE_MS = intFrom(process.env.NEXT_PUBLIC_ALERT_FADE_MS, 5000);
 
+/**
+ * The Drone Inspector's telemetry chart (NEXT_PUBLIC_CHART_*; inlined at
+ * build time): how often the 6 h and 24 h ranges reload their history; the
+ * shortest silence drawn as a gap (a gap is also at least three buckets);
+ * and how many live frames the chart keeps for the 15 min and 1 h ranges.
+ */
+export const CHART_RELOAD_MS = intFrom(process.env.NEXT_PUBLIC_CHART_RELOAD_MS, 60_000);
+export const CHART_GAP_MIN_MS = intFrom(process.env.NEXT_PUBLIC_CHART_GAP_MIN_MS, 30_000);
+export const CHART_LIVE_FRAMES = intFrom(process.env.NEXT_PUBLIC_CHART_LIVE_FRAMES, 4000);
+
 /** A positive whole number from value (milliseconds, lines), or def if it is not one. */
 export function intFrom(value: string | undefined, def: number): number {
   const n = Number(value?.trim() || NaN);
