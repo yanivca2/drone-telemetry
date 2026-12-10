@@ -78,8 +78,8 @@ test("the dashboard counts the fleet, an alert is acknowledged, and Return to Ba
     await page.goto(`/drones/${droneId}`);
     await expect(page.getByRole("heading", { level: 1, name: droneId })).toBeVisible();
     await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 15_000 });
-    await page.getByRole("button", { name: "Return to Base", exact: true }).click();
-    const command = page.getByRole("list", { name: "Commands" }).getByRole("listitem", { name: "Return to Base" }).first();
+    await page.getByRole("button", { name: "Return to base", exact: true }).click();
+    const command = page.getByRole("list", { name: "Commands" }).getByRole("listitem", { name: "Return to base" }).first();
     // The agent collects it on its next long-poll and reports it done.
     await expect(command).toHaveAttribute("data-status", "COMPLETED", { timeout: 60_000 });
   });

@@ -24,10 +24,11 @@ async function renderPage(id: string) {
 test("the drone page names the drone, shows its header, cards, alerts and command panel, and links back to the fleet", async () => {
   const { live } = await renderPage("drn-0001");
 
-  expect(await screen.findByRole("heading", { level: 1, name: "drn-0001" })).toBeInTheDocument();
-  expect(await screen.findByText("Online")).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { level: 1, name: "drn-0001" })).toHaveClass("font-mono");
+  expect(await screen.findByText(/^Online/)).toBeInTheDocument();
   expect(await screen.findByText("No commands sent yet")).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Back to the fleet" })).toHaveAttribute("href", "/");
+  expect(screen.getByRole("link", { name: "← Back to fleet" })).toHaveAttribute("href", "/");
+  expect(screen.getByRole("button", { name: "Return to base" })).toBeInTheDocument();
   // The drone's state, frames and commands, on the one socket, filtered to
   // it; alerts unfiltered, as the alert feed shares them.
   await waitFor(() =>
@@ -83,7 +84,7 @@ test("a drone that fails to load says so, with Retry", async () => {
   const alert = await screen.findByText(/Could not load the drone: the server is busy/, {}, { timeout: 10_000 });
   fail = false;
   await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("Online")).toBeInTheDocument();
+  expect(await screen.findByText(/^Online/)).toBeInTheDocument();
 }, 15_000);
 
 test("the tab names the drone, or says it is not found for a malformed ID", async () => {

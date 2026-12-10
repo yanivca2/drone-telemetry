@@ -53,6 +53,10 @@ test("an anomalous drone's Inspector shows its temperature climbing past the das
   // the alert is surely open.
   await expect(page.getByRole("list", { name: "Open alerts" }).getByRole("listitem", { name: `${droneId} motor overheat` })).toBeVisible();
   await expect(page.getByRole("list", { name: "Metrics" }).getByRole("listitem", { name: "Motor temperature" })).toHaveAttribute("data-severity", "CRITICAL");
+  await expect(page.getByRole("list", { name: "Metrics" }).getByRole("listitem", { name: "Motor temperature" })).toContainText("Critical above 85 °C");
+  // The header carries the worst open alert, and the way back to the fleet.
+  await expect(page.getByRole("group", { name: "Drone" })).toContainText("Critical · Motor overheat");
+  await expect(page.getByRole("link", { name: "← Back to fleet" })).toHaveAttribute("href", "/");
 
   // The line crosses the dashed 85 °C line going up, within one unbroken
   // stretch: a point below it (larger y) comes before a point above it
@@ -69,7 +73,7 @@ test("an anomalous drone's Inspector shows its temperature climbing past the das
       { message: "the temperature line climbing across the threshold", timeout: 60_000 },
     )
     .toBe(true);
-  await expect(page.getByRole("list", { name: "Thresholds" })).toContainText("motor overheat (critical): > 85 °C");
+  await expect(page.getByRole("list", { name: "Legend" })).toContainText("Critical: motor overheat > 85 °C");
 
   // Its live logs, and only its own (dividers, which have no time, aside).
   const lines = page.getByRole("list", { name: "Log lines" }).getByRole("listitem").filter({ hasText: /\d\d:\d\d:\d\d\.\d{3}/ });

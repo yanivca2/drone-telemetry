@@ -12,7 +12,9 @@ import { installFakeLiveServer } from "@/test/fakeLiveServer";
 import { command } from "@/test/fixtures";
 import { server as msw } from "@/test/msw/server";
 
-import { CommandPanel, describe as describeCommand, parseInterval } from "./CommandPanel";
+import { useCommands } from "@/lib/useCommands";
+
+import { CommandPanel, currentIntervalMs, describe as describeCommand, parseInterval } from "./CommandPanel";
 
 const t = (s: number) => `2026-12-09T10:00:${String(s).padStart(2, "0")}Z`;
 
@@ -41,12 +43,25 @@ function serve(list: () => Command[], answer?: (sent: Sent, n: number) => Promis
   return { sent, counts };
 }
 
+/** The page's share of the panel: one useCommands, feeding the Return to base button and the card. */
+function Page({ status }: { status: "ONLINE" | "OFFLINE" }) {
+  const commands = useCommands("drn-0001");
+  return (
+    <>
+      <button type="button" onClick={() => commands.send({ type: "RETURN_TO_BASE" })}>
+        Return to base
+      </button>
+      <CommandPanel droneId="drn-0001" status={status} commands={commands} />
+    </>
+  );
+}
+
 async function renderPanel(status: "ONLINE" | "OFFLINE" = "ONLINE") {
   const { server } = installFakeLiveServer(liveSocketUrl());
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const view = render(
     <Providers client={client}>
-      <CommandPanel droneId="drn-0001" status={status} />
+      <Page status={status} />
     </Providers>,
   );
   await waitFor(() => expect(server.received).toEqual([{ type: "subscribe", sub: "s1", stream: "commands", filter: { drone_id: "drn-0001" } }]));
@@ -83,12 +98,15 @@ describe("CommandPanel", () => {
     expect(rows().map((r) => r.getAttribute("data-status"))).toEqual(["DELIVERED", "COMPLETED", "FAILED", "PENDING", "TIMED_OUT"]);
     expect(rowTexts()).toEqual([
       expect.stringMatching(/^Set reporting interval to 2.5 sDelivered\s*received 10:00:03$/), // UTC, as the chart and the log rows
-      "Return to BaseCompletedin 1.5 s",
-      "Return to BaseFailedalready charging at base",
-      "Return to BasePendingwaiting 4 s",
-      "Return to BaseTimed outNo final answer from the drone within 30 s",
+      "Return to baseCompletedin 1.5 s",
+      "Return to baseFailedalready charging at base",
+      "Return to basePendingwaiting 4 s",
+      "Return to baseTimed outNo final answer from the drone within 30 s",
     ]);
+    expect(screen.getByRole("heading", { name: "History" })).toBeInTheDocument();
     expect(screen.queryByRole("note")).toBeNull(); // online: no warning
+    // No interval change has completed: the helper names none.
+    expect(screen.getByText("How often the drone sends telemetry.")).toBeInTheDocument();
     expect(await axe(container)).toHaveNoViolations();
   });
 
@@ -98,8 +116,8 @@ describe("CommandPanel", () => {
     const { send } = await renderPanel();
     await screen.findByText("No commands sent yet");
 
-    await userEvent.click(screen.getByRole("button", { name: "Return to Base" }));
-    expect(rowTexts()).toEqual(["Return to BaseSending…"]);
+    await userEvent.click(screen.getByRole("button", { name: "Return to base" }));
+    expect(rowTexts()).toEqual(["Return to baseSending…"]);
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].body).toEqual({ type: "RETURN_TO_BASE" });
     expect(sent[0].key).toMatch(/^[0-9a-f-]{36}$/);
@@ -124,7 +142,7 @@ describe("CommandPanel", () => {
     const { sent } = serve(() => [], () => answer.promise);
     const { send } = await renderPanel();
     await screen.findByText("No commands sent yet");
-    await userEvent.click(screen.getByRole("button", { name: "Return to Base" }));
+    await userEvent.click(screen.getByRole("button", { name: "Return to base" }));
     await waitFor(() => expect(sent).toHaveLength(1));
 
     act(() => send(command("c1", { idempotency_key: sent[0].key })));
@@ -145,11 +163,11 @@ describe("CommandPanel", () => {
     );
     await renderPanel();
     await screen.findByText("No commands sent yet");
-    await userEvent.click(screen.getByRole("button", { name: "Return to Base" }));
+    await userEvent.click(screen.getByRole("button", { name: "Return to base" }));
     await screen.findByText(/Not sent: the database did not answer; try again/);
     expect(rows()[0]).toHaveAttribute("data-state", "not-sent");
 
-    await userEvent.click(screen.getByRole("button", { name: "Retry Return to Base" }));
+    await userEvent.click(screen.getByRole("button", { name: "Retry Return to base" }));
     await waitFor(() => expect(rows()[0]).toHaveAttribute("data-status", "PENDING"));
     expect(sent).toHaveLength(2);
     expect(sent[1].key).toBe(sent[0].key);
@@ -166,10 +184,10 @@ describe("CommandPanel", () => {
     await screen.findByText("No commands sent yet");
     await userEvent.click(screen.getByRole("button", { name: "Set interval" })); // stays Sending
     await waitFor(() => expect(sent).toHaveLength(1));
-    await userEvent.click(screen.getByRole("button", { name: "Return to Base" })); // fails beside it
+    await userEvent.click(screen.getByRole("button", { name: "Return to base" })); // fails beside it
     await screen.findByText(/Not sent/);
     expect(rows().map((r) => r.getAttribute("data-state"))).toEqual(["not-sent", "sending"]);
-    await userEvent.click(screen.getByRole("button", { name: "Retry Return to Base" }));
+    await userEvent.click(screen.getByRole("button", { name: "Retry Return to base" }));
     await waitFor(() => expect(rows().map((r) => r.getAttribute("data-state") ?? r.getAttribute("data-status"))).toEqual(["sending", "PENDING"]));
     expect(sent.map((x) => x.body.type)).toEqual(["SET_REPORTING_INTERVAL", "RETURN_TO_BASE", "RETURN_TO_BASE"]);
   });
@@ -178,7 +196,7 @@ describe("CommandPanel", () => {
     serve(() => [], () => HttpResponse.error());
     await renderPanel();
     await screen.findByText("No commands sent yet");
-    await userEvent.click(screen.getByRole("button", { name: "Return to Base" }));
+    await userEvent.click(screen.getByRole("button", { name: "Return to base" }));
     await screen.findByText(/Not sent: /);
   });
 
@@ -188,7 +206,7 @@ describe("CommandPanel", () => {
     const { sent } = serve(() => []);
     await renderPanel();
     await screen.findByText("No commands sent yet");
-    const button = screen.getByRole("button", { name: "Return to Base" });
+    const button = screen.getByRole("button", { name: "Return to base" });
     fireEvent.click(button);
     now += 499;
     fireEvent.click(button);
@@ -206,7 +224,8 @@ describe("CommandPanel", () => {
     const { sent } = serve(() => []);
     await renderPanel();
     await screen.findByText("No commands sent yet");
-    const field = screen.getByLabelText("Reporting interval (s)");
+    const field = screen.getByLabelText("Reporting interval");
+    expect(screen.getByText("seconds")).toBeInTheDocument(); // the unit beside the field
     const submit = screen.getByRole("button", { name: "Set interval" });
     expect(screen.queryByText(/Enter 0.2 to 60 seconds/)).toBeNull(); // untouched
 
@@ -229,7 +248,7 @@ describe("CommandPanel", () => {
     const { sent } = serve(() => []);
     await renderPanel();
     await screen.findByText("No commands sent yet");
-    const field = screen.getByLabelText("Reporting interval (s)");
+    const field = screen.getByLabelText("Reporting interval");
     await userEvent.clear(field);
     await userEvent.type(field, "99{Enter}");
     // The disabled button blocks Enter; a form submitted anyway sends nothing either.
@@ -242,7 +261,7 @@ describe("CommandPanel", () => {
     const { sent } = serve(() => []);
     await renderPanel("OFFLINE");
     expect(await screen.findByRole("note")).toHaveTextContent("drn-0001 is offline: commands will probably time out.");
-    await userEvent.click(screen.getByRole("button", { name: "Return to Base" }));
+    await userEvent.click(screen.getByRole("button", { name: "Return to base" }));
     await waitFor(() => expect(sent).toHaveLength(1));
   });
 
@@ -294,10 +313,10 @@ describe("CommandPanel", () => {
     await renderPanel();
     await screen.findByRole("list", { name: "Commands" });
     expect(rowTexts()).toEqual([
-      "Return to BaseDeliveredreceived ",
-      "Return to BaseCompletedin 0.0 s",
-      "Return to BaseCompletedin 25 s",
-      "Return to BaseFailedno reason given",
+      "Return to baseDeliveredreceived ",
+      "Return to baseCompletedin 0.0 s",
+      "Return to baseCompletedin 25 s",
+      "Return to baseFailedno reason given",
     ]);
   });
 
@@ -306,7 +325,7 @@ describe("CommandPanel", () => {
     const { sent } = serve(() => [], () => answer.promise);
     const { unmount } = await renderPanel();
     await screen.findByText("No commands sent yet");
-    await userEvent.click(screen.getByRole("button", { name: "Return to Base" }));
+    await userEvent.click(screen.getByRole("button", { name: "Return to base" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     unmount();
     answer.open(ok ? HttpResponse.json(command("c1"), { status: 202 }) : HttpResponse.json({ type: "x", title: "No", status: 503 }, { status: 503 }));
@@ -320,8 +339,8 @@ describe("CommandPanel", () => {
     msw.use(http.get(`${API_URL}/api/drones/drn-0001/commands`, () => list.promise)); // the list keeps loading
     await renderPanel();
     expect(screen.getByLabelText("Loading commands")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Return to Base" }));
-    expect(rowTexts()).toEqual(["Return to BaseSending…"]);
+    await userEvent.click(screen.getByRole("button", { name: "Return to base" }));
+    expect(rowTexts()).toEqual(["Return to baseSending…"]);
     await waitFor(() => expect(sent).toHaveLength(1));
     answer.open(HttpResponse.json(command("c1", { idempotency_key: sent[0].key }), { status: 202 }));
     await waitFor(() => expect(rows()[0]).toHaveAttribute("data-status", "PENDING")); // taken, list still loading
@@ -338,9 +357,9 @@ describe("CommandPanel", () => {
     msw.use(http.post(`${API_URL}/api/drones/drn-0001/commands`, () => HttpResponse.error()));
     await renderPanel();
     await screen.findByText(/Could not load the commands/);
-    await userEvent.click(screen.getByRole("button", { name: "Return to Base" }));
+    await userEvent.click(screen.getByRole("button", { name: "Return to base" }));
     expect(await screen.findByText(/Not sent/)).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Retry Return to Base" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry Return to base" })).toBeInTheDocument();
   });
 
   test("a refusal no retry can change shows no Retry", async () => {
@@ -350,7 +369,7 @@ describe("CommandPanel", () => {
     );
     await renderPanel();
     await screen.findByText("No commands sent yet");
-    await userEvent.click(screen.getByRole("button", { name: "Return to Base" }));
+    await userEvent.click(screen.getByRole("button", { name: "Return to base" }));
     expect(await screen.findByText(/Not sent: no drone "drn-0001" has reported/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
   });
@@ -368,19 +387,19 @@ describe("CommandPanel", () => {
     serve(() => [], (s) => HttpResponse.json(command("c1", { created_at: "2026-12-09T10:00:07Z", idempotency_key: s.key }), { status: 202 }));
     await renderPanel();
     await screen.findByText("No commands sent yet");
-    fireEvent.click(screen.getByRole("button", { name: "Return to Base" }));
+    fireEvent.click(screen.getByRole("button", { name: "Return to base" }));
     now += 3000; // the server's clock is 7 s ahead: its created_at must not count
-    await waitFor(() => expect(rowTexts()[0]).toBe("Return to BasePendingwaiting 3 s"));
+    await waitFor(() => expect(rowTexts()[0]).toBe("Return to basePendingwaiting 3 s"));
   });
 
   test("a Timed Out command shows a late result, as it comes", async () => {
     serve(() => [command("c1", { status: "TIMED_OUT", finished_at: t(30) })]);
     const { send } = await renderPanel();
     await screen.findByRole("list", { name: "Commands" });
-    expect(rowTexts()).toEqual(["Return to BaseTimed outNo final answer from the drone within 30 s"]);
+    expect(rowTexts()).toEqual(["Return to baseTimed outNo final answer from the drone within 30 s"]);
     act(() => send(command("c1", { status: "TIMED_OUT", finished_at: t(30), late_result: { state: "completed", received_at: "2026-12-09T10:00:30.400Z" } })));
     await waitFor(() =>
-      expect(rowTexts()).toEqual(["Return to BaseTimed outNo final answer from the drone within 30 s; drone reported completed 0.4 s after the deadline"]),
+      expect(rowTexts()).toEqual(["Return to baseTimed outNo final answer from the drone within 30 s; drone reported completed 0.4 s after the deadline"]),
     );
     act(() => send(command("c1", { status: "TIMED_OUT", finished_at: t(30) }))); // an older copy: no going back
     act(() => send(command("c1", { status: "TIMED_OUT", finished_at: t(30), late_result: { state: "received", received_at: "2026-12-09T10:00:30.1Z" } }))); // older
@@ -405,6 +424,26 @@ describe("CommandPanel", () => {
     expect(rowTexts()[0]).toMatch(/drone reported failed 12 s after the deadline \(expired\)$/);
   });
 
+  test("the helper says the current interval once a change of it has completed", async () => {
+    serve(() => [
+      command("c1", { created_at: t(2), type: "SET_REPORTING_INTERVAL", params: { interval_ms: 2500 }, status: "PENDING" }), // not yet
+      command("c2", { created_at: t(1), type: "SET_REPORTING_INTERVAL", params: { interval_ms: 1000 }, status: "COMPLETED", finished_at: t(2) }),
+      command("c3", { created_at: t(0), type: "SET_REPORTING_INTERVAL", params: { interval_ms: 500 }, status: "COMPLETED", finished_at: t(1) }), // older
+    ]);
+    await renderPanel();
+    await screen.findByRole("list", { name: "Commands" });
+    expect(screen.getByText("How often the drone sends telemetry. Current: 1 s.")).toBeInTheDocument();
+    expect(currentIntervalMs(undefined)).toBeUndefined();
+    expect(currentIntervalMs([command("c9", { status: "COMPLETED" })])).toBeUndefined(); // a Return to base says nothing about it
+  });
+
+  test("the empty history explains itself", async () => {
+    serve(() => []);
+    await renderPanel();
+    expect(await screen.findByText("No commands sent yet")).toBeInTheDocument();
+    expect(screen.getByText("Return to base and interval changes show up here with their status.")).toBeInTheDocument();
+  });
+
   test("shows at most the 20 newest commands", async () => {
     serve(() => Array.from({ length: 25 }, (_, i) => command(`c${String(i).padStart(2, "0")}`, { created_at: t(i) })));
     await renderPanel();
@@ -422,7 +461,7 @@ describe("helpers", () => {
   });
 
   test("describe names a command", () => {
-    expect(describeCommand({ type: "RETURN_TO_BASE" })).toBe("Return to Base");
+    expect(describeCommand({ type: "RETURN_TO_BASE" })).toBe("Return to base");
     expect(describeCommand({ type: "SET_REPORTING_INTERVAL", params: { interval_ms: 500 } })).toBe("Set reporting interval to 0.5 s");
     expect(describeCommand({ type: "SET_REPORTING_INTERVAL" })).toBe("Set reporting interval to 0 s");
   });

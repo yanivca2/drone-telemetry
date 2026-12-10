@@ -74,7 +74,7 @@ Pick by what the change touches:
 | The REST API | `SPECS="fleet home"`, plus the drill for the feature behind the endpoint |
 | The Fleet Dashboard, the KPI cards, the drone table or its filters | `SPECS="fleet"` |
 | The app shell, top bar, themes or drone search | `SPECS="home"` |
-| The Drone Inspector: header, cards, chart, alerts, layout, not-found | `SPECS="inspector"` (plus `DRILLS="commands"` for the command panel) |
+| The drone page: header, reading cards, chart, alerts, commands, layout, not-found | `SPECS="inspector"` (plus `DRILLS="commands"` for the Commands card) |
 | The live log view | `SPECS="live logstorm kernel-restart"` |
 | The demo seed (its generator or writer), the simulator's fast-forward, `make demo` | `make reset up` first (a fresh seed), then `DRILLS="seed"` plus `SPECS="fleet inspector"` |
 | A new or changed setting in `deploy/` (`.env`, a Compose `environment:` or build-arg line) | `DRILLS="smoke"` plus the row of the feature that reads the setting |

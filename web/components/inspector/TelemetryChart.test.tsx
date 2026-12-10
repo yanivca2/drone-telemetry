@@ -103,7 +103,13 @@ test("a dashed line marks each threshold of the metric shown, from the server's 
   await renderChart();
   await waitFor(() => expect(document.querySelectorAll(".recharts-reference-line")).toHaveLength(1));
   expect(document.querySelector(".recharts-reference-line line")).toHaveAttribute("stroke-dasharray", "6 4");
-  expect(screen.getByRole("list", { name: "Thresholds" })).toHaveTextContent("motor overheat (critical): > 85 °C");
+  expect(screen.getByRole("list", { name: "Legend" })).toHaveTextContent("Motor temperature °CCritical: motor overheat > 85 °C");
+  // A light red band covers the side above the threshold: from the line up past the chart's top, where it is clipped.
+  const band = document.querySelector(".recharts-reference-area-rect")!;
+  expect(band).toHaveAttribute("fill", "var(--status-critical)");
+  const lineY = Number(document.querySelector(".recharts-reference-line line")!.getAttribute("y1"));
+  expect(Number(band.getAttribute("y")) + Number(band.getAttribute("height"))).toBeCloseTo(lineY, 0);
+  expect(Number(band.getAttribute("y"))).toBeLessThan(0);
   // The last 15 minutes of temperature, by default.
   expect(asked[0].get("metric")).toBe("motor_temp_c");
   expect(Date.parse(asked[0].get("to")!) - Date.parse(asked[0].get("from")!)).toBe(15 * 60_000);
@@ -112,8 +118,13 @@ test("a dashed line marks each threshold of the metric shown, from the server's 
   // Another tab: its own history and threshold.
   await userEvent.click(screen.getByRole("tab", { name: "Battery" }));
   await waitFor(() => expect(asked.at(-1)!.get("metric")).toBe("battery_pct"));
-  expect(screen.getByRole("list", { name: "Thresholds" })).toHaveTextContent("low battery (warning): < 20 %");
+  expect(screen.getByRole("list", { name: "Legend" })).toHaveTextContent("Battery %Warning: low battery < 20 %");
   expect(screen.getByRole("figure", { name: "Battery over the last 15 min" })).toBeInTheDocument();
+  // A "<" rule's band covers the side below its line, in amber.
+  await waitFor(() => expect(document.querySelector(".recharts-reference-area-rect")).toHaveAttribute("fill", "var(--status-warning)"));
+  const low = document.querySelector(".recharts-reference-area-rect")!;
+  expect(Number(low.getAttribute("y"))).toBeCloseTo(Number(document.querySelector(".recharts-reference-line line")!.getAttribute("y1")), 0);
+  expect(Number(low.getAttribute("height"))).toBeGreaterThan(256); // down past the chart's bottom, clipped
 });
 
 test("an offline spell shows as a gap in the line", async () => {
@@ -145,9 +156,10 @@ test("longer ranges read history only, and a skip reloads it", async () => {
   const asked = serveHistory([["10:14:00", 40], ["10:14:10", 41]]);
   const { live, sub, send } = await renderChart();
   await waitFor(() => expect(asked).toHaveLength(1));
-  const sixHours = screen.getByRole("button", { name: "6 h" });
+  const sixHours = within(screen.getByRole("radiogroup", { name: "Range" })).getByRole("radio", { name: "6h" });
   await userEvent.click(sixHours);
-  expect(sixHours).toHaveAttribute("aria-pressed", "true");
+  expect(sixHours).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByRole("radio", { name: "15m" })).toHaveAttribute("aria-checked", "false");
   await waitFor(() => expect(asked).toHaveLength(2));
   expect(Date.parse(asked[1].get("to")!) - Date.parse(asked[1].get("from")!)).toBe(6 * 3_600_000);
   await waitFor(() => expect(segments()[0]).toHaveLength(2));
@@ -194,6 +206,22 @@ test("live frames fold into buckets: one point per bucket, however many frames",
   await waitFor(() => expect(segments()[0]).toHaveLength(2));
 });
 
+test("on a phone the metric tabs span the card under the title, and the chart is shorter", async () => {
+  serveHistory([["10:14:00", 40]]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  renderWithShell(
+    <main>
+      <TelemetryChart droneId="drn-0001" rules={testRules} compact />
+    </main>,
+    client,
+  );
+  const tabs = await screen.findByRole("tablist", { name: "Metric" });
+  expect(tabs).toHaveClass("grid-cols-3");
+  await userEvent.click(within(tabs).getByRole("tab", { name: "Signal" }));
+  expect(await screen.findByRole("figure", { name: "Signal over the last 15 min" })).toBeInTheDocument();
+  expect(screen.getByRole("list", { name: "Legend" })).toHaveTextContent("Signal dBmWarning: weak signal < -100 dBm");
+});
+
 test("the chart waits for its history with a skeleton", async () => {
   msw.use(http.get(`${API_URL}/api/drones/drn-0001/telemetry`, () => new Promise<Response>(() => {})));
   await renderChart();
@@ -227,7 +255,7 @@ test("a 60-second peak above the threshold shows on the 24 h chart as the band, 
   // The short ranges draw the line alone.
   expect(document.querySelector(".recharts-area")).toBeNull();
 
-  await userEvent.click(screen.getByRole("button", { name: "24 h" }));
+  await userEvent.click(screen.getByRole("radio", { name: "24h" }));
   await waitFor(() => expect(document.querySelector(".recharts-area-area")).not.toBeNull());
   await waitFor(() => expect(segments()[0]).toHaveLength(7));
   const threshold = Number(document.querySelector(".recharts-reference-line line")!.getAttribute("y1"));
@@ -262,7 +290,7 @@ test("on 24 h a lone bucket shows as a dot with its band as a whisker; a bucket 
     }),
   );
   await renderChart();
-  await userEvent.click(screen.getByRole("button", { name: "24 h" }));
+  await userEvent.click(screen.getByRole("radio", { name: "24h" }));
   await waitFor(() => expect(segments()).toHaveLength(2));
   expect(segments()[1]).toHaveLength(1); // the lone bucket: no line of its own
   expect(document.querySelectorAll(".recharts-line-dots circle")).toHaveLength(1);
