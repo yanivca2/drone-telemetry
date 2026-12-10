@@ -666,7 +666,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   A short README in each component folder (`kernel/`, `agent/`, `simulator/`, `cmd/`, `internal/`, `web/`, `deploy/`, `tests/`): what the component does, how to build, run and test it on its own, its settings, and links to the design doc sections and tests that cover it. Keep the root README as the entry point and link each component README from it.
 
   *Done when:* every component folder has a README, every link in them resolves, and the root README links to each one. *Commit:* `docs: add component READMEs`
-- [ ] **E14.6 Final check and release**
+- [x] **E14.6 Final check and release**
 
   On a clean machine or fresh clone: `make demo`, `make test`, `make e2e`. Walk through the requirement coverage table below and tick every row. Tag `v1.0` and send the repository link.
 
@@ -680,68 +680,68 @@ Every requirement in the assignment maps to the tasks that deliver it. Tick a ro
 
 **Edge agent (brief section 2A)**
 
-- [ ] Read binary kernel events (`timestamp`, `log_level`, `error_code`, `flow_id`, `message`) through a socket: E1.2, E2.1–E2.6
-- [ ] Enrich into JSON with `drone_id`, `location`, `firmware_ver`: E4.1
-- [ ] Ring-buffered queue that drops low-priority logs and keeps ERROR/CRITICAL under bursts: E4.2, E4.6
-- [ ] C header and mock kernel generator, defined by us and documented in the README: E1.2, E2.1, E2.4, E14.2
+- [x] Read binary kernel events (`timestamp`, `log_level`, `error_code`, `flow_id`, `message`) through a socket: E1.2, E2.1–E2.6
+- [x] Enrich into JSON with `drone_id`, `location`, `firmware_ver`: E4.1
+- [x] Ring-buffered queue that drops low-priority logs and keeps ERROR/CRITICAL under bursts: E4.2, E4.6
+- [x] C header and mock kernel generator, defined by us and documented in the README: E1.2, E2.1, E2.4, E14.2
 
 **Central server (brief section 2B)**
 
-- [ ] HTTP ingestion of concurrent, compressed batches from many agents: E4.4, E5.4, E5.5, E5.8
-- [ ] WebSocket pub/sub filtered by `drone_id`, severity and source: E6.2, E7.1
+- [x] HTTP ingestion of concurrent, compressed batches from many agents: E4.4, E5.4, E5.5, E5.8
+- [x] WebSocket pub/sub filtered by `drone_id`, severity and source: E6.2, E7.1
 
 **Telemetry and idempotency (brief section 3)**
 
-- [ ] Telemetry with identity, logs, timestamp, location, battery, signal, motor temperature, status: E3.2
-- [ ] Duplicates and out-of-order frames cause no duplicate rows or conflicting state changes: E5.2, E5.5, E5.6
-- [ ] Configurable offline detection: E6.1
-- [ ] Seamless recovery after reconnects, without crashes: E6.1, E11.4, E11.5
+- [x] Telemetry with identity, logs, timestamp, location, battery, signal, motor temperature, status: E3.2
+- [x] Duplicates and out-of-order frames cause no duplicate rows or conflicting state changes: E5.2, E5.5, E5.6
+- [x] Configurable offline detection: E6.1
+- [x] Seamless recovery after reconnects, without crashes: E6.1, E11.4, E11.5
 
 **Alerting (brief section 3)**
 
-- [ ] Configurable limits for low battery, high motor temperature and weak signal: E8.1
-- [ ] One Active alert per problem, updated instead of duplicated: E8.2, E8.3
-- [ ] Operator acknowledgement: E8.4, E8.6
-- [ ] Auto-resolution when back in safe bounds: E8.2, E8.7
+- [x] Configurable limits for low battery, high motor temperature and weak signal: E8.1
+- [x] One Active alert per problem, updated instead of duplicated: E8.2, E8.3
+- [x] Operator acknowledgement: E8.4, E8.6
+- [x] Auto-resolution when back in safe bounds: E8.2, E8.7
 
 **Commands (brief section 3)**
 
-- [ ] Return to Base and Set Reporting Interval to a specific drone: E9.1, E9.4
-- [ ] Lifecycle Pending → Delivered → Completed / Failed / Timed Out: E9.3, E9.5, E9.7
-- [ ] Non-blocking UI that shows the eventual result: E9.6
+- [x] Return to Base and Set Reporting Interval to a specific drone: E9.1, E9.4
+- [x] Lifecycle Pending → Delivered → Completed / Failed / Timed Out: E9.3, E9.5, E9.7
+- [x] Non-blocking UI that shows the eventual result: E9.6
 
 **Simulator (brief section 4)**
 
-- [ ] Nominal flight: E3.1
-- [ ] Anomalous flight with breaches and recovery: E8.5
-- [ ] Flaky network (dropouts, reordering, delayed commands): E11.1
-- [ ] Configured by CLI flag, environment variable or control endpoint: E3.5, E8.5
+- [x] Nominal flight: E3.1
+- [x] Anomalous flight with breaches and recovery: E8.5
+- [x] Flaky network (dropouts, reordering, delayed commands): E11.1
+- [x] Configured by CLI flag, environment variable or control endpoint: E3.5, E8.5
 
 **Web interface (brief section 5)**
 
-- [ ] Fleet metrics (active, offline, alert counts): E6.3, E6.6
-- [ ] Filterable drone list with status, battery and active alerts: E6.6, E8.6
-- [ ] Alert feed with single-click Acknowledge: E8.6
-- [ ] Live log view without lag or leaks; Pause/Resume, auto-scroll, severity filters, device search: E7.3–E7.5
-- [ ] Drone Inspector with location, battery and telemetry: E10.4
-- [ ] Historical chart of a telemetry metric: E10.1, E10.2, E10.5
-- [ ] Command panel with real-time status: E9.6
+- [x] Fleet metrics (active, offline, alert counts): E6.3, E6.6
+- [x] Filterable drone list with status, battery and active alerts: E6.6, E8.6
+- [x] Alert feed with single-click Acknowledge: E8.6
+- [x] Live log view without lag or leaks; Pause/Resume, auto-scroll, severity filters, device search: E7.3–E7.5
+- [x] Drone Inspector with location, battery and telemetry: E10.4
+- [x] Historical chart of a telemetry metric: E10.1, E10.2, E10.5
+- [x] Command panel with real-time status: E9.6
 
 **Seed data and deliverables (brief section 6)**
 
-- [ ] Seeded Nominal, Warning and Offline drones, with telemetry history and alert logs: E12.1, E12.2, E12.3
-- [ ] Seed history is realistic and consistent (made by the drone model, alerts match breaches, live data continues it): E12.1, E12.3
-- [ ] README: setup and tests: E14.1
-- [ ] README: architecture decisions: E14.2
-- [ ] README: resilience strategy: E14.3
-- [ ] Containerised services started with one command: E0.6, E1.7, E12.5
-- [ ] README: trade-offs and scaling past 10,000 drones: E14.4
+- [x] Seeded Nominal, Warning and Offline drones, with telemetry history and alert logs: E12.1, E12.2, E12.3
+- [x] Seed history is realistic and consistent (made by the drone model, alerts match breaches, live data continues it): E12.1, E12.3
+- [x] README: setup and tests: E14.1
+- [x] README: architecture decisions: E14.2
+- [x] README: resilience strategy: E14.3
+- [x] Containerised services started with one command: E0.6, E1.7, E12.5
+- [x] README: trade-offs and scaling past 10,000 drones: E14.4
 
 **Assessment focus**
 
-- [ ] Works with at least 1,000 drones: E5.8, E13.4
-- [ ] Non-blocking concurrency and backpressure at every hop: E4.2, E4.5, E5.5, E6.2
-- [ ] End-to-end completeness and reliability, proven by drills: E1.7, E4.6, E6.7, E8.7, E9.7, E11.5, E13.3
-- [ ] Every drone's logs travel C generator → Go agent by default: E3.4, E4.6
-- [ ] Automated tests of every kind for the core resilience logic, with a coverage report: E0.8, E5.6, E11.5, E13.6
-- [ ] Responsive, leak-free dashboard with a clean, modern look: E6.0, E7.5, E12.6
+- [x] Works with at least 1,000 drones: E5.8, E13.4
+- [x] Non-blocking concurrency and backpressure at every hop: E4.2, E4.5, E5.5, E6.2
+- [x] End-to-end completeness and reliability, proven by drills: E1.7, E4.6, E6.7, E8.7, E9.7, E11.5, E13.3
+- [x] Every drone's logs travel C generator → Go agent by default: E3.4, E4.6
+- [x] Automated tests of every kind for the core resilience logic, with a coverage report: E0.8, E5.6, E11.5, E13.6
+- [x] Responsive, leak-free dashboard with a clean, modern look: E6.0, E7.5, E12.6
