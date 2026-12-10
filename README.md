@@ -4,7 +4,7 @@ Collects kernel logs, agent logs and telemetry from a fleet of 1,000 simulated d
 
 Each drone runs a C mock kernel that writes fixed-size log records to a Unix socket. A Go agent on the drone reads them, buffers them with priorities, and ships them in gzip JSON batches. The server checks, deduplicates and orders what arrives, keeps each drone's state, raises alerts and routes commands. It stores everything in PostgreSQL and pushes live updates to the dashboard over WebSockets. Docker Compose runs the whole stack with one command.
 
-**Contents:** [Quick start](#quick-start) · [Make targets](#make-targets) · [Tests](#tests) · [Configuration](#configuration) · [Using the stack](#using-the-stack) · [Architecture decisions](#architecture-decisions) · [Resilience strategy](#resilience-strategy) · [Work on the code](#work-on-the-go-code) · [Repository layout](#repository-layout)
+**Contents:** [Quick start](#quick-start) · [Make targets](#make-targets) · [Tests](#tests) · [Configuration](#configuration) · [Using the stack](#using-the-stack) · [Architecture decisions](#architecture-decisions) · [Resilience strategy](#resilience-strategy) · [Containers](#containers) · [Trade-offs](#trade-offs) · [Load test results](#load-test-results) · [Scaling past 10,000 drones](#scaling-past-10000-drones) · [Work on the code](#work-on-the-go-code) · [Repository layout](#repository-layout)
 
 The design docs in [docs/design/](docs/design/) describe the design and the reasons for it, starting with [the high-level design](docs/design/01-high-level-design.md). [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) gives the order it was built in.
 
@@ -520,6 +520,113 @@ Proved by [command_test.go](internal/commands/command_test.go) (every allowed an
 | Browser log view | `NEXT_PUBLIC_LOG_BUFFER_LINES` (5,000) in a ring; one render per animation frame; only visible rows in the DOM | Oldest line overwritten | [LogTail.test.tsx](web/components/logs/LogTail.test.tsx) "50,000 lines: the DOM never holds more than about 60 rows"; [logstorm.drill.spec.ts](web/e2e/logstorm.drill.spec.ts) (the page's memory returns to its baseline after a 2-minute storm) |
 
 The `backpressure.sh` drill runs the chain end to end: a log storm on one drone, renewed through a 60 s server outage, after which DEBUG has been shed and counted, every ERROR and CRITICAL has arrived, and the simulator's memory stayed flat.
+
+## Containers
+
+The whole system runs as four containers from [deploy/docker-compose.yml](deploy/docker-compose.yml), started with one command:
+
+```sh
+make demo                                              # afresh, seeded, with a guided tour
+make up                                                # keep the data; returns once every service is healthy
+docker compose -f deploy/docker-compose.yml up --build # the same without make; Compose reads deploy/.env by itself
+```
+
+| Service | Image | Published | Health check | Starts after |
+| --- | --- | --- | --- | --- |
+| `postgres` | `postgres:16`, data in the `pgdata` volume | `5432` (`POSTGRES_PORT`) | `pg_isready` over TCP | — |
+| `server` | Go, multi-stage build to Alpine, non-root, about 35 MB ([server.Dockerfile](deploy/docker/server.Dockerfile)) | `8080` | `/readyz`, so a degraded server shows as unhealthy | `postgres` healthy |
+| `simulator` | Go plus the C `mockgen`, both built in the image, non-root, about 26 MB ([simulator.Dockerfile](deploy/docker/simulator.Dockerfile)) | `127.0.0.1:9090`, the control API, from this machine only | a ready file, written once every agent has reached its kernel generator | `server` healthy |
+| `web` | Next.js standalone build on Node 26 Alpine, non-root, about 300 MB ([web.Dockerfile](deploy/docker/web.Dockerfile)) | `3000` | `GET /` | `server` healthy |
+
+- **Start-up order.** Health checks order it, so the dashboard is usable once `make up` returns. The server migrates the schema, makes the partitions, loads the seed into an empty database and restores the shards before `/readyz` turns ready. Only then do the simulator and the web start.
+- **Settings.** Every setting comes from [deploy/.env](deploy/.env) (and `deploy/.env.local`), and the Compose file repeats each default after `:-`, so the file also works on its own. See [Configuration](#configuration).
+- **The simulator** runs with `init: true`, which reaps generator processes that exit, and an open-file limit of 65,536: each C drone holds a socket, its generator's pipes and its HTTP connections. The fleet staggers drone starts over the first telemetry interval.
+- **Shutdown.** `stop_grace_period` (15 s) is longer than the server's `SHUTDOWN_TIMEOUT` (10 s), so a graceful stop is never cut short. Every service restarts `unless-stopped`.
+- **Not exposed.** The Go profiler (`PPROF_ADDR`, `:6060`) is not published at all, and the simulator's control API, which can kill drones, is published on localhost only.
+
+### One C generator per drone
+
+By default (`C_KERNEL_DRONES=all`) each of the 1,000 drones runs its own `mockgen` process, so every kernel log line crosses the C-to-Go bridge for real. [tests/load/RESULTS.md](tests/load/RESULTS.md) records what that costs (E5.8). It was measured with `KERNEL_LOG_RATE=5/s`, five times the default, on a Docker VM with 10 CPUs and 7.8 GiB:
+
+| Measure | Simulator container |
+| --- | --- |
+| CPU | 66–90% of one core |
+| Memory (cgroup) | 247–297 MiB |
+| Processes | 1,002: the simulator, 1,000 generators and the init process |
+| Each generator | about 0.57 MiB resident, mostly the shared binary and libc |
+
+That fits a laptop, so the edge design's fallback, one C process feeding every drone through one socket, was not needed. For a lighter run, set `C_KERNEL_DRONES` to a number, for example `5`: the first five drones run `mockgen`, and the rest use the Go emitter in [simulator/kernelgen](simulator/kernelgen). It writes byte-identical records into an in-memory pipe, which the same decoder reads; a test compares it with the C generator's golden records. At `0` no generator process runs, and only the tests exercise the C bridge.
+
+## Trade-offs
+
+**What was prioritised.** In the team's order: the end-to-end slice with backpressure first, then resilience and state integrity (duplicates, ordering, restarts, timeouts), then one-command reproducibility with realistic seed data and automated tests. Visual polish and scale beyond 1,000 drones came last: the UI uses a standard component kit (shadcn/ui), and 10,000+ drones is the design below, not a build.
+
+**What was left out, on purpose.**
+
+| Left out | Why | What it would take |
+| --- | --- | --- |
+| Authentication and roles | One trusted operator is assumed; drones are trusted too | Operator login (OIDC) in front of `/api` and `/ws`; a per-drone credential (mTLS or a signed token) on `/v1`, checked before a drone ID is accepted |
+| High availability of the server | One instance is enough at this scale, and in-memory shards keep it simple | The scaling path below: stateless ingest and partition-owned workers |
+| Disk spooling on drones | The simulator keeps the agent's buffers in memory, so a killed drone loses what it had not sent | Spool the high-priority ring to disk on a real drone |
+| Stored DEBUG logs | They are useful in the live tail, and would roughly double the stored log volume | A setting, or a log store with retention by severity |
+| A map view, mobile layout, long-term analytics | Not needed for the brief's journeys | The area search (`bbox`) is already in the API |
+
+**Choices and their costs.**
+
+| Chose | Cost |
+| --- | --- |
+| `202` once a batch is queued with its shard, not once it is committed | A server crash can lose about one second of accepted data |
+| Only fresh, newest frames move alerts | A breach seen only through late frames, after a newer frame had already arrived, opens no alert. It is still stored and charted |
+| Backpressure from the database writer to ingest | During a database outage the writer queue (`DB_QUEUE_ROWS`, 50,000 rows) fills in about 50 s at 1,000 drones. Ingest then answers `503` before the shards see the batches, so drones turn Offline although they are sending. Their data stays on the drones and arrives when the database returns |
+| `/readyz` drives the Compose health check | A degraded server (database down, writes lagging, a stalled shard) shows as unhealthy after the check's retries. Nothing restarts it, because live state carries on in memory |
+| Item dedup memory of `DEDUP_KEYS` (2,048) keys per stream per drone, for every drone ID ever seen | About 260 KB per drone once full, which takes about 34 minutes at 1 Hz. The server's memory grows for its first 35 minutes, then holds at about 770 MB for 1,000 drones. The load test waits for that before measuring. Drones are never evicted, which is fine for a trusted fleet and not for untrusted IDs |
+| One request in flight per drone | Throughput per drone is one batch per round trip, which is plenty at 1 Hz |
+| Agent reconnect to the kernel socket without jitter | A fleet-wide kernel restart makes agents redial in step; harmless with one local socket each |
+
+**The clock assumption.** Drone clocks are assumed to be roughly right (within seconds) and to keep running across a reboot. Ordering never depends on them within a boot: `seq` does. They matter only to order frames across boots, to decide staleness, and to place rows in partitions. The server guards that assumption. Items more than `CLOCK_SKEW_MAX` (5 min) ahead of the server's clock, or older than `TELEMETRY_RETENTION` (6 h), are dropped and counted by reason (`ingest_clock_skew_items_total{reason="future"|"too_old"}`). The server then writes a CRITICAL log for that drone naming the reason, at most once per drone per `CLOCK_SKEW_LOG_INTERVAL` (1 h). A drone whose clock was reset, say to 1970 by a reboot, is therefore a visible error, not a drone whose state silently stops changing.
+
+**Testing gaps.** The screenshot baselines are macOS-only, because fonts render differently on Linux, so CI runs only the browser smoke test; the other browser tests run locally under `make e2e`. The nightly drills use 300 drones, because a hosted runner cannot carry 1,000; the full fleet runs locally in `make e2e` and `make load`. [docs/TESTING.md](docs/TESTING.md#coverage) lists every remaining gap.
+
+## Load test results
+
+`make load` ran the default 1,000-drone fleet for 10 minutes, once the server had been up 50 minutes, on an Apple M5 laptop (10 CPUs; Docker VM with 7.8 GiB). A WebSocket client timed the live frames of 60 drones from their timestamp to their arrival, and the server's `/metrics` was read every 10 s. Full report: [tests/load/RESULTS.md](tests/load/RESULTS.md).
+
+| Measure | Result | Target |
+| --- | --- | --- |
+| Frame to dashboard, p50 / p95 / p99 / max | 491 ms / **960 ms** / 996 ms / 1,163 ms (35,990 frames) | p95 under 2 s |
+| Server heap, fitted growth over the run | −4.1% (346–664 MB, GC sawtooth) | at most 10% |
+| Server resident memory, fitted growth | −0.1% (about 770 MB throughout) | at most 10% |
+| Goroutines, fitted growth | −8.5% (2,149–2,524) | at most 5% |
+| Batches accepted / turned away (`429`, `503`) | 597,383 / 0 | |
+| Duplicate frames and log lines stored | 0 | 0 |
+| Logs dropped by agents, rows shed by the writer, frames skipped to the client | 0 | |
+
+Most of the latency is the agent's batching: a frame waits up to `BATCH_MAX_WAIT` (1 s) for its batch, which fits a median near half a second. Ingest accepted about 1,000 frames and 1,000 log lines a second, at the default `KERNEL_LOG_RATE` of one kernel event per drone per second.
+
+## Scaling past 10,000 drones
+
+At 10,000 drones and 1 Hz the server takes about 10,000 frames a second, and at an assumed 5 log events per drone per second, 50,000 log lines a second: ten to fifty times this build's load. The single-owner shard model is what carries over. Every drone already has exactly one owner, so growing means spreading shards over machines, not redesigning the rules.
+
+**Step 1: the same build, one bigger machine.** Probably enough for about 10,000 drones, but not measured.
+
+- **Dedup memory.** At about 260 KB per drone, `DEDUP_KEYS=2048` would need about 2.6 GB at 10,000 drones. A repeated batch is caught whole by its `batch_seq`, and the database's unique key catches the rest, so the item memory only has to cover a few reshuffled batches. A smaller `DEDUP_KEYS` (a few hundred keys), or keys packed into 16 bytes, cuts it by an order of magnitude. Shards should also forget drones silent for longer than the retention window.
+- **More shards.** At the default 32 shards each would handle about 300 frames a second, ten times today's; raise `SHARD_COUNT` with the cores.
+- **The database.** TimescaleDB hypertables with compression in place of hand-made partitions and rollup, and PgBouncer with a read replica, so chart and backfill reads stop competing with ingest.
+- **The simulator.** Several simulators side by side with `DRONE_ID_OFFSET`. At 10,000 generator processes, use the single-process C generator the edge design describes, or the Go emitter.
+
+**Step 2: scale out.**
+
+| Concern | This build (1,000 drones) | 10,000+ drones |
+| --- | --- | --- |
+| Ingest | One server process | Stateless ingest replicas behind a load balancer |
+| Ordering and ownership | In-process shards keyed by `drone_id` | A durable log (Kafka, Redpanda or NATS JetStream) partitioned by `drone_id`, with one worker per partition: the same single-owner rule, and a crash replays from the log instead of losing the last second |
+| Telemetry storage | PostgreSQL, hourly partitions, per-minute rollup | TimescaleDB with compression and continuous aggregates, or ClickHouse |
+| Log storage | PostgreSQL, 2 h retention | ClickHouse or OpenSearch, with retention by severity and full-text search |
+| Live fan-out | A broker inside the server | A WebSocket gateway tier subscribing to per-drone topics |
+| Agent link | HTTP + gzip JSON, long-poll for commands | gRPC bidirectional streams with protobuf: fewer bytes and less CPU per frame |
+| Dashboard | A virtualised list of every drone, paged by the API | Server-side aggregation and search; the browser never holds 10,000 rows |
+
+The schema carries over unchanged, and so do the contracts: every message has a version number (`"v": 1`), so drones, servers and dashboards can be upgraded one at a time.
 
 ## Work on the Go code
 

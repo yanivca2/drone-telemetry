@@ -652,7 +652,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   How duplicates, out-of-order and stale data, disconnects, reconnects and restarts are handled; command timeouts, late results and the two routes for reports; and backpressure at every hop. Link each point to the test that proves it.
 
   *Done when:* every row of the high-level design's failure-modes table is covered. *Commit:* `docs: resilience strategy`
-- [ ] **E14.4 Containers, trade-offs and scaling**
+- [x] **E14.4 Containers, trade-offs and scaling**
 
   The Compose services and the single command, what was prioritised and what was left out (authentication, high availability, disk spooling on drones), and the path to 10,000+ drones. Include the load-test results from E13.4, and explain `C_KERNEL_DRONES` with the simulator's resource use when every drone runs the C generator (E5.8). Among the trade-offs, record the clock assumption (drone clocks are roughly right, and keep running across a reboot) and its guard: items more than `CLOCK_SKEW_MAX` ahead of the server or older than `TELEMETRY_RETENTION` are dropped and counted by reason, with a CRITICAL server log naming the reason at most once per drone per `CLOCK_SKEW_LOG_INTERVAL`, so a reset clock is a visible error rather than a silently frozen state.
 
