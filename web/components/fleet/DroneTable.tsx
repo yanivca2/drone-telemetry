@@ -12,7 +12,7 @@ import { useNow } from "@/lib/useNow";
 import { cn } from "@/lib/utils";
 
 /** A row's height in pixels; rows are fixed-height so the list is cheap to virtualise. */
-export const ROW_HEIGHT = 44;
+const ROW_HEIGHT = 44;
 
 // Phone: drone, status, battery. Wider: every column.
 const grid = "grid grid-cols-[minmax(6rem,1fr)_7rem_minmax(6rem,1fr)] sm:grid-cols-[minmax(7rem,1fr)_7rem_minmax(8rem,1.5fr)_6rem_5rem_7rem] items-center gap-3 px-3";

@@ -11,10 +11,10 @@ import { type CommandEvent, isCommand } from "./messages";
 export const COMMAND_LIMIT = 20;
 
 /** A double click within this many milliseconds sends nothing new. */
-export const DOUBLE_CLICK_MS = 500;
+const DOUBLE_CLICK_MS = 500;
 
 /** The query key of a drone's commands. */
-export const commandKeys = { drone: (droneId: string) => ["commands", droneId] as const };
+const commandKeys = { drone: (droneId: string) => ["commands", droneId] as const };
 
 export type Commands = ReadonlyMap<string, Command>;
 
@@ -37,7 +37,7 @@ const replaces = (incoming: Command, have: Command | undefined) =>
   !have || progress[incoming.status] > progress[have.status] || (incoming.status === have.status && lateAt(incoming) > lateAt(have));
 
 /** Newest first: by creation, then by ID (time-ordered). */
-export const newestFirst = (a: Command, b: Command) => b.created_at.localeCompare(a.created_at) || b.command_id.localeCompare(a.command_id);
+const newestFirst = (a: Command, b: Command) => b.created_at.localeCompare(a.created_at) || b.command_id.localeCompare(a.command_id);
 
 /**
  * Adds commands to cmds, each kept at its furthest state, and keeps the

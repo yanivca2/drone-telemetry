@@ -9,7 +9,7 @@ import { useLiveStream } from "./liveSocket";
 import { isNewer, mergeNewer } from "./versions";
 
 /** Query keys of the fleet's snapshots; invalidating ["fleet"] reloads both. */
-export const fleetKeys = {
+const fleetKeys = {
   all: ["fleet"] as const,
   drones: ["fleet", "drones"] as const,
   summary: ["fleet", "summary"] as const,

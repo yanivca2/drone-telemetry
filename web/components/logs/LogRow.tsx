@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils";
 /** A row's height in pixels; rows are fixed-height so the list is cheap to virtualise. */
 export const LOG_ROW_HEIGHT = 24;
 
-export const levelColors: Record<LogEntry["level"], string> = {
+const levelColors: Record<LogEntry["level"], string> = {
   UNKNOWN: "text-muted-foreground",
   DEBUG: "text-muted-foreground",
   INFO: "text-sky-700 dark:text-sky-400",

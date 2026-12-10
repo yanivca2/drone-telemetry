@@ -36,7 +36,7 @@ const isPresence = oneOf("ONLINE", "OFFLINE", "UNKNOWN");
 const isFrameClass = oneOf("current", "stale", "history");
 
 /** A log line (stream "logs"). */
-export function isLogLine(v: unknown): v is LogLine {
+function isLogLine(v: unknown): v is LogLine {
   return (
     isObj(v) &&
     isStr(v.drone_id) &&
@@ -60,7 +60,7 @@ function isSeverity(v: unknown): boolean {
 }
 
 /** A drone's state (a fleet delta, or an item of one). */
-export function isDroneState(v: unknown): v is DroneState {
+function isDroneState(v: unknown): v is DroneState {
   return (
     isObj(v) &&
     v.kind === "drone" &&
@@ -88,7 +88,7 @@ export function isFleetData(v: unknown): boolean {
 }
 
 /** A telemetry frame (stream "telemetry"). */
-export function isTelemetryFrame(v: unknown): v is TelemetryFrame {
+function isTelemetryFrame(v: unknown): v is TelemetryFrame {
   return (
     isObj(v) &&
     isStr(v.drone_id) &&
@@ -111,7 +111,7 @@ const alertEvents = ["opened", "updated", "acknowledged", "resolved", "replaced"
 const alertStatuses = ["ACTIVE", "ACKNOWLEDGED", "RESOLVED"];
 
 /** An alert, as the API and the alerts stream send it. */
-export function isAlert(v: unknown): v is Alert {
+function isAlert(v: unknown): v is Alert {
   return (
     isObj(v) &&
     isStr(v.alert_id) &&

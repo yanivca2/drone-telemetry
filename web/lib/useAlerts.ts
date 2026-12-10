@@ -6,13 +6,14 @@ import { toast } from "sonner";
 
 import { type Alert, type AlertRule, ApiError, api } from "./api";
 import { ALERT_FADE_MS } from "./config";
+import { severityRank } from "./fleetFilters";
 import { useLiveStream } from "./liveSocket";
 import type { AlertEvent } from "./messages";
 import { nextFrame } from "./useFleet";
 import { isNewer } from "./versions";
 
 /** Query keys of the alert feed's snapshots. */
-export const alertKeys = {
+const alertKeys = {
   open: ["alerts", "open"] as const,
   rules: ["alerts", "rules"] as const,
 };
@@ -83,11 +84,9 @@ export function mergeSnapshot(
   return next;
 }
 
-const rank = (s: Alert["severity"]) => (s === "CRITICAL" ? 2 : 1);
-
 /** The feed's order: most severe first, then newest opened, then ID. */
 export function compareAlerts(a: Alert, b: Alert): number {
-  return rank(b.severity) - rank(a.severity) || b.opened_at.localeCompare(a.opened_at) || a.alert_id.localeCompare(b.alert_id);
+  return severityRank(b.severity) - severityRank(a.severity) || b.opened_at.localeCompare(a.opened_at) || a.alert_id.localeCompare(b.alert_id);
 }
 
 /**

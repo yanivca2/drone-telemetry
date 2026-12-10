@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 /** How long a search box waits after the last keystroke before it updates the URL. */
-export const SEARCH_DEBOUNCE_MS = 250;
+const SEARCH_DEBOUNCE_MS = 250;
 
 /**
  * A search box's text that lives here while it is typed, so no keystroke

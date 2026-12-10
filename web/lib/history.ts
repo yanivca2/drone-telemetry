@@ -117,7 +117,7 @@ export function addFrames(
 }
 
 /** Query keys of the chart's history. */
-export const historyKeys = {
+const historyKeys = {
   all: (droneId: string) => ["history", droneId] as const,
   one: (droneId: string, metric: Metric, range: ChartRange) => ["history", droneId, metric, range] as const,
 };

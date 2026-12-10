@@ -10,7 +10,7 @@ import { useLiveStream } from "./liveSocket";
 import { isNewer } from "./versions";
 
 /** Query keys of one drone: its live state, and the rest of its REST snapshot. */
-export const droneKeys = {
+const droneKeys = {
   state: (droneId: string) => ["drone", droneId] as const,
   detail: (droneId: string) => ["drone", droneId, "detail"] as const,
 };
