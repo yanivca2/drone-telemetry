@@ -49,11 +49,11 @@ test("the dashboard counts the fleet, an alert is acknowledged, and Return to Ba
 
   await test.step("the Fleet Dashboard counts the fleet", async () => {
     await page.goto("/");
-    const tiles = page.getByRole("region", { name: "Fleet summary" });
-    const count = async (name: string) => Number((await tiles.getByText(name, { exact: true }).locator("+ dd").textContent())?.replace(/,/g, ""));
-    await expect.poll(() => count("Total"), { timeout: 15_000 }).toBeGreaterThan(0);
-    await expect.poll(() => count("Online"), { timeout: 30_000 }).toBeGreaterThan(0);
-    await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
+    const online = page.getByRole("region", { name: "Fleet summary" }).getByRole("button", { name: /^Online/ });
+    // "992 / 1,010": the fleet's size, then the drones online.
+    await expect.poll(async () => Number(/\/ ([\d,]+)/.exec((await online.textContent()) ?? "")?.[1].replace(/,/g, "") ?? 0), { timeout: 15_000 }).toBeGreaterThan(0);
+    await expect.poll(async () => Number(/^Online(?:Filtering)?([\d,]+)/.exec((await online.textContent()) ?? "")?.[1].replace(/,/g, "") ?? 0), { timeout: 30_000 }).toBeGreaterThan(0);
+    await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 15_000 });
   });
 
   await test.step("an Active alert is acknowledged from the alert feed", async () => {
@@ -77,7 +77,7 @@ test("the dashboard counts the fleet, an alert is acknowledged, and Return to Ba
     const droneId = await returnableDrone(request);
     await page.goto(`/drones/${droneId}`);
     await expect(page.getByRole("heading", { level: 1, name: droneId })).toBeVisible();
-    await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
+    await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 15_000 });
     await page.getByRole("button", { name: "Return to Base", exact: true }).click();
     const command = page.getByRole("list", { name: "Commands" }).getByRole("listitem", { name: "Return to Base" }).first();
     // The agent collects it on its next long-poll and reports it done.

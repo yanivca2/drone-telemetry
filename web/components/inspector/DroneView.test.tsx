@@ -128,7 +128,7 @@ describe("Drone Inspector metric cards", () => {
     expect(card("Signal")).not.toHaveTextContent("Warning");
     // The drone's own alerts are listed, with Acknowledge for the Active one.
     const list = screen.getByRole("list", { name: "Open alerts" });
-    expect(within(list).getAllByRole("listitem").map((li) => li.getAttribute("aria-label"))).toEqual(["drn-0001 motor overheat", "drn-0001 low battery"]);
+    expect(within(list).getAllByRole("listitem", { name: /^drn-/ }).map((li) => li.getAttribute("aria-label"))).toEqual(["drn-0001 motor overheat", "drn-0001 low battery"]);
     expect(await axe(document.body)).toHaveNoViolations();
     // Acknowledge goes to the server.
     let acked = "";

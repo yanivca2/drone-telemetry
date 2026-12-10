@@ -627,7 +627,7 @@ At 10,000 drones and 1 Hz the server takes about 10,000 frames a second, and at 
 | Log storage | PostgreSQL, 2 h retention | ClickHouse or OpenSearch, with retention by severity and full-text search |
 | Live fan-out | A broker inside the server | A WebSocket gateway tier subscribing to per-drone topics |
 | Agent link | HTTP + gzip JSON, long-poll for commands | gRPC bidirectional streams with protobuf: fewer bytes and less CPU per frame |
-| Dashboard | A virtualised list of every drone, paged by the API | Server-side aggregation and search; the browser never holds 10,000 rows |
+| Dashboard | A table of every drone, 50 a page in the browser, loaded from the API in pages | Server-side aggregation and search; the browser never holds 10,000 rows |
 
 The schema carries over unchanged, and so do the contracts: every message has a version number (`"v": 1`), so drones, servers and dashboards can be upgraded one at a time.
 

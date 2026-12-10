@@ -41,7 +41,7 @@ test("a 30 s database outage shows the delayed-data banner, keeps live state, an
   const banner = page.getByRole("status", { name: "Server health" });
   // A drill before this one may have left the writer catching up.
   await expect(banner).toBeEmpty({ timeout: 60_000 });
-  await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 30_000 });
+  await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 30_000 });
   const started = serverStartedAt();
 
   const stoppedAt = Date.now();
@@ -67,7 +67,7 @@ test("a 30 s database outage shows the delayed-data banner, keeps live state, an
     await expect.poll(lastSeen, { timeout: 10_000 }).toBeGreaterThan(before);
     const summary = (await (await request.get(`${server}/api/fleet/summary`)).json()) as { online: number };
     expect(summary.online).toBeGreaterThan(0);
-    await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live");
+    await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live");
 
     await page.waitForTimeout(Math.max(0, outageMs - (Date.now() - stoppedAt)));
   } finally {

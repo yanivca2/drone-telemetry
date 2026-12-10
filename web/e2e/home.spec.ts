@@ -9,7 +9,7 @@ for (const theme of ["dark", "light"] as const) {
   test(`app shell and home page have no accessibility violations once live (${theme})`, async ({ page }) => {
     await page.goto("/");
 
-    await expect(page.getByRole("heading", { level: 1, name: "Fleet Dashboard" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Fleet" })).toBeVisible();
     await expect(page.locator("html")).toHaveClass(/\bdark\b/);
     const toggle = page.getByRole("button", { name: "Light theme" });
     await expect(toggle).toHaveAttribute("aria-pressed", "false");
@@ -19,7 +19,7 @@ for (const theme of ["dark", "light"] as const) {
     }
     await expect(page.locator("html")).toHaveClass(new RegExp(`\\b${theme}\\b`));
 
-    await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
+    await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 15_000 });
     await expect(page.getByRole("list", { name: "Log lines" }).getByRole("listitem").first()).toBeVisible({
       timeout: 30_000,
     });
@@ -46,10 +46,10 @@ test("drone ID search opens the drone's page", async ({ page }) => {
   await expect(page).toHaveURL(/\/drones\/drn-0042$/);
   await expect(page.getByRole("heading", { level: 1, name: "drn-0042" })).toBeVisible();
   // The app's one live socket stays connected across pages.
-  await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
+  await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 15_000 });
 
   await page.goBack();
-  await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
+  await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 15_000 });
 });
 
 // Phone, tablet and desktop widths: the top bar keeps every control on screen

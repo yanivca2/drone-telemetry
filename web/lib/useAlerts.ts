@@ -205,9 +205,10 @@ export function useAlerts(fadeMs: number = ALERT_FADE_MS) {
   // Acknowledgements on their way: shown as Acknowledged until the server answers.
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set());
   // A toast's Retry calls the latest acknowledge.
-  const retry = useRef<(alert: Alert) => Promise<void>>(async () => {});
-  const acknowledge = useCallback(
-    async (alert: Alert): Promise<void> => {
+  const retry = useRef<(alert: Alert) => Promise<boolean>>(async () => false);
+  /** Acknowledges one alert; true if the server took it. A refusal gets its toast here. */
+  const ack = useCallback(
+    async (alert: Alert): Promise<boolean> => {
       const id = alert.alert_id;
       setPending((p) => new Set(p).add(id));
       try {
@@ -217,6 +218,7 @@ export function useAlerts(fadeMs: number = ALERT_FADE_MS) {
           const have = old?.get(id);
           return old && have && replaces(acked, have) ? new Map(old).set(id, { ...have, ...acked }) : (old ?? new Map());
         });
+        return true;
       } catch (err) {
         if (err instanceof ApiError && err.status === 409) {
           toast("Already resolved", { description: `${alert.drone_id}: ${ruleLabel(alert.rule)}` });
@@ -227,6 +229,7 @@ export function useAlerts(fadeMs: number = ALERT_FADE_MS) {
             action: { label: "Retry", onClick: () => void retry.current(alert) },
           });
         }
+        return false;
       } finally {
         setPending((p) => {
           const next = new Set(p);
@@ -237,6 +240,24 @@ export function useAlerts(fadeMs: number = ALERT_FADE_MS) {
     },
     [qc],
   );
+  /** Acknowledges one alert, with a toast once the server has it. The API has no undo, so the toast offers none. */
+  const acknowledge = useCallback(
+    async (alert: Alert): Promise<boolean> => {
+      const ok = await ack(alert);
+      if (ok) toast("Alert acknowledged", { description: `${alert.drone_id} ${ruleLabel(alert.rule)}` });
+      return ok;
+    },
+    [ack],
+  );
+  /** Acknowledges several alerts at once, with one toast for those the server took; returns how many. */
+  const acknowledgeAll = useCallback(
+    async (alerts: readonly Alert[]): Promise<number> => {
+      const done = (await Promise.all(alerts.map(ack))).filter(Boolean).length;
+      if (done > 0) toast(done === 1 ? "Alert acknowledged" : `${done.toLocaleString("en-US")} alerts acknowledged`, { description: done === 1 ? `${alerts[0].drone_id} ${ruleLabel(alerts[0].rule)}` : undefined });
+      return done;
+    },
+    [ack],
+  );
   useEffect(() => {
     retry.current = acknowledge;
   }, [acknowledge]);
@@ -245,7 +266,7 @@ export function useAlerts(fadeMs: number = ALERT_FADE_MS) {
   const refetch = useCallback(() => void qc.invalidateQueries({ queryKey: alertKeys.open }), [qc]);
   const { refetch: refetchRulesQuery } = rules;
   const refetchRules = useCallback(() => void refetchRulesQuery(), [refetchRulesQuery]);
-  return { alerts, rules: rules.data, rulesError: rules.error, refetchRules, error: feed.error, refetch, pending, acknowledge, announcements };
+  return { alerts, rules: rules.data, rulesError: rules.error, refetchRules, error: feed.error, refetch, pending, acknowledge, acknowledgeAll, announcements };
 }
 
 /** A new alert, for a live region: its drone, and words to announce. */

@@ -26,6 +26,13 @@ vi.mock("next/navigation", () => ({
 // window.innerWidth (1024 px by default; test/viewport.ts changes it).
 Object.defineProperty(window, "matchMedia", { configurable: true, value: fakeMatchMedia });
 
+// jsdom has no pointer capture and no scrollIntoView; Radix's Select and
+// menus call them on the pointer events the tests send.
+Element.prototype.hasPointerCapture ??= () => false;
+Element.prototype.setPointerCapture ??= () => {};
+Element.prototype.releasePointerCapture ??= () => {};
+Element.prototype.scrollIntoView ??= () => {};
+
 // jsdom has no ResizeObserver; the virtualised lists only need it to exist.
 globalThis.ResizeObserver ??= class {
   observe() {}

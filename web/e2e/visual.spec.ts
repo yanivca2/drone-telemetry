@@ -133,7 +133,7 @@ for (const { name, width, height } of widths) {
       await expect(page).toHaveTitle("Fleet Dashboard · Drone Fleet");
       await expect(page.getByRole("region", { name: "Fleet summary" })).toContainText("1,010");
       await expect(page.getByRole("link", { name: "drn-9002" })).toBeVisible();
-      await expect(page.getByRole("list", { name: "Open alerts" }).getByRole("listitem")).toHaveCount(3);
+      await expect(page.getByRole("list", { name: "Open alerts" }).getByRole("listitem", { name: /^drn-/ })).toHaveCount(3);
       await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live");
       expect((await axeScan(page).analyze()).violations).toEqual([]);
       await expect(page).toHaveScreenshot(`fleet-${name}.png`, {
@@ -148,7 +148,7 @@ for (const { name, width, height } of widths) {
       await page.goto("/drones/drn-0007");
       await expect(page).toHaveTitle("drn-0007 · Drone Fleet");
       await expect(page.getByRole("heading", { name: "drn-0007", level: 1 })).toBeVisible();
-      await expect(page.getByRole("list", { name: "Open alerts" }).getByRole("listitem")).toHaveCount(2);
+      await expect(page.getByRole("list", { name: "Open alerts" }).getByRole("listitem", { name: /^drn-/ })).toHaveCount(2);
       await expect(page.getByText("already charging at base")).toBeVisible();
       await expect(page.locator("figure .recharts-surface")).toBeVisible();
       expect((await axeScan(page).analyze()).violations).toEqual([]);

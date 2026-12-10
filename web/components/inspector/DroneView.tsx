@@ -2,13 +2,13 @@
 
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 
 import { AlertFeedView } from "@/components/fleet/AlertFeed";
 import { LogsPanel } from "@/components/logs/LogsPanel";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { type Alert, ApiError } from "@/lib/api";
+import { ApiError } from "@/lib/api";
 import { ALERT_FADE_MS } from "@/lib/config";
 import { useAlerts } from "@/lib/useAlerts";
 import { useDroneFrame, useDroneSnapshot, useDroneState } from "@/lib/useDrone";
@@ -30,10 +30,8 @@ export function DroneView({ droneId }: { droneId: string }) {
   const snapshot = useDroneSnapshot(droneId);
   const live = useDroneFrame(droneId);
   const feed = useAlerts(ALERT_FADE_MS);
-  const { acknowledge } = feed;
   const alerts = useMemo(() => feed.alerts?.filter((a) => a.drone_id === droneId), [feed.alerts, droneId]);
   const announcements = useMemo(() => feed.announcements.filter((a) => a.droneId === droneId), [feed.announcements, droneId]);
-  const onAcknowledge = useCallback((a: Alert) => void acknowledge(a), [acknowledge]);
   const back = (
     <Link href="/" className="w-fit text-sm underline underline-offset-4">
       Back to the fleet
@@ -85,7 +83,8 @@ export function DroneView({ droneId }: { droneId: string }) {
             error={feed.error}
             onRetry={feed.refetch}
             pending={feed.pending}
-            onAcknowledge={onAcknowledge}
+            onAcknowledge={feed.acknowledge}
+            onAcknowledgeAll={feed.acknowledgeAll}
             announcements={announcements}
             fadeMs={ALERT_FADE_MS}
           />

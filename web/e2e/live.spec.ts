@@ -9,7 +9,7 @@ test("dashboard shows kernel log lines arriving from the simulated drones", asyn
   const recorded = await recordLogLines(page, /drn-\d+kernel/);
   await page.goto("/");
 
-  await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
+  await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 15_000 });
   await expect.poll(async () => (await recorded()).length, { message: "a kernel line", timeout: 30_000 }).toBeGreaterThan(0);
 });
 
@@ -20,7 +20,7 @@ test("dashboard shows kernel log lines arriving from the simulated drones", asyn
 // cards, it leaves out late frames the server classes as history.
 test("drn-0001's telemetry follows the drone model, one frame a second", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
+  await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 15_000 });
   const apiUrl = process.env.API_URL ?? "http://localhost:8080";
   const frames = await page.evaluate(async (wsUrl) => {
     const got: { timestamp: string; battery_pct: number; status: string; class: string; location: { lat: number; lon: number } }[] = [];

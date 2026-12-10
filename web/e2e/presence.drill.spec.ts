@@ -17,7 +17,7 @@ test(`${drone} goes Offline when killed and comes back Online when revived`, asy
     expect((await request.post(`${control}/control/drones/${drone}/kill`)).ok()).toBe(true);
     // OFFLINE_AFTER (10 s) + one sweep, then a delta within 250 ms.
     await expect(row).toContainText("Offline", { timeout: 15_000 });
-    await expect(page.getByRole("region", { name: "Fleet summary" }).getByText("Offline").locator("+ dd")).not.toHaveText("0");
+    await expect(page.getByRole("region", { name: "Fleet summary" }).getByRole("button", { name: /^Offline/ })).not.toHaveText(/^Offline0$/);
   } finally {
     await request.post(`${control}/control/drones/${drone}/revive`);
   }

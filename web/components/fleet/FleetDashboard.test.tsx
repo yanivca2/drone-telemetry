@@ -27,9 +27,9 @@ describe("FleetDashboard", () => {
   test("shows the counts and every drone from the snapshot", async () => {
     renderWithShell(<FleetDashboard />);
     expect(await screen.findByText("drn-0001")).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Total3Online1Offline1Open alerts00 unacknowledged");
+    await waitFor(() => expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Online1/ 3Offline1Open alerts0Low battery (< 20 %)1"));
     expect(rowIds()).toEqual(["drn-0001", "drn-0002", "drn-0003"]);
-    expect(screen.getByRole("heading", { name: /Drones/ })).toHaveTextContent("3 shown");
+    expect(screen.getByText("3 of 3")).toBeInTheDocument();
   });
 
   test("shows the alert feed beside the drone list", async () => {
@@ -38,50 +38,69 @@ describe("FleetDashboard", () => {
     expect(await screen.findByText("No open alerts")).toBeInTheDocument();
   });
 
-  test("acknowledges an alert from the feed", async () => {
+  test("acknowledges an alert from the feed, and the table shows each drone's alert type", async () => {
     let acked = "";
     msw.use(
       http.get(`${API_URL}/api/alerts`, () => HttpResponse.json({ alerts: [alert("6f1c1f5e-0000-4000-8000-0000000000a1")], next_cursor: null })),
+      http.get(`${API_URL}/api/drones`, () => HttpResponse.json({ drones: [{ ...testDrones[0], open_alerts: 1, worst_severity: "CRITICAL" }, testDrones[1]], next_cursor: null })),
       http.post(`${API_URL}/api/alerts/:id/ack`, ({ params }) => {
         acked = String(params.id);
         return HttpResponse.json(alert(acked, { status: "ACKNOWLEDGED", acknowledged_at: "2026-12-09T10:05:00Z", version: "2026-12-09T10:05:00Z" }));
       }),
     );
     renderWithShell(<FleetDashboard />);
+    const row = (await within(await screen.findByRole("table", { name: "Drones" })).findByRole("link", { name: "drn-0001" })).closest("tr")!;
+    await waitFor(() => expect(row).toHaveTextContent("Overheat"));
+    await waitFor(() => expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Open alerts01 critical · 0 warning"));
     await userEvent.click(await screen.findByRole("button", { name: "Acknowledge drn-0001 motor overheat" }));
     await waitFor(() => expect(acked).toBe("6f1c1f5e-0000-4000-8000-0000000000a1"));
   });
 
-  test("applies the filters in the URL", async () => {
-    location.searchParams = new URLSearchParams("status=offline,unknown&q=0003");
+  test("applies the filters in the URL: the table shows the drones, the badge the filter, the card is pressed", async () => {
+    location.searchParams = new URLSearchParams("status=offline&q=0002");
     renderWithShell(<FleetDashboard />);
-    await screen.findByText("drn-0003");
-    expect(rowIds()).toEqual(["drn-0003"]);
-    expect(screen.getByRole("button", { name: "Offline" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("button", { name: "Online" })).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByRole("searchbox", { name: "Filter by drone ID" })).toHaveValue("0003");
+    await screen.findByText("drn-0002");
+    expect(rowIds()).toEqual(["drn-0002"]);
+    expect(screen.getByRole("button", { name: /^Offline/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /^Online/ })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByRole("button", { name: "Clear filter: Offline" })).toBeInTheDocument();
+    expect(screen.getByRole("searchbox", { name: "Filter by drone ID" })).toHaveValue("0002");
+    expect(screen.getByText("1 of 3")).toBeInTheDocument();
   });
 
   test("says when the filters match nothing", async () => {
     location.searchParams = new URLSearchParams("has_alert=true");
     renderWithShell(<FleetDashboard />);
     expect(await screen.findByText("No drones match.")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Has alert" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /^Open alerts/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("Filtering")).toBeInTheDocument();
   });
 
-  test("filter controls write the URL, keeping its other parts", async () => {
+  test("the KPI cards filter the table and write the URL, keeping its other parts; a badge clears a filter", async () => {
     const user = userEvent.setup();
     location.pathname = "/";
-    location.searchParams = new URLSearchParams("status=online&other=1");
-    renderWithShell(<FleetDashboard />);
+    location.searchParams = new URLSearchParams("other=1");
+    const { rerender } = renderWithShell(<FleetDashboard />);
     await screen.findByText("drn-0001");
 
-    await user.click(screen.getByRole("button", { name: "Offline" }));
-    expect(router.replace).toHaveBeenLastCalledWith("/?status=online%2Coffline&other=1", { scroll: false });
-    await user.click(screen.getByRole("button", { name: "Online" }));
+    await user.click(screen.getByRole("button", { name: /^Offline/ }));
+    expect(router.replace).toHaveBeenLastCalledWith("/?other=1&status=offline", { scroll: false });
+    location.searchParams = new URLSearchParams("other=1&status=offline");
+    rerender(<FleetDashboard />);
+    expect(rowIds()).toEqual(["drn-0002"]);
+    await user.click(screen.getByRole("button", { name: /^Online/ })); // the other status card replaces it
+    expect(router.replace).toHaveBeenLastCalledWith("/?other=1&status=online", { scroll: false });
+    await user.click(screen.getByRole("button", { name: /^Offline/ })); // pressed again: off
     expect(router.replace).toHaveBeenLastCalledWith("/?other=1", { scroll: false });
-    await user.click(screen.getByRole("button", { name: "Has alert" }));
-    expect(router.replace).toHaveBeenLastCalledWith("/?status=online&other=1&has_alert=true", { scroll: false });
+    await user.click(screen.getByRole("button", { name: /^Open alerts/ }));
+    expect(router.replace).toHaveBeenLastCalledWith("/?other=1&status=offline&has_alert=true", { scroll: false });
+    await user.click(screen.getByRole("button", { name: /^Low battery/ }));
+    expect(router.replace).toHaveBeenLastCalledWith("/?other=1&status=offline&low_battery=true", { scroll: false });
+    location.searchParams = new URLSearchParams("other=1&status=offline&low_battery=true");
+    rerender(<FleetDashboard />);
+    expect(rowIds()).toEqual(["drn-0002"]); // offline, at 12 %
+    await user.click(screen.getByRole("button", { name: "Clear filter: Low battery" }));
+    expect(router.replace).toHaveBeenLastCalledWith("/?other=1&status=offline", { scroll: false });
   });
 
   test("the ID filter keeps every keystroke and writes the URL once typing pauses", async () => {
@@ -123,7 +142,7 @@ describe("FleetDashboard", () => {
     location.searchParams = new URLSearchParams("status=unknown");
     renderWithShell(<FleetDashboard />);
     await screen.findByText("drn-0003");
-    await user.click(screen.getByRole("button", { name: "Unknown" }));
+    await user.click(screen.getByRole("button", { name: "Clear filter: Unknown" }));
     expect(router.replace).toHaveBeenLastCalledWith("/", { scroll: false });
   });
 
@@ -170,15 +189,15 @@ describe("FleetDashboard", () => {
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("Could not load the fleet counts: Summary down");
       expect(await screen.findByText("drn-0001")).toBeInTheDocument(); // the drones loaded: no drones error
-      expect(within(screen.getByRole("region", { name: "Fleet summary" })).getAllByText("—")).toHaveLength(4);
+      expect(within(screen.getByRole("region", { name: "Fleet summary" })).getAllByText("—")).toHaveLength(3); // the low-battery count comes from the drones
       down = false;
       await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(within(alert).getByRole("button", { name: "Retry" }));
       // The error gives way to the tiles' skeletons while they load again.
       await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
-      expect(within(screen.getByRole("region", { name: "Fleet summary" })).getAllByText("Loading")).toHaveLength(4);
+      expect(within(screen.getByRole("region", { name: "Fleet summary" })).getAllByText("Loading")).toHaveLength(3);
       release();
       await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
-      expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Total3");
+      expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Online1/ 3");
     } finally {
       vi.useRealTimers();
     }
@@ -187,7 +206,7 @@ describe("FleetDashboard", () => {
   test("has no accessibility violations", async () => {
     renderWithShell(<FleetDashboard />);
     await screen.findByText("drn-0001");
-    await waitFor(() => expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Total3"));
+    await waitFor(() => expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Online1/ 3"));
     expect(await axe(document.body)).toHaveNoViolations();
   });
 });

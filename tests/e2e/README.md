@@ -72,7 +72,7 @@ Pick by what the change touches:
 | The WebSocket broker or the logs stream | `DRILLS="smoke" SPECS="live logstorm"` (`QUICK=1` for a 30 s storm) |
 | Metrics (`/metrics`), or a count a metric reads | `DRILLS="metrics"` |
 | The REST API | `SPECS="fleet home"`, plus the drill for the feature behind the endpoint |
-| The Fleet Dashboard, the drone list or filters | `SPECS="fleet"` |
+| The Fleet Dashboard, the KPI cards, the drone table or its filters | `SPECS="fleet"` |
 | The app shell, top bar, themes or drone search | `SPECS="home"` |
 | The Drone Inspector: header, cards, chart, alerts, layout, not-found | `SPECS="inspector"` (plus `DRILLS="commands"` for the command panel) |
 | The live log view | `SPECS="live logstorm kernel-restart"` |

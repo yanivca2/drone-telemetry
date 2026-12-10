@@ -1,47 +1,107 @@
 "use client";
 
-import { Skeleton } from "@/components/ui/skeleton";
-import type { FleetSummary } from "@/lib/api";
-import { cn } from "@/lib/utils";
+import { useMemo } from "react";
 
-const tiles = [
-  { key: "total", label: "Total", className: "" },
-  { key: "online", label: "Online", className: "text-status-nominal" },
-  { key: "offline", label: "Offline", className: "text-status-offline" },
-  { key: "open_alerts", label: "Open alerts", className: "text-status-critical" },
-] as const;
+import { KpiFilterCard } from "@/components/common/KpiFilterCard";
+import { Progress } from "@/components/ui/progress";
+import type { AlertRule, DroneState, FleetSummary } from "@/lib/api";
+import { ALERT_AGE_WARN_MS } from "@/lib/config";
+import { DEFAULT_LOW_BATTERY_PCT, type FleetFilters, isLowBattery } from "@/lib/fleetFilters";
+import { thresholdsFor } from "@/lib/thresholds";
+import type { FeedAlert } from "@/lib/useAlerts";
+import { useNow } from "@/lib/useNow";
+
+const n = (x: number) => x.toLocaleString("en-US");
 
 /**
- * The fleet's counts: one row on wide screens, a 2 × 2 grid on phones. The
- * open alerts tile also says how many of them nobody has acknowledged yet.
- * Until the counts load the tiles pulse; if they could not be loaded, they
- * show a dash (the dashboard says why above them).
+ * The fleet's counts as four cards that filter the drone table: Online,
+ * Offline, Open alerts and Low battery. Until the counts load the cards
+ * pulse; if they could not be loaded, they show a dash (the dashboard says
+ * why above them). The alert breakdown and the unacknowledged count come
+ * from the alert feed, the low-battery count from the drones themselves;
+ * both wait for their data.
  */
-export function SummaryTiles({ summary, failed = false }: { summary: FleetSummary | undefined; failed?: boolean }) {
+export function SummaryTiles({
+  summary,
+  failed = false,
+  drones,
+  alerts,
+  rules,
+  filters,
+  onFilter,
+  ageWarnMs = ALERT_AGE_WARN_MS,
+}: {
+  summary: FleetSummary | undefined;
+  failed?: boolean;
+  drones: Iterable<DroneState> | undefined;
+  /** The alert feed's alerts; undefined while they load. */
+  alerts: readonly FeedAlert[] | undefined;
+  rules: AlertRule[] | undefined;
+  filters: FleetFilters;
+  /** Replaces the filters the cards own (status, has alert, low battery); the ID text stays. */
+  onFilter: (change: Partial<FleetFilters>) => void;
+  ageWarnMs?: number;
+}) {
+  const now = useNow();
+  const lowPct = thresholdsFor(rules, "battery_pct").warning?.value ?? DEFAULT_LOW_BATTERY_PCT;
+  const low = useMemo(() => {
+    if (!drones) return undefined;
+    let count = 0;
+    for (const d of drones) if (isLowBattery(d, lowPct)) count++;
+    return count;
+  }, [drones, lowPct]);
+  const open = alerts?.filter((a) => a.status !== "RESOLVED");
+  const critical = open?.filter((a) => a.severity === "CRITICAL").length ?? 0;
+  const warning = (open?.length ?? 0) - critical;
+  const late = open?.filter((a) => a.status === "ACTIVE" && now - Date.parse(a.opened_at) > ageWarnMs).length ?? 0;
+  const minutes = Math.round(ageWarnMs / 60_000);
+
+  const onlyStatus = (s: DroneState["status"]) => filters.status.size === 1 && filters.status.has(s);
+  const toggleStatus = (s: DroneState["status"]) => onFilter({ status: onlyStatus(s) ? new Set() : new Set([s]) });
+  const loading = !summary && !failed;
+  const count = (key: "online" | "offline" | "open_alerts") => (summary ? n(summary[key]) : undefined);
+
   return (
-    <section aria-label="Fleet summary">
-      <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {tiles.map(({ key, label, className }) => (
-          <div key={key} className="rounded-lg border bg-card p-4 text-card-foreground">
-            <dt className="text-sm text-muted-foreground">{label}</dt>
-            {summary ? (
-              <dd className={cn("text-3xl font-semibold tabular-nums", summary[key] > 0 && className)}>{summary[key].toLocaleString("en-US")}</dd>
-            ) : failed ? (
-              <dd className="text-3xl font-semibold text-muted-foreground">—</dd>
-            ) : (
-              <dd aria-busy="true">
-                <span className="sr-only">Loading</span>
-                <Skeleton className="mt-1 h-8 w-20" />
-              </dd>
-            )}
-            {key === "open_alerts" && summary && (
-              <dd className="text-sm text-muted-foreground tabular-nums">
-                {summary.unacknowledged_alerts.toLocaleString("en-US")} unacknowledged
-              </dd>
-            )}
-          </div>
-        ))}
-      </dl>
+    <section aria-label="Fleet summary" className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
+      <KpiFilterCard
+        label="Online"
+        value={count("online")}
+        tone={summary && summary.online > 0 ? "nominal" : undefined}
+        aside={summary && `/ ${n(summary.total)}`}
+        footer={
+          summary &&
+          summary.total > 0 && (
+            <Progress
+              value={Math.round((100 * summary.online) / summary.total)}
+              aria-valuenow={Math.round((100 * summary.online) / summary.total)}
+              aria-label="Share of the fleet online"
+              className="hidden h-1 bg-muted sm:block [&>[data-slot=progress-indicator]]:bg-status-nominal"
+            />
+          )
+        }
+        pressed={onlyStatus("ONLINE")}
+        onClick={() => toggleStatus("ONLINE")}
+        loading={loading}
+      />
+      <KpiFilterCard label="Offline" value={count("offline")} pressed={onlyStatus("OFFLINE")} onClick={() => toggleStatus("OFFLINE")} loading={loading} />
+      <KpiFilterCard
+        label="Open alerts"
+        value={count("open_alerts")}
+        tone={summary && summary.open_alerts > 0 ? "critical" : undefined}
+        aside={open && open.length > 0 && <span className="hidden sm:inline">{`${n(critical)} critical · ${n(warning)} warning`}</span>}
+        footer={late > 0 && <span className="text-xs text-status-critical tabular-nums">{`${n(late)} unacknowledged > ${minutes} min`}</span>}
+        pressed={filters.hasAlert}
+        onClick={() => onFilter({ hasAlert: !filters.hasAlert })}
+        loading={loading}
+      />
+      <KpiFilterCard
+        label={`Low battery (< ${lowPct} %)`}
+        value={low === undefined ? undefined : n(low)}
+        tone={low ? "warning" : undefined}
+        pressed={filters.lowBattery}
+        onClick={() => onFilter({ lowBattery: !filters.lowBattery })}
+        loading={drones === undefined && !failed}
+      />
     </section>
   );
 }

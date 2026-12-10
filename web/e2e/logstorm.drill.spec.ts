@@ -198,7 +198,7 @@ test("the live log view stays responsive with flat memory through a log storm", 
   };
 
   await page.goto("/");
-  await expect(page.getByRole("status", { name: "Connection" })).toHaveText("Live", { timeout: 15_000 });
+  await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 15_000 });
   await expect(page.getByRole("list", { name: "Log lines" }).getByRole("listitem").first()).toBeVisible({ timeout: 30_000 });
   /** Storms every storm drone; a refused burst fails the drill. */
   const storm = async () => {

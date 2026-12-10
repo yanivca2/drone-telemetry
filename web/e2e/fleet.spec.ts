@@ -5,68 +5,68 @@ import { axeScan } from "./axe";
 // Needs the whole stack (make up) with its simulated fleet (DRONE_COUNT,
 // 1,000 by default).
 const table = (page: import("@playwright/test").Page) => page.getByRole("table", { name: "Drones" });
-// The list's first row: drones with alerts sort first, so which drone it is
+// The table's first row: drones with alerts sort first, so which drone it is
 // depends on the live fleet.
 const firstRow = (page: import("@playwright/test").Page) => table(page).getByRole("link").first();
+/** A KPI card's count: its first number. */
+const count = async (page: import("@playwright/test").Page, card: RegExp) => {
+  const text = (await page.getByRole("region", { name: "Fleet summary" }).getByRole("button", { name: card }).textContent()) ?? "";
+  return Number(/(\d[\d,]*)/.exec(text.replace(/^[^\d—]*/, ""))?.[1].replace(/,/g, "") ?? NaN);
+};
 
-test("the Fleet Dashboard counts the fleet and lists every drone", async ({ page }) => {
+test("the Fleet Dashboard counts the fleet and lists every drone, 50 a page", async ({ page }) => {
   await page.goto("/");
-  const tiles = page.getByRole("region", { name: "Fleet summary" });
-  await expect(tiles.getByText("Total").locator("+ dd")).not.toHaveText("—", { timeout: 15_000 });
-  const total = Number((await tiles.getByText("Total").locator("+ dd").textContent())?.replace(/,/g, ""));
+  const online = page.getByRole("region", { name: "Fleet summary" }).getByRole("button", { name: /^Online/ });
+  await expect(online).toContainText("/", { timeout: 15_000 }); // "992 / 1,010"
+  const total = Number(/\/ ([\d,]+)/.exec((await online.textContent()) ?? "")?.[1].replace(/,/g, ""));
   expect(total).toBeGreaterThan(0);
   // The live fleet comes online within a few seconds.
-  await expect.poll(async () => Number((await tiles.getByText("Online").locator("+ dd").textContent())?.replace(/,/g, "")), { timeout: 30_000 }).toBeGreaterThan(0);
+  await expect.poll(() => count(page, /^Online/), { timeout: 30_000 }).toBeGreaterThan(0);
   await expect(firstRow(page)).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByRole("heading", { name: /Drones/ })).toContainText(`${total.toLocaleString("en-US")} shown`);
+  await expect(page.getByText(`${total.toLocaleString("en-US")} of ${total.toLocaleString("en-US")}`)).toBeVisible();
+  // A page of 50 rows, and the pager walks the rest: the last page ends at the total.
+  expect(Number(await table(page).getAttribute("aria-rowcount")) - 1).toBe(total);
+  await expect(table(page).getByRole("row")).toHaveCount(51);
+  await expect(page.getByText(`1–50 of ${total.toLocaleString("en-US")}`)).toBeVisible();
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByText(`51–100 of ${total.toLocaleString("en-US")}`)).toBeVisible();
+  await expect(table(page).getByRole("row").nth(1)).toHaveAttribute("aria-rowindex", "52");
 });
 
-test("1,000 rows scroll to the end with only the visible ones in the DOM", async ({ page }) => {
-  await page.goto("/");
-  await expect(firstRow(page)).toBeVisible({ timeout: 15_000 });
-  const count = Number(await table(page).getAttribute("aria-rowcount")) - 1;
-  expect(count).toBeGreaterThanOrEqual(1000);
-
-  const scroller = page.getByRole("rowgroup", { name: "Drone rows, scrollable" });
-  // Scroll down in steps, as a user would, and time the frames meanwhile.
-  const longest = await scroller.evaluate(async (el) => {
-    let last = performance.now();
-    let worst = 0;
-    let running = true;
-    const tick = (t: number) => {
-      worst = Math.max(worst, t - last);
-      last = t;
-      if (running) requestAnimationFrame(tick);
-    };
-    requestAnimationFrame(tick);
-    for (let y = 0; y <= el.scrollHeight; y += el.clientHeight / 2) {
-      el.scrollTop = y;
-      await new Promise((r) => requestAnimationFrame(r));
-    }
-    running = false;
-    return worst;
-  });
-  // The list's last row is on screen (the order is the list's own).
-  await expect(table(page).locator(`[aria-rowindex="${count + 1}"]`)).toBeVisible();
-  const rows = await table(page).getByRole("row").count();
-  expect(rows).toBeLessThan(60); // only the visible rows, not 1,000
-  expect(longest, "the longest frame while scrolling (ms)").toBeLessThan(200);
-});
-
-test("filters live in the URL and a row opens the drone", async ({ page }) => {
+test("the KPI cards filter the table, the filter lives in the URL, and a row opens the drone", async ({ page }) => {
   await page.goto("/?q=drn-000");
   await expect(table(page).getByRole("link")).toHaveCount(9, { timeout: 15_000 }); // drn-0001 … drn-0009
   await expect(table(page).getByRole("row").filter({ hasText: "drn-0003" })).toContainText("Online", { timeout: 30_000 });
-  await page.getByRole("button", { name: "Online" }).click();
+  const onlineCard = page.getByRole("region", { name: "Fleet summary" }).getByRole("button", { name: /^Online/ });
+  await onlineCard.click();
   await expect(page).toHaveURL(/status=online/);
   await expect(page).toHaveURL(/q=drn-000/);
+  await expect(onlineCard).toHaveAttribute("aria-pressed", "true");
+  await expect(onlineCard).toContainText("Filtering");
 
   await page.reload(); // the view comes back as it was
-  await expect(page.getByRole("button", { name: "Online" })).toHaveAttribute("aria-pressed", "true");
+  await expect(onlineCard).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("searchbox", { name: "Filter by drone ID" })).toHaveValue("drn-000");
+  // The filter's badge clears it.
+  await page.getByRole("button", { name: "Clear filter: Online" }).click();
+  await expect(page).not.toHaveURL(/status=online/);
+  await expect(onlineCard).toHaveAttribute("aria-pressed", "false");
 
   await table(page).getByRole("row").filter({ hasText: "drn-0003" }).getByText(/Online|Offline|Unknown/).click();
   await expect(page).toHaveURL(/\/drones\/drn-0003$/);
+});
+
+test("the Motor °C header sorts the table, and the Alert column names each drone's alert", async ({ page }) => {
+  await page.goto("/");
+  await expect(firstRow(page)).toBeVisible({ timeout: 15_000 });
+  // The seed opens alerts: the first rows carry an alert type, not a count.
+  await expect(table(page).getByRole("row").nth(1).getByText(/Overheat|Low battery|Weak signal/)).toBeVisible({ timeout: 30_000 });
+  await page.getByRole("columnheader", { name: /Motor °C/ }).getByRole("button").click();
+  await expect(page.getByRole("columnheader", { name: /Motor °C/ })).toHaveAttribute("aria-sort", "descending");
+  const temps = await table(page).getByRole("row").locator("td:nth-of-type(3)").allTextContents();
+  const values = temps.map((t) => Number(t.replace(/[^\d.]/g, ""))).filter((v) => !Number.isNaN(v));
+  expect(values.length).toBeGreaterThan(10);
+  for (let i = 1; i < values.length; i++) expect(values[i]).toBeLessThanOrEqual(values[i - 1]);
 });
 
 test("the ID filter keeps fast typing and follows it in the URL", async ({ page }) => {
