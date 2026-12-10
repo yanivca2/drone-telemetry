@@ -657,7 +657,12 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   The Compose services and the single command, what was prioritised and what was left out (authentication, high availability, disk spooling on drones), and the path to 10,000+ drones. Include the load-test results from E13.4, and explain `C_KERNEL_DRONES` with the simulator's resource use when every drone runs the C generator (E5.8). Among the trade-offs, record the clock assumption (drone clocks are roughly right, and keep running across a reboot) and its guard: items more than `CLOCK_SKEW_MAX` ahead of the server or older than `TELEMETRY_RETENTION` are dropped and counted by reason, with a CRITICAL server log naming the reason at most once per drone per `CLOCK_SKEW_LOG_INTERVAL`, so a reset clock is a visible error rather than a silently frozen state.
 
   *Done when:* the brief's five README requirements each have a section. *Commit:* `docs: containers, trade-offs and scaling`
-- [ ] **E14.5 Final check and release**
+- [ ] **E14.5 Component READMEs**
+
+  A short README in each component folder (`kernel/`, `agent/`, `simulator/`, `cmd/`, `internal/`, `web/`, `deploy/`, `tests/`): what the component does, how to build, run and test it on its own, its settings, and links to the design doc sections and tests that cover it. Keep the root README as the entry point and link each component README from it.
+
+  *Done when:* every component folder has a README, every link in them resolves, and the root README links to each one. *Commit:* `docs: add component READMEs`
+- [ ] **E14.6 Final check and release**
 
   On a clean machine or fresh clone: `make demo`, `make test`, `make e2e`. Walk through the requirement coverage table below and tick every row. Tag `v1.0` and send the repository link.
 
@@ -667,7 +672,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 ## Requirement coverage
 
-Every requirement in the assignment maps to the tasks that deliver it. Tick a row in E14.5 once you have seen it working in the final build.
+Every requirement in the assignment maps to the tasks that deliver it. Tick a row in E14.6 once you have seen it working in the final build.
 
 **Edge agent (brief section 2A)**
 

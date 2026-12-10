@@ -19,7 +19,7 @@
 - In the SAME commit, change that task's `- [ ]` to `- [x]` in `docs/IMPLEMENTATION_PLAN.md`.
 - Use the commit message the task suggests (Conventional Commits).
 - When an epic's last task is done, run its "Epic done when" check and report the result.
-- The "Requirement coverage" checklist at the end of the plan is ticked only during task E14.5.
+- The "Requirement coverage" checklist at the end of the plan is ticked only during task E14.6.
 - Every limit or timeout the design docs mention is an environment variable with the documented default. Never hard-code them.
 - If a design doc is unclear or conflicts with the plan, stop and ask me. Don't guess.
 - Stop after one task and summarise what changed, so I can review it before the next one.
