@@ -106,7 +106,7 @@ test("on a wide screen the chart sits beside the alerts; on a phone they stack i
   // The alerts come first, the chart under them, both the full width.
   await expect.poll(async () => ((await chart.boundingBox())!.y > (await alerts.boundingBox())!.y ? "stacked" : "beside")).toBe("stacked");
   [c, a] = await beside();
-  expect(Math.abs(a.x - c.x)).toBeLessThan(2);
+  expect(Math.abs(a.x - c.x)).toBeLessThanOrEqual(4); // each in its own card, both the full width
   const rtb = page.getByRole("button", { name: "Return to base" });
   await expect(rtb).toBeInViewport();
   expect((await rtb.boundingBox())!.height).toBeGreaterThanOrEqual(44);

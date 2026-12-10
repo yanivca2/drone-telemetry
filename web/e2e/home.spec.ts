@@ -78,7 +78,12 @@ for (const width of [375, 768, 1440]) {
       page.getByRole("button", { name: "Light theme" }),
     ]) {
       await expect(control).toBeInViewport();
-      if (width < 768) expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(control === page.getByRole("status", { name: "Connection" }) ? 0 : 28);
+    }
+    // On a phone every button in the bar is a 44 px tap target.
+    if (width < 768) {
+      for (const button of [page.getByRole("button", { name: "Search drones" }), page.getByRole("button", { name: "Light theme" })]) {
+        expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      }
     }
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(0);

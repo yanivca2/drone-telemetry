@@ -2,6 +2,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { toast } from "sonner";
 
 import { ApiError, type Command, type CommandRequest, api } from "./api";
 import { useLiveStream } from "./liveSocket";
@@ -9,6 +10,12 @@ import { type CommandEvent, isCommand } from "./messages";
 
 /** How many of a drone's commands the panel lists. */
 export const COMMAND_LIMIT = 20;
+
+/** A command as words: "Return to base", "Set reporting interval to 5 s". */
+export function describeCommand(request: CommandRequest): string {
+  if (request.type === "RETURN_TO_BASE") return "Return to base";
+  return `Set reporting interval to ${(request.params?.interval_ms ?? 0) / 1000} s`;
+}
 
 /** A double click within this many milliseconds sends nothing new. */
 const DOUBLE_CLICK_MS = 500;
@@ -79,8 +86,9 @@ const sameRequest = (a: CommandRequest, b: CommandRequest) =>
  * the commands sent from here, shown as soon as they are clicked, whether
  * or not the list has loaded (web dashboard design, "Command panel and
  * async UX"). A click never waits on the drone: its row shows Sending, then
- * follows the server; a failed send shows Not sent, and its retry reuses
- * the Idempotency-Key.
+ * follows the server, with a toast once the server has taken it; a failed
+ * send shows Not sent, with a toast, and its retry reuses the
+ * Idempotency-Key.
  */
 export function useCommands(droneId: string) {
   const qc = useQueryClient();
@@ -133,6 +141,7 @@ export function useCommands(droneId: string) {
     async (local: LocalCommand) => {
       try {
         const command = await api.sendCommand(droneId, local.request, local.key);
+        toast("Command sent", { description: `${describeCommand(local.request)} · ${droneId}` });
         sentAt.current.set(command.command_id, local.at);
         const key = commandKeys.drone(droneId);
         if (qc.getQueryData(key) === undefined) {
@@ -145,6 +154,7 @@ export function useCommands(droneId: string) {
         update(local.key, () => undefined);
       } catch (err) {
         const error = (err as Error).message; // fetch and the client throw only Errors
+        toast.error("Command not sent", { description: `${describeCommand(local.request)} · ${droneId}: ${error}` });
         // A refusal of the request itself (400, 404) stays one on retry.
         const retryable = !(err instanceof ApiError) || err.status >= 500;
         update(local.key, (l) => ({ ...l, state: "not-sent", error, retryable }));

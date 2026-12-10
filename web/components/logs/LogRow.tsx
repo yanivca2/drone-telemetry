@@ -20,7 +20,7 @@ const levelView: Record<LogEntry["level"], { row?: string; meta: string; level: 
   ERROR: { meta: "text-muted-foreground", level: "text-status-critical font-semibold", message: "text-status-critical" },
   CRITICAL: {
     row: "bg-status-critical/10 shadow-[inset_3px_0_0_var(--status-critical)]",
-    meta: "text-status-critical/80",
+    meta: "text-status-critical",
     level: "text-status-critical font-semibold",
     message: "text-status-critical font-medium",
   },

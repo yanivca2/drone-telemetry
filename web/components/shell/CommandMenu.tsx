@@ -71,7 +71,7 @@ export function CommandMenu() {
       <Button variant="outline" aria-keyshortcuts="Meta+K Control+K" onClick={() => setOpen(true)} className="hidden h-9 w-[300px] justify-start gap-2 px-2.5 font-normal text-muted-foreground md:inline-flex">
         <Search aria-hidden="true" className="size-[15px]" />
         <span className="flex-1 text-left">Search drones…</span>
-        <Kbd>⌘K</Kbd>
+        <Kbd className="text-foreground/70">⌘K</Kbd>
       </Button>
       <Button variant="ghost" size="icon" aria-label="Search drones" onClick={() => setOpen(true)} className="size-11 md:hidden">
         <Search aria-hidden="true" className="size-[18px]" />
@@ -144,7 +144,7 @@ function MenuBody({ onClose }: { onClose: () => void }) {
           onKeyDown={onKeyDown}
           className="h-full min-w-0 flex-1 bg-transparent font-mono text-[15px] outline-none placeholder:font-sans placeholder:text-muted-foreground"
         />
-        <Kbd>esc</Kbd>
+        <Kbd className="text-foreground/70">esc</Kbd>
       </div>
       <div id={listId} role="listbox" aria-label="Results" className="max-h-[60vh] overflow-y-auto p-1.5">
         {!list && <p className="px-2.5 py-2 text-sm text-muted-foreground">Loading drones…</p>}
@@ -194,7 +194,7 @@ function MenuBody({ onClose }: { onClose: () => void }) {
             </div>
           ))}
       </div>
-      <div className="flex gap-4 border-t px-4 py-2.5 text-xs text-muted-foreground">
+      <div className="flex gap-4 border-t px-4 py-2.5 text-xs text-muted-foreground [&_kbd]:text-foreground/70">
         <span>
           <Kbd>↑↓</Kbd> navigate
         </span>

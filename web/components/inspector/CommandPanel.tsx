@@ -7,9 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { Command, CommandRequest, DroneState } from "@/lib/api";
+import type { Command, DroneState } from "@/lib/api";
 import { clockUTC } from "@/lib/time";
-import { type LocalCommand, useCommands } from "@/lib/useCommands";
+import { type LocalCommand, describeCommand, useCommands } from "@/lib/useCommands";
 import { useNow } from "@/lib/useNow";
 import { cn } from "@/lib/utils";
 
@@ -27,10 +27,7 @@ export function parseInterval(text: string): { ms: number } | { error: string } 
 }
 
 /** A command as words: "Return to base", "Set reporting interval to 5 s". */
-export function describe(request: CommandRequest): string {
-  if (request.type === "RETURN_TO_BASE") return "Return to base";
-  return `Set reporting interval to ${(request.params?.interval_ms ?? 0) / 1000} s`;
-}
+export const describe = describeCommand;
 
 /**
  * The reporting interval the drone runs at, as far as the dashboard knows:

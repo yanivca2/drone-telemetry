@@ -2,6 +2,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
+import { toast } from "sonner";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { axe } from "vitest-axe";
 
@@ -81,7 +82,11 @@ function gate() {
   return { promise, open };
 }
 
-afterEach(() => vi.restoreAllMocks());
+// Toasts live in sonner's module state: clear them between tests.
+afterEach(() => {
+  vi.restoreAllMocks();
+  toast.dismiss();
+});
 
 describe("CommandPanel", () => {
   test("lists the drone's last commands, newest first, each in its state", async () => {
@@ -121,10 +126,13 @@ describe("CommandPanel", () => {
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0].body).toEqual({ type: "RETURN_TO_BASE" });
     expect(sent[0].key).toMatch(/^[0-9a-f-]{36}$/);
+    expect(screen.queryByText("Command sent")).not.toBeInTheDocument(); // not before the server takes it
 
     answer.open(HttpResponse.json(command("c1", { idempotency_key: sent[0].key }), { status: 202 }));
     await waitFor(() => expect(rows()[0]).toHaveAttribute("data-status", "PENDING"));
     expect(rows()).toHaveLength(1);
+    expect(await screen.findByText("Command sent")).toBeInTheDocument(); // the toast
+    expect(screen.getByText("Return to base · drn-0001")).toBeInTheDocument();
 
     act(() => send(command("c1", { status: "DELIVERED", delivered_at: t(1) })));
     await waitFor(() => expect(rows()[0]).toHaveAttribute("data-status", "DELIVERED"));
@@ -166,6 +174,8 @@ describe("CommandPanel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Return to base" }));
     await screen.findByText(/Not sent: the database did not answer; try again/);
     expect(rows()[0]).toHaveAttribute("data-state", "not-sent");
+    expect(await screen.findByText("Command not sent")).toBeInTheDocument(); // the toast
+    expect(screen.getByText("Return to base · drn-0001: the database did not answer; try again")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: "Retry Return to base" }));
     await waitFor(() => expect(rows()[0]).toHaveAttribute("data-status", "PENDING"));
