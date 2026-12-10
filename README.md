@@ -37,7 +37,7 @@ make images       # build the stack's Docker images
 make -C kernel    # build the mock kernel generator into kernel/build/<OS>/mockgen
 ```
 
-GitHub Actions runs `make lint`, `make coverage`, `make fuzz` and `make images` on every push (`.github/workflows/ci.yml`) and keeps the coverage report as a build artifact. On a push to `main` it also starts the stack (with `DRONE_COUNT=200`) and runs the browser smoke test, `web/e2e/smoke.spec.ts`: the fleet counts appear, an alert is acknowledged and Return to Base reaches Completed.
+GitHub Actions runs `make lint`, `make coverage`, `make fuzz` and `make images` on every push (`.github/workflows/ci.yml`) and keeps the coverage report as a build artifact. On a push to `main` it also starts the stack (with `DRONE_COUNT=200`) and runs the browser smoke test, `web/e2e/smoke.spec.ts`: the fleet counts appear, an alert is acknowledged and Return to Base reaches Completed. Every night (`.github/workflows/nightly.yml`, or by hand from the Actions tab) CI runs the end-to-end drills at full length with a 300-drone fleet: `make e2e-nightly`, which is `make e2e`'s drills with a 10-minute flaky fleet and no browser tests.
 
 [docs/TESTING.md](docs/TESTING.md) explains each kind of test, the test helpers and the coverage floor. In short: Go tests that need Docker start with `//go:build integration`; the C tests run in a Linux container under `make test` (with AddressSanitizer and UBSan) and natively under `make test-unit` (UBSan only on macOS, where Apple clang's AddressSanitizer hangs); browser tests need `pnpm --dir web exec playwright install chromium` once.
 

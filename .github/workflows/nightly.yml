@@ -1,0 +1,48 @@
+name: Nightly drills
+
+# The end-to-end drills at full length against the Compose stack (plan task
+# E13.5): the seed, smoke, ingest, control, presence, alerts, commands,
+# metrics, backpressure (a 60 s server outage) and flaky-network (10 minutes)
+# drills. The push pipeline stays fast; make e2e runs the short versions
+# locally, with the browser tests.
+
+on:
+  schedule:
+    - cron: "17 2 * * *" # 02:17 UTC every night
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  drills:
+    name: End-to-end drills
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v7
+
+      # The smoke drill's WebSocket client (tests/e2e/wswait) is Go.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      # A fleet within a hosted runner's means (the default is 1,000); every
+      # drill reads the fleet's size from the simulator.
+      - name: Size the fleet
+        run: echo "DRONE_COUNT=300" > deploy/.env.local
+
+      - name: Drills
+        run: make e2e-nightly
+
+      - name: Stack logs
+        if: failure()
+        run: docker compose --file deploy/docker-compose.yml --env-file deploy/.env --env-file deploy/.env.local logs --no-color --tail 1000
+
+      - name: Stop the stack
+        if: always()
+        run: docker compose --file deploy/docker-compose.yml --env-file deploy/.env --env-file deploy/.env.local down --volumes

@@ -25,6 +25,10 @@ the full run.
 
 ## Which checks to run
 
+`make e2e-nightly` runs the same drills at full length (the flaky fleet for
+10 minutes) without the browser tests; the nightly CI workflow
+(`.github/workflows/nightly.yml`) runs it with a 300-drone fleet.
+
 The full `make e2e` takes about 9 minutes: it rebuilds and restarts the stack
 (`make up`), runs every drill above, the 60 s backpressure outage and its
 backlog, 2 minutes of the flaky fleet and up to a minute for its last

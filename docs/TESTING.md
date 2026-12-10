@@ -12,7 +12,7 @@ How to run each kind of test, and the helpers to use when writing them. The impl
 | `make e2e` | End-to-end drills: starts the stack with `make up`, runs `tests/e2e/smoke.sh`, then the Playwright browser tests | Docker running |
 | `make load` | The 1,000-drone load test (E13.4) | Docker running |
 
-CI runs `make lint`, `make coverage` and `make images` on every push, and uploads the coverage report as the `coverage-report` artifact.
+CI runs `make lint`, `make coverage` and `make images` on every push, and uploads the coverage report as the `coverage-report` artifact. A nightly workflow runs `make e2e-nightly`: every drill at full length (a 10-minute flaky fleet), with a 300-drone fleet, without the browser tests.
 
 ## Go
 

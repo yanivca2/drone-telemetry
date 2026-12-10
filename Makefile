@@ -26,7 +26,7 @@ ENV_FILES   := --env-file $(COMPOSE_DIR)/.env $(if $(wildcard $(COMPOSE_DIR)/.en
 COMPOSE     := docker compose --file $(COMPOSE_DIR)/docker-compose.yml $(ENV_FILES)
 
 .PHONY: help doctor check lint lint-go lint-web test test-unit test-go test-go-unit test-go-alloc fuzz test-c test-c-unit test-web \
-        docker-check ctest-image web-deps up down logs reset demo images coverage e2e e2e-quick e2e-only load
+        docker-check ctest-image web-deps up down logs reset demo images coverage e2e e2e-quick e2e-only e2e-nightly load
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9][a-z0-9-]*:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -155,6 +155,21 @@ e2e: web-deps ## End-to-end drills: start the stack afresh and check the seed, t
 	COMPOSE="$(COMPOSE)" FLAKY_MINUTES=2 tests/e2e/flaky.sh
 	pnpm --dir $(WEB) exec playwright install chromium
 	STORM_SECONDS=120 QUIET_SAMPLES=3 pnpm --dir $(WEB) e2e
+
+# The drills alone, at full length (the flaky fleet runs 10 minutes), for the
+# nightly CI run (.github/workflows/nightly.yml). Like make e2e it starts afresh
+# with the seed drill (make reset up). No browser tests.
+e2e-nightly: ## The end-to-end drills at full length (a 10-minute flaky fleet), without the browser tests, as the nightly CI runs them
+	tests/e2e/seed.sh
+	tests/e2e/smoke.sh
+	COMPOSE="$(COMPOSE)" tests/e2e/ingest.sh
+	tests/e2e/control.sh
+	tests/e2e/presence.sh
+	COMPOSE="$(COMPOSE)" tests/e2e/alerts.sh
+	tests/e2e/commands.sh
+	tests/e2e/metrics.sh
+	COMPOSE="$(COMPOSE)" tests/e2e/backpressure.sh
+	COMPOSE="$(COMPOSE)" FLAKY_MINUTES=10 tests/e2e/flaky.sh
 
 # The same drills, with a 20 s outage in the backpressure drill: quicker, but
 # too short to fill the low ring at its default size, so DEBUG shedding is

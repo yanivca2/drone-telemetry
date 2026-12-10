@@ -620,7 +620,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   `make load` runs 1,000 drones for 10 minutes while a WebSocket client measures frame-to-dashboard latency, and samples memory and goroutine counts from `/metrics`. Write the results to `tests/load/RESULTS.md`.
 
   *Done when:* p95 latency is under 2 s, and memory and goroutines are flat; otherwise fix and rerun. *Commit:* `test(load): 1,000-drone load test with results`
-- [ ] **E13.5 CI for the long drills**
+- [x] **E13.5 CI for the long drills**
 
   A nightly workflow runs the E2E drills (`backpressure`, `presence`, `alerts`, `commands`, `flaky`, `seed`), keeping the push pipeline fast; `make e2e` already runs the short versions locally.
 
