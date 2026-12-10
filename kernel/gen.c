@@ -290,7 +290,7 @@ int gen_parse_args(int argc, char **argv, struct gen_options *opt, char *err, si
         }
     }
     if (opt->path == NULL) {
-        snprintf(err, err_len, opt->golden ? "missing output file" : "missing socket path");
+        snprintf(err, err_len, "%s", opt->golden ? "missing output file" : "missing socket path");
         return -1;
     }
     if (opt->golden && !opt->seed_set) {
