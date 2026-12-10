@@ -1099,11 +1099,12 @@ func TestLogsAreCappedPerSubscriptionAndSecond(t *testing.T) {
 	}
 	// Where l's divider falls among the other subscriptions' messages
 	// depends on when the writer first takes one; within l it is exact.
-	// Markers may split one gap (counts add up), so read until l's skipped
-	// counts reach the 2 dropped lines.
+	// Markers may split one gap (counts add up), and the part owed for
+	// line 6 may queue behind f's events, so read until l's skipped counts
+	// reach all 3 dropped lines.
 	bySub := map[string][]string{}
 	skippedL := int64(0)
-	for i := 0; len(bySub["f"]) < 5 || len(bySub["w"]) < 1 || len(bySub["l"]) < 3 || skippedL < 2; i++ {
+	for i := 0; len(bySub["f"]) < 5 || len(bySub["w"]) < 1 || len(bySub["l"]) < 3 || skippedL < 3; i++ {
 		m := readMessage(t, ws)
 		if m.Seq != int64(i+1) {
 			t.Fatalf("message %d has seq %d", i, m.Seq)
