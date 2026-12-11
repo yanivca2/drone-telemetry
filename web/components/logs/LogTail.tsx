@@ -1,7 +1,7 @@
 "use client";
 
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { type Ref, useCallback, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type Ref, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { LogEntry } from "@/lib/live";
 import type { LogBuffer } from "@/lib/logBuffer";
@@ -49,7 +49,8 @@ function lowerBound(view: View, id: number): number {
  * Scrolled up, or with focus on a row, it holds still: it remembers the
  * item at the top of the view and keeps it there as lines arrive and old
  * ones drop out. Scrolling up away from the bottom calls onScrollAway, so
- * the panel can pause; jumpToLatest (the handle) follows again. Rows are
+ * the panel can pause, and so does selecting a line: reading one is like
+ * scrolling up. jumpToLatest (the handle) follows again. Rows are
  * rowHeight pixels tall; narrow rows wrap the message under the rest. A
  * click on a message shows all its fields in a side panel. The list is
  * height pixels tall and scrolls.
@@ -80,6 +81,11 @@ export function LogTail({
   /** The item at the top of the view, and how far it is scrolled past. */
   const anchor = useRef<{ id: number; offset: number } | null>(null);
   const [selected, setSelected] = useState<LogEntry | null>(null);
+  // The latest onScrollAway, so select (given to every memoised row) keeps its identity.
+  const scrollAway = useRef(onScrollAway);
+  useEffect(() => {
+    scrollAway.current = onScrollAway;
+  }, [onScrollAway]);
 
   const view = useMemo<View>(() => {
     void current; // the buffer changed in place: rebuild the view
@@ -136,11 +142,20 @@ export function LogTail({
   const jumpToLatest = useCallback(() => {
     atBottom.current = true;
     const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    if (!el) return;
+    // A focused row would hold the view still: move focus to the list itself.
+    if (document.activeElement !== el && el.contains(document.activeElement)) el.focus();
+    el.scrollTop = el.scrollHeight;
   }, []);
   useImperativeHandle(ref, () => ({ jumpToLatest }), [jumpToLatest]);
 
-  const select = useCallback((line: LogEntry) => setSelected((cur) => (cur?.id === line.id ? null : line)), []);
+  /** Shows (or hides) a line's details. Reading a line is like scrolling up: the view stops following, and its owner may pause. */
+  const select = useCallback((line: LogEntry) => {
+    setSelected((cur) => (cur?.id === line.id ? null : line));
+    if (!atBottom.current) return;
+    atBottom.current = false;
+    scrollAway.current?.();
+  }, []);
   const close = () => {
     setSelected(null);
     scroller.current?.focus();

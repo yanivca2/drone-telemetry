@@ -237,6 +237,32 @@ describe("LogTail", () => {
     expect(screen.getByText("line 150")).toBeInTheDocument();
   });
 
+  test("selecting a line stops following and tells its owner, as scrolling up does; jumpToLatest follows again, taking focus off the row", async () => {
+    const buffer = new LogBuffer<LogEntry>();
+    const tail = createRef<LogTailHandle>();
+    const away = vi.fn();
+    const user = userEvent.setup();
+    render(<LogTail buffer={buffer} ref={tail} onScrollAway={away} />);
+    for (let i = 0; i < 100; i++) buffer.push(line(`line ${i}`));
+    await frame();
+    const bottom = scroller().scrollTop;
+    const button = screen.getByRole("button", { name: /line 99/ });
+    await user.click(button);
+    expect(screen.getByRole("complementary", { name: "Log line" })).toBeInTheDocument();
+    expect(away).toHaveBeenCalledOnce();
+    for (let i = 100; i < 150; i++) buffer.push(line(`line ${i}`));
+    await frame();
+    expect(scroller().scrollTop).toBe(bottom); // holds still
+    await user.click(button); // hiding the details again is not a second scroll away
+    expect(away).toHaveBeenCalledOnce();
+
+    act(() => tail.current?.jumpToLatest());
+    expect(scroller()).toHaveFocus();
+    buffer.push(line("line 150"));
+    await frame();
+    expect(screen.getByText("line 150")).toBeInTheDocument();
+  });
+
   test("stops following while scrolled up, telling its owner once, and follows again back at the bottom", async () => {
     const buffer = new LogBuffer<LogEntry>();
     const away = vi.fn();

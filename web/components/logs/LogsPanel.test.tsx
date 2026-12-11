@@ -626,6 +626,25 @@ describe("LogsPanel", () => {
     expect(screen.getByText("Streaming")).toBeInTheDocument();
   });
 
+  test("selecting a line to read pauses the view as scrolling up does; the pill resumes and jumps to the newest", async () => {
+    const user = userEvent.setup();
+    const { live } = await renderLive();
+    for (let i = 0; i < 100; i++) live.line(logLine(`line ${i}`));
+    await screen.findByText("line 99");
+    await user.click(screen.getByRole("button", { name: /line 99/ }));
+    expect(screen.getByRole("complementary", { name: "Log line" })).toBeInTheDocument();
+    expect(await screen.findByText("Paused")).toBeInTheDocument();
+    live.line(logLine("line 100"));
+    await waitFor(() => expect(pill()).toHaveTextContent("1 new line"));
+    expect(screen.queryByText("line 100")).not.toBeInTheDocument();
+
+    await user.click(pill());
+    expect(await screen.findByText("line 100")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /new line/ })).not.toBeInTheDocument());
+    expect(screen.getByText("Streaming")).toBeInTheDocument();
+    expect(screen.getByRole("complementary", { name: "Log line" })).toBeInTheDocument(); // still open to read
+  });
+
   test("pauses the subscription while the tab is hidden; on return it resubscribes and backfills", async () => {
     const asked = stored();
     let state: DocumentVisibilityState = "visible";

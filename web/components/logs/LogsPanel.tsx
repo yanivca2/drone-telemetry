@@ -154,8 +154,8 @@ function useMeasuredHeight(ref: RefObject<HTMLElement | null>): number {
  * once; once the drones are known, only theirs do. The subscription pauses
  * while the tab is hidden; coming back reloads the same way. A reconnect
  * reloads with a divider saying lines may be missing; a gap in seq adds
- * such a divider in place. Scrolling up pauses the view; the pill that
- * counts the new lines resumes it. Docked, the panel is fixed to the
+ * such a divider in place. Scrolling up, or selecting a line to read,
+ * pauses the view; the pill that counts the new lines resumes it. Docked, the panel is fixed to the
  * bottom of the viewport, and leaves a spacer its own height in the page
  * flow, so the page scrolls above it and nothing hides behind it.
  */
