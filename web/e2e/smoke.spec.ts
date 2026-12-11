@@ -2,8 +2,8 @@ import { type APIRequestContext, expect, test } from "@playwright/test";
 
 // The end-to-end smoke test (E13.3), against the whole stack (make up): the
 // Fleet Dashboard counts the fleet, an operator acknowledges an alert, and a
-// Return to Base sent from the Drone Inspector reaches Completed. CI runs it
-// on every push to main.
+// Return to Base and a Set Reporting Interval sent from the Drone Inspector
+// reach Completed. CI runs it on every push to main.
 
 const apiUrl = process.env.API_URL ?? "http://localhost:8080";
 const controlUrl = process.env.CONTROL_URL ?? "http://localhost:9090";
@@ -44,7 +44,7 @@ async function returnableDrone(request: APIRequestContext): Promise<string> {
   return drone!.drone_id;
 }
 
-test("the dashboard counts the fleet, an alert is acknowledged, and Return to Base completes", async ({ page, request }) => {
+test("the dashboard counts the fleet, an alert is acknowledged, and Return to Base and Set Reporting Interval complete", async ({ page, request }) => {
   test.setTimeout(420_000);
 
   await test.step("the Fleet Dashboard counts the fleet", async () => {
@@ -82,5 +82,19 @@ test("the dashboard counts the fleet, an alert is acknowledged, and Return to Ba
     const command = page.getByRole("list", { name: "Commands" }).getByRole("listitem", { name: "Return to base" }).first();
     // The agent collects it on its next long-poll and reports it done.
     await expect(command).toHaveAttribute("data-status", "COMPLETED", { timeout: 60_000 });
+  });
+
+  await test.step("Set Reporting Interval from the Commands card reaches Completed, and the helper shows the new interval", async () => {
+    // The same drone, still on its page. Each change is a command of its own;
+    // the second puts the interval back, so the fleet is left as found.
+    const field = page.getByRole("spinbutton", { name: "Reporting interval" });
+    const history = page.getByRole("list", { name: "Commands" });
+    for (const seconds of ["2", "1"]) {
+      await field.fill(seconds);
+      await page.getByRole("button", { name: "Set interval" }).click();
+      const command = history.getByRole("listitem", { name: `Set reporting interval to ${seconds} s` }).first();
+      await expect(command).toHaveAttribute("data-status", "COMPLETED", { timeout: 60_000 });
+      await expect(page.getByText(`Current: ${seconds} s.`)).toBeVisible();
+    }
   });
 });

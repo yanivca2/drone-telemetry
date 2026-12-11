@@ -85,7 +85,7 @@ The full `make e2e` is otherwise for tasks tagged [E2E] and for an epic's
 margin, rerun just that one with `make e2e-only`; a clean rerun stands for
 it.
 
-Browser specs: `smoke` (the end-to-end smoke test CI runs on every push to `main`, with a 200-drone fleet: the fleet counts appear, an Active alert is acknowledged from the alert feed, and Return to Base from the Inspector reaches Completed), `fleet` (counts, list, filters, the docked logs and alert groups, layouts), `home` (shell,
+Browser specs: `smoke` (the end-to-end smoke test CI runs on every push to `main`, with a 200-drone fleet: the fleet counts appear, an Active alert is acknowledged from the alert feed, and Return to Base and Set Reporting Interval from the Inspector reach Completed), `fleet` (counts, list, filters, the docked logs and alert groups, layouts), `home` (shell,
 themes, the ⌘K search, accessibility), `live` (log lines and telemetry
 arriving), `inspector` (an overheating drone's chart crossing its threshold
 with its alert, accessibility, layout, not-found), and the drills `kernel-restart` (kill drn-0001's generator),

@@ -112,7 +112,7 @@ test("on a wide screen the chart sits beside the alerts; on a phone they stack i
   expect((await rtb.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await tabs.getByRole("tab", { name: "Commands" }).click();
   await expect(page.getByRole("heading", { name: "Details" })).toBeVisible();
-  await expect(page.getByLabel("Reporting interval")).toBeVisible();
+  await expect(page.getByRole("spinbutton", { name: "Reporting interval" })).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(0);
 });

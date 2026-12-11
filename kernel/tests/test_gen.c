@@ -359,7 +359,7 @@ static int parse(struct gen_options *opt, char *err, char **args) {
     return gen_parse_args(argc, args, opt, err, 160);
 }
 
-TEST(args_default_to_rate_five_and_no_seed) {
+TEST(args_default_to_the_default_rate_and_no_seed) {
     struct gen_options opt;
     char err[160] = "";
     char *args[] = {"mockgen", "/tmp/k.sock", NULL};
