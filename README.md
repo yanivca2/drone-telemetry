@@ -1,10 +1,14 @@
 # Drone Telemetry System
 
+## TL;DR
+
+After installing the [prerequisites](#1-install-the-prerequisites) (Docker, make, curl and bash are enough for the demo), run `make demo` and open [http://localhost:3000](#3-open-it). For a lighter run on a smaller machine, run `make light-demo` instead: [200 drones rather than 1,000](#a-lighter-run). To run the tests, run `make check`, which lints and runs [every kind of test](#tests) with coverage; the end-to-end drills have their own guide in [tests/e2e/README.md](tests/e2e/README.md). `make down` [stops the stack](#4-stop-it), and `make help` lists [every target](#make-targets).
+
 Collects kernel logs, agent logs and telemetry from a fleet of 1,000 simulated drones, ships them to a central Go server, and shows them live in a Next.js dashboard, where operators handle alerts and send commands.
 
 Each drone runs a C mock kernel that writes fixed-size log records to a Unix socket. A Go agent on the drone reads them, buffers them with priorities, and ships them in gzip JSON batches. The server checks, deduplicates and orders what arrives, keeps each drone's state, raises alerts and routes commands. It stores everything in PostgreSQL and pushes live updates to the dashboard over WebSockets. Docker Compose runs the whole stack with one command.
 
-**Contents:** [Quick start](#quick-start) · [Make targets](#make-targets) · [Tests](#tests) · [Configuration](#configuration) · [Using the stack](#using-the-stack) · [Architecture decisions](#architecture-decisions) · [Resilience strategy](#resilience-strategy) · [Containers](#containers) · [Trade-offs](#trade-offs) · [Load test results](#load-test-results) · [Scaling past 10,000 drones](#scaling-past-10000-drones) · [Components](#components) · [Work on the code](#work-on-the-go-code) · [Repository layout](#repository-layout)
+**Contents:** [TL;DR](#tldr) · [Quick start](#quick-start) · [Make targets](#make-targets) · [Tests](#tests) · [Configuration](#configuration) · [Using the stack](#using-the-stack) · [Architecture decisions](#architecture-decisions) · [Resilience strategy](#resilience-strategy) · [Containers](#containers) · [Trade-offs](#trade-offs) · [Load test results](#load-test-results) · [Scaling past 10,000 drones](#scaling-past-10000-drones) · [Components](#components) · [Work on the code](#work-on-the-go-code) · [Repository layout](#repository-layout)
 
 The design docs in [docs/design/](docs/design/) describe the design and the reasons for it, starting with [the high-level design](docs/design/01-high-level-design.md). [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) gives the order it was built in.
 
@@ -65,7 +69,16 @@ make reset    # stop and delete the data; the next start seeds again
 
 ### A lighter run
 
-Put overrides in `deploy/.env.local`, which git ignores and `make` reads after `deploy/.env`:
+`make light-demo` is `make demo` with 200 drones, of which only the first 5 run a C generator process; the rest use the in-process Go emitter. The two values can be changed on the command line:
+
+```sh
+make light-demo                                              # 200 drones, 5 C generators
+make light-demo LIGHT_DRONE_COUNT=100 LIGHT_C_KERNEL_DRONES=0   # smaller still; keep at least 42 drones for the guided tour
+```
+
+It passes `DRONE_COUNT` and `C_KERNEL_DRONES` in the environment, which Compose reads before the env files, so nothing is edited and those two settings win over `deploy/.env.local` for that run. They last for that run only: a plain `make up` or `make demo` goes back to the defaults.
+
+To make a lighter fleet stick, or to change any other setting, put overrides in `deploy/.env.local`, which git ignores and `make` reads after `deploy/.env`:
 
 ```sh
 DRONE_COUNT=200        # fewer drones
@@ -83,6 +96,7 @@ Then `make demo` again. Settings that start with `NEXT_PUBLIC_` are built into t
 | Target | What it does |
 | --- | --- |
 | `make demo` | Start afresh with the demo seed, wait until ready, print the URLs and a guided tour |
+| `make light-demo` | The same with `LIGHT_DRONE_COUNT` (200) drones, `LIGHT_C_KERNEL_DRONES` (5) of them on the C generator, without editing `deploy/.env.local` |
 | `make up` | Build and start everything; returns once every service is healthy |
 | `make down` | Stop, keeping the data |
 | `make reset` | Stop and delete the data volume |
@@ -530,6 +544,7 @@ The whole system runs as four containers from [deploy/docker-compose.yml](deploy
 
 ```sh
 make demo                                              # afresh, seeded, with a guided tour
+make light-demo                                        # the same with 200 drones and 5 C generators
 make up                                                # keep the data; returns once every service is healthy
 docker compose -f deploy/docker-compose.yml up --build # the same without make; Compose reads deploy/.env by itself
 ```
@@ -558,7 +573,7 @@ By default (`C_KERNEL_DRONES=all`) each of the 1,000 drones runs its own `mockge
 | Processes | 1,002: the simulator, 1,000 generators and the init process |
 | Each generator | about 0.57 MiB resident, mostly the shared binary and libc |
 
-That fits a laptop, so the edge design's fallback, one C process feeding every drone through one socket, was not needed. For a lighter run, set `C_KERNEL_DRONES` to a number, for example `5`: the first five drones run `mockgen`, and the rest use the Go emitter in [simulator/kernelgen](simulator/kernelgen). It writes byte-identical records into an in-memory pipe, which the same decoder reads; a test compares it with the C generator's golden records. At `0` no generator process runs, and only the tests exercise the C bridge.
+That fits a laptop, so the edge design's fallback, one C process feeding every drone through one socket, was not needed. For a lighter run, set `C_KERNEL_DRONES` to a number, for example `5` (what `make light-demo` passes): the first five drones run `mockgen`, and the rest use the Go emitter in [simulator/kernelgen](simulator/kernelgen). It writes byte-identical records into an in-memory pipe, which the same decoder reads; a test compares it with the C generator's golden records. At `0` no generator process runs, and only the tests exercise the C bridge.
 
 ## Trade-offs
 

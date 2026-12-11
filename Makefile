@@ -26,7 +26,7 @@ ENV_FILES   := --env-file $(COMPOSE_DIR)/.env $(if $(wildcard $(COMPOSE_DIR)/.en
 COMPOSE     := docker compose --file $(COMPOSE_DIR)/docker-compose.yml $(ENV_FILES)
 
 .PHONY: help doctor check lint lint-go lint-web test test-unit test-go test-go-unit test-go-alloc fuzz test-c test-c-unit test-web \
-        docker-check ctest-image web-deps up down logs reset demo images coverage e2e e2e-quick e2e-only e2e-nightly load
+        docker-check ctest-image web-deps up down logs reset demo light-demo images coverage e2e e2e-quick e2e-only e2e-nightly load
 
 help: ## Show this list
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z0-9][a-z0-9-]*:.*## / {printf "  %-12s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -135,6 +135,16 @@ reset: ## Stop the stack and delete its data volumes
 
 demo: ## Start afresh with the demo seed, wait until ready, and print the URLs and a guided tour
 	@scripts/demo.sh
+
+# The demo for a smaller machine: fewer drones, and only the first few run a C
+# generator process (the rest use the Go emitter). The two values go in the
+# environment, which Compose reads before the env files, so deploy/.env.local
+# is left alone; that file is still the way to override anything else, or to
+# make these settings stick for make up and make demo.
+LIGHT_DRONE_COUNT     ?= 200
+LIGHT_C_KERNEL_DRONES ?= 5
+light-demo: ## The demo with LIGHT_DRONE_COUNT (200) drones, LIGHT_C_KERNEL_DRONES (5) of them on the C generator, for a smaller machine
+	@DRONE_COUNT=$(LIGHT_DRONE_COUNT) C_KERNEL_DRONES=$(LIGHT_C_KERNEL_DRONES) scripts/demo.sh
 
 images: ## Build the stack's Docker images without starting them
 	$(COMPOSE) build

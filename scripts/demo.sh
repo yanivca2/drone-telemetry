@@ -62,3 +62,13 @@ A guided tour (paste each command into another terminal and watch the dashboard)
 
 make down stops the stack (keeping its data); make demo starts afresh.
 EOF
+
+# make light-demo passes the fleet size in the environment, for this run only.
+if [[ -n ${DRONE_COUNT:-}${C_KERNEL_DRONES:-} ]]; then
+  cat <<EOF
+
+This run took DRONE_COUNT=${DRONE_COUNT:-(default)} and C_KERNEL_DRONES=${C_KERNEL_DRONES:-(default)}
+from the environment. A plain make up or make demo goes back to deploy/.env
+(and deploy/.env.local); to keep these settings, put them in deploy/.env.local.
+EOF
+fi
