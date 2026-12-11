@@ -4,7 +4,7 @@ import { alert } from "@/test/fixtures";
 
 import type { Alert } from "./api";
 import type { AlertEvent } from "./messages";
-import { alertTypeName, alertTypeShort, applyEvents, compareAlerts, type FeedAlert, formatReading, mergeSnapshot, ruleLabel } from "./useAlerts";
+import { alertTypeName, alertTypeShort, applyEvents, compareAlerts, countOpen, type FeedAlert, formatReading, mergeSnapshot, ruleLabel } from "./useAlerts";
 import { testRules } from "@/test/msw/handlers";
 
 const v = (s: number) => `2026-12-09T10:00:${String(s).padStart(2, "0")}Z`;
@@ -60,6 +60,13 @@ describe("alert feed merging", () => {
       alert("c-new-a", { opened_at: v(5) }),
     ];
     expect(list.sort(compareAlerts).map((a) => a.alert_id)).toEqual(["c-new-a", "c-new-b", "c-old", "w-new", "w-old"]);
+  });
+
+  test("countOpen counts the Active and Acknowledged alerts by severity, leaving out those fading out", () => {
+    expect(countOpen(undefined)).toBeUndefined();
+    expect(countOpen([])).toEqual({ open: 0, critical: 0, warning: 0 });
+    const list = [alert("a"), alert("b", { status: "ACKNOWLEDGED" }), alert("c", { severity: "WARN", status: "ACKNOWLEDGED" }), alert("d", { severity: "WARN", status: "RESOLVED" })];
+    expect(countOpen(list)).toEqual({ open: 3, critical: 2, warning: 1 });
   });
 
   test("rules read as words, readings with their unit", () => {

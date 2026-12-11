@@ -167,29 +167,53 @@ describe("AlertFeedView", () => {
     await waitFor(() => expect(screen.queryByText(/selected/)).not.toBeInTheDocument());
   });
 
-  test("a group shows five rows, then the rest on request", async () => {
+  test("a group shows every row, newest first; nothing waits behind a Show more", async () => {
     serve(() => Array.from({ length: 8 }, (_, i) => alert(`a${i}`, { drone_id: `drn-000${i}`, opened_at: v(i), version: v(1) })));
     await renderFeed();
     await screen.findByRole("list", { name: "Open alerts" });
-    expect(rows()).toHaveLength(5);
-    expect(rows()[0]).toHaveAttribute("aria-label", "drn-0007 motor overheat"); // newest first
-    await userEvent.click(screen.getByRole("button", { name: "Show 3 more" }));
     expect(rows()).toHaveLength(8);
-    expect(screen.queryByRole("button", { name: /Show \d+ more/ })).not.toBeInTheDocument();
+    expect(rows()[0]).toHaveAttribute("aria-label", "drn-0007 motor overheat"); // newest first
+    expect(rows()[7]).toHaveAttribute("aria-label", "drn-0000 motor overheat");
+    expect(screen.queryByRole("button", { name: /more/ })).not.toBeInTheDocument();
   });
 
-  test("a group folds and unfolds", async () => {
+  test("groups fold on their own; Collapse all folds them together and Expand all unfolds; a new type starts open", async () => {
+    const user = userEvent.setup();
     serve(() => [alert("a1"), alert("a2", { rule: "low_battery", severity: "WARN" })]);
-    await renderFeed();
+    const { send } = await renderFeed();
     await screen.findByRole("list", { name: "Open alerts" });
-    const header = screen.getByRole("button", { name: "Motor overheat 1 alert" });
-    expect(header).toHaveAttribute("aria-expanded", "true");
-    await userEvent.click(header);
-    expect(header).toHaveAttribute("aria-expanded", "false");
+    const header = (name: string) => screen.getByRole("button", { name });
+    const overheat = header("Motor overheat 1 alert");
+    const battery = header("Low battery 1 alert");
+    expect(overheat).toHaveAttribute("aria-expanded", "true"); // all open at first
+    expect(battery).toHaveAttribute("aria-expanded", "true");
+
+    await user.click(overheat);
+    expect(overheat).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("listitem", { name: "drn-0001 motor overheat" })).not.toBeInTheDocument();
-    expect(screen.getByRole("listitem", { name: "drn-0001 low battery" })).toBeInTheDocument(); // the other group stays open
-    await userEvent.click(header);
+    expect(battery).toHaveAttribute("aria-expanded", "true"); // the other group stays open
+    expect(screen.getByRole("listitem", { name: "drn-0001 low battery" })).toBeInTheDocument();
+    await user.click(overheat);
     expect(screen.getByRole("listitem", { name: "drn-0001 motor overheat" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Collapse all" }));
+    expect(overheat).toHaveAttribute("aria-expanded", "false");
+    expect(battery).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryAllByRole("listitem", { name: /^drn-/ })).toHaveLength(0);
+    expect(screen.getByText("2 open")).toBeInTheDocument(); // the count is not hidden with the rows
+
+    // A type seen for the first time starts open, however the others are folded.
+    send(event("opened", alert("a3", { rule: "weak_signal", severity: "WARN", drone_id: "drn-0003" })));
+    const signal = await screen.findByRole("button", { name: "Weak signal 1 alert" });
+    expect(signal).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("listitem", { name: "drn-0003 weak signal" })).toBeInTheDocument();
+    expect(overheat).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(screen.getByRole("button", { name: "Collapse all" })); // one group open is enough to offer it
+    expect(signal).toHaveAttribute("aria-expanded", "false");
+    await user.click(screen.getByRole("button", { name: "Expand all" }));
+    for (const h of [overheat, battery, signal]) expect(h).toHaveAttribute("aria-expanded", "true");
+    expect(rows()).toHaveLength(3);
   });
 
   test("the sort select orders by severity or by age", async () => {

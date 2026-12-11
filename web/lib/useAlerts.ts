@@ -84,6 +84,24 @@ export function mergeSnapshot(
   return next;
 }
 
+/**
+ * How many of the feed's alerts are open (Active or Acknowledged; a
+ * resolved one fading out is not), and how many of those are critical and
+ * warning. Undefined while the feed loads. The dashboard's KPI card, its
+ * breakdown and the alert panel all count this way, so they agree.
+ */
+export function countOpen(alerts: readonly Alert[] | undefined): { open: number; critical: number; warning: number } | undefined {
+  if (!alerts) return undefined;
+  let open = 0;
+  let critical = 0;
+  for (const a of alerts) {
+    if (a.status === "RESOLVED") continue;
+    open++;
+    if (a.severity === "CRITICAL") critical++;
+  }
+  return { open, critical, warning: open - critical };
+}
+
 /** The feed's order: most severe first, then newest opened, then ID. */
 export function compareAlerts(a: Alert, b: Alert): number {
   return severityRank(b.severity) - severityRank(a.severity) || b.opened_at.localeCompare(a.opened_at) || a.alert_id.localeCompare(b.alert_id);

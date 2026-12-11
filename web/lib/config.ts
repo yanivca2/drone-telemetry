@@ -113,9 +113,6 @@ export const ALERT_AGE_WARN_MS = intFrom(process.env.NEXT_PUBLIC_ALERT_AGE_WARN_
  */
 export const TABLE_PAGE_SIZE = intFrom(process.env.NEXT_PUBLIC_TABLE_PAGE_SIZE, 12);
 
-/** Alerts an alert group shows before "Show N more" (NEXT_PUBLIC_ALERT_GROUP_ROWS; inlined at build time). */
-export const ALERT_GROUP_ROWS = intFrom(process.env.NEXT_PUBLIC_ALERT_GROUP_ROWS, 5);
-
 /**
  * The window of the collapsed log panel's summary, "Last 5 min: 1 critical ·
  * 9 warn" (NEXT_PUBLIC_LOG_SUMMARY_WINDOW_MS; inlined at build time).
