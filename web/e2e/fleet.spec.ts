@@ -100,6 +100,51 @@ for (const width of [375, 768, 1440]) {
   });
 }
 
+test("the log panel is docked to the bottom, closed until opened, and remembers the choice; the columns stand on their own; the alert groups show every row and fold together", async ({ page }) => {
+  await page.goto("/");
+  const dock = page.getByRole("region", { name: "Logs" });
+  await expect(dock).toHaveAttribute("data-variant", "docked");
+  const viewport = page.viewportSize()!;
+  const box = (await dock.boundingBox())!;
+  expect(Math.round(box.y + box.height)).toBe(viewport.height); // fixed to the bottom of the viewport
+  expect(Math.round(box.width)).toBe(viewport.width); // full width
+  const toggle = dock.getByRole("button", { name: "Logs" });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false"); // a bar, until opened
+  await dock.getByRole("button", { name: "Open logs" }).click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(dock.getByRole("list", { name: "Log lines" }).getByRole("listitem").first()).toBeVisible({ timeout: 30_000 });
+  await page.reload(); // the choice is remembered
+  await expect(dock.getByRole("button", { name: "Logs" })).toHaveAttribute("aria-expanded", "true");
+  await dock.getByRole("button", { name: "Logs" }).click();
+  await expect(dock.getByRole("button", { name: "Logs" })).toHaveAttribute("aria-expanded", "false");
+
+  // The drones and alerts cards are top-aligned, each as tall as its content, with no scrollbar of their own.
+  const drones = page.getByRole("region", { name: "Drones" });
+  const alerts = page.getByRole("region", { name: "Alerts" });
+  await expect(alerts.getByRole("listitem", { name: /^drn-/ }).first()).toBeVisible({ timeout: 30_000 });
+  const [dronesBox, alertsBox] = await Promise.all([drones.boundingBox(), alerts.boundingBox()]);
+  expect(Math.round(dronesBox!.y)).toBe(Math.round(alertsBox!.y));
+  expect(Math.round(dronesBox!.height)).not.toBe(Math.round(alertsBox!.height)); // neither stretches to the other
+  for (const card of [drones, alerts]) expect(await card.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+
+  // Every alert row shows, and the panel's count is the KPI card's.
+  await expect(page.getByRole("button", { name: /more$/ })).toHaveCount(0);
+  const kpi = page.getByRole("region", { name: "Fleet summary" }).getByRole("button", { name: /^Open alerts/ });
+  await expect
+    .poll(async () => {
+      const [card, panel] = await Promise.all([kpi.textContent(), alerts.getByText(/^[\d,]+ open$/).textContent()]);
+      return `${card?.match(/^Open alerts([\d,]+)/)?.[1]} open` === panel;
+    })
+    .toBe(true);
+  const groups = alerts.getByRole("button", { name: /\d+ alerts?$/ });
+  await expect(groups.first()).toHaveAttribute("aria-expanded", "true");
+  await page.getByRole("button", { name: "Collapse all" }).click();
+  await expect(alerts.getByRole("listitem", { name: /^drn-/ })).toHaveCount(0);
+  await expect(groups.first()).toHaveAttribute("aria-expanded", "false");
+  await page.getByRole("button", { name: "Expand all" }).click();
+  await expect(alerts.getByRole("listitem", { name: /^drn-/ }).first()).toBeVisible();
+});
+
 test("on a phone the dashboard has Alerts, Drones and Logs tabs; the cards sort and load more", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");

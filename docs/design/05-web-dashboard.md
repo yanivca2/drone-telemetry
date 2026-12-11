@@ -87,13 +87,13 @@ Subscriptions are reference-counted. Two components asking for the same stream a
 
 ## View 1: Fleet Dashboard
 
-The home page answers "is anything wrong?" in one glance. Counts come first, then the alert feed beside the drone list, with live logs below.
+The home page answers "is anything wrong?" in one glance. Counts come first, then the alert feed beside the drone list, each column as tall as its own content, with the live logs docked to the bottom of the viewport (a bar until opened; the page scrolls above them; the dock remembers whether it is open). The alert feed shows every open alert, grouped by type, each group folding on its own.
 
 &#91;embedded content: Fleet Dashboard wireframe · counts as at startup with seed data\]
 
 | Area | Content | Data |
 | --- | --- | --- |
-| Summary tiles | Total, Online, Offline, Open alerts (Active and Acknowledged), with "N unacknowledged" under it | `GET /api/fleet/summary`, then a `summary` message on the `fleet` stream every 1 s |
+| Summary tiles | Total, Online, Offline, Open alerts (Active and Acknowledged), with "N unacknowledged" under it | `GET /api/fleet/summary`, then a `summary` message on the `fleet` stream every 1 s. The open-alert count and its breakdown are counted from the alert feed, the same way the alert feed counts them, so the two never disagree; the summary's count stands in until the feed loads |
 | Drone list | Drone, status pill, battery bar, motor temperature, open-alert count, last seen. Filters: status chips, ID search, "has alert". Sorted as `GET /api/drones` sorts: worst open-alert severity, then open-alert count (most first), then ID; the count is coloured by the worst severity. A click opens the Inspector | `GET /api/drones`, then `fleet` deltas (already coalesced to 4 per second) |
 | Alert feed | Active and Acknowledged alerts, most severe and newest first. Each card: severity, drone, rule, current and peak value, time open | `GET /api/alerts`, then the `alerts` stream |
 | Live log view | Fleet-wide tail with filters (next section) | `logs` stream + REST backfill |
@@ -196,7 +196,7 @@ The team said visual polish is a lower priority than responsiveness and memory s
 - **Design tokens.** Colours, radii and spacing are CSS variables. Four status colours carry meaning everywhere: Nominal, Warning, Critical and Offline. Status is never shown by colour alone: pills also carry a label and an icon.
 - **Themes.** Dark by default, which suits a monitoring screen, with a light theme behind a toggle in the top bar.
 - **App shell.** A top bar with the product name, the ⌘K drone search (a dialog listing drones as the ID is typed), the `LiveBadge` and the theme toggle, above the page content.
-- **Responsive layout.** On desktop (1,440 px) the Fleet Dashboard shows the KPI cards in one row, the drone table and the alert panel side by side. On tablet (768 px) the alert panel moves below the table. On phone (under 768 px) the cards form a 2 × 2 grid and the alerts, drones and logs become tabs; the table becomes a list of tappable cards with "Load more". The drone page's readings form a 2 × 2 grid with the location as a full row, its sections become tabs (Overview, Commands with a Details list, Logs), and Return to base sits in a bar fixed to the bottom. Every tap target is at least 44 px.
+- **Responsive layout.** On desktop (1,440 px) the Fleet Dashboard shows the KPI cards in one row, the drone table and the alert panel side by side, top-aligned and each as tall as its own content, and the log panel docked to the bottom of the viewport. On tablet (768 px) the alert panel moves below the table. On phone (under 768 px) the cards form a 2 × 2 grid and the alerts, drones and logs become tabs; the table becomes a list of tappable cards with "Load more". The drone page's readings form a 2 × 2 grid with the location as a full row, its sections become tabs (Overview, Commands with a Details list, Logs), and Return to base sits in a bar fixed to the bottom. Every tap target is at least 44 px.
 - **Accessibility.** Text meets WCAG AA contrast in both themes, every control is reachable by keyboard with a visible focus ring, and live regions announce new alerts.
 
 ## Testing
