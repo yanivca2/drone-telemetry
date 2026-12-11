@@ -293,7 +293,7 @@ Four containers start with one command, `docker compose up --build`. Health chec
 | `NEXT_PUBLIC_HEALTH_POLL_MS` | web | `5000` | How often the dashboard asks `/readyz`, for its "Live data may be delayed" banner |
 | `NEXT_PUBLIC_LOG_RATE_WINDOW_S` / `NEXT_PUBLIC_LOG_RATE_SKIPPING_S` | web | `5` / `3` | The live log view: skipping is continuous when skipped markers came in at least this many of the last window's seconds; the view then shows one rate line instead of "lines skipped" dividers |
 
-**Seed data.** On first start, the server loads a seed set: drones that are Nominal, Warning (an open alert) and Offline (seed-only, with no live simulator), 24 h of historical telemetry, and alerts in every state. The data layer doc lists the exact set.
+**Seed data.** On first start, the server loads a seed set: drones that are Nominal, Warning (an open alert) and Offline (seed-only, with no live simulator), 24 h of historical telemetry, and alerts in every state. The [data layer design](04-data-layer.md#seed-data) lists the exact set.
 
 ## Testing strategy
 
@@ -348,6 +348,6 @@ The per-drone shard model is what scales: it already gives every drone a single 
 
 **Open questions**
 
-- **Answered (Dec 8):** we write `kernel_log.h` ourselves, so its levels are our own DEBUG, INFO, WARN, ERROR and CRITICAL, and the web dashboard doc sets how its severity filter maps onto them.
+- **Answered (Dec 8):** we write `kernel_log.h` ourselves, so its levels are our own DEBUG, INFO, WARN, ERROR and CRITICAL, and the [web dashboard design](05-web-dashboard.md#live-log-view) sets how its severity filter maps onto them.
 - Beyond Return to Base and Set Reporting Interval, are other commands expected?
 - Is there a required retention period for logs and telemetry?

@@ -42,7 +42,7 @@ service logged a warning or an error.
 and no `(drone_id, boot_id, seq)` key stored twice in `telemetry` or `logs`.
 
 **Conclusion.** 1,000 generator processes fit comfortably on a laptop, so the
-edge layer doc's one-process alternative is not needed. For a lighter run,
+[edge layer design's one-process alternative](../../docs/design/02-edge-layer.md#process-model) is not needed. For a lighter run,
 set `C_KERNEL_DRONES` to a number in `deploy/.env.local`; the remaining
 drones then use the Go emitter.
 

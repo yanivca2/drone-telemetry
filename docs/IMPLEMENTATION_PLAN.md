@@ -10,11 +10,11 @@ Work through the tasks top to bottom. Each task is one commit that leaves the sy
 
 **Source of truth.** The design docs define *what* to build; this plan defines the *order*. If they disagree, the design docs win. If a design doc is unclear, stop and ask instead of guessing.
 
-- Doc: contracts, identity and ordering rules, failure modes, deployment
-- Doc: kernel bridge, agent pipeline, simulator, scenarios
-- Doc: ingestion, shards, presence, alerts, commands, WebSocket, REST
-- Doc: schema, write and read paths, retention, seed data
-- Doc: Fleet Dashboard, live log view, Drone Inspector
+- [01-high-level-design.md](design/01-high-level-design.md): contracts, identity and ordering rules, failure modes, deployment
+- [02-edge-layer.md](design/02-edge-layer.md): kernel bridge, agent pipeline, simulator, scenarios
+- [03-central-server.md](design/03-central-server.md): ingestion, shards, presence, alerts, commands, WebSocket, REST
+- [04-data-layer.md](design/04-data-layer.md): schema, write and read paths, retention, seed data
+- [05-web-dashboard.md](design/05-web-dashboard.md): Fleet Dashboard, live log view, Drone Inspector
 
 **Rules for the implementing agent**
 
@@ -286,7 +286,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
 
 - [x] **E5.1 Schema and migrations**
 
-  Plain SQL migrations under `internal/store/migrations`, applied at startup with `golang-migrate`. They contain the data layer doc's schema: tables, `point` locations, the GiST index, unique keys, partial indexes, and hourly partitioning for `telemetry` and `logs`.
+  Plain SQL migrations under `internal/store/migrations`, applied at startup with `golang-migrate`. They contain the [data layer design's schema](design/04-data-layer.md#schema): tables, `point` locations, the GiST index, unique keys, partial indexes, and hourly partitioning for `telemetry` and `logs`.
 
   *Done when:* a Testcontainers test migrates an empty database up and back down. *Commit:* `feat(store): schema migrations`
 - [x] **E5.2 Batch writer**
@@ -321,7 +321,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   *Done when:* a test sends `SIGTERM` mid-load and finds no accepted batch lost. *Commit:* `feat(server): drone rows and graceful shutdown`
 - [x] **E5.8 Scale to 1,000 drones \[E2E\]**
 
-  Set `DRONE_COUNT=1000` in `deploy/.env`. Add `tests/e2e/ingest.sh`, which waits until the database holds telemetry from 1,000 distinct drones and checks that no key appears twice. With every drone on the C generator, record the simulator's memory, CPU and process count in `tests/load/RESULTS.md`. If 1,000 generator processes are too heavy for a laptop, switch to the edge layer doc's one-process alternative rather than lowering the default.
+  Set `DRONE_COUNT=1000` in `deploy/.env`. Add `tests/e2e/ingest.sh`, which waits until the database holds telemetry from 1,000 distinct drones and checks that no key appears twice. With every drone on the C generator, record the simulator's memory, CPU and process count in `tests/load/RESULTS.md`. If 1,000 generator processes are too heavy for a laptop, switch to the [edge layer design's one-process alternative](design/02-edge-layer.md#process-model) rather than lowering the default.
 
   *Done when:* the script passes on a laptop. *Commit:* `feat(deploy): run the full 1,000-drone fleet`
 
@@ -387,7 +387,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   *Done when:* tests cover each filter, the rate cap and `skipped` counts. *Commit:* `feat(stream): filtered, rate-capped logs stream`
 - [x] **E7.2 Log backfill endpoint**
 
-  `GET /api/logs?drone_id=&severity=&source=&before=&limit=` returns stored lines (INFO and up), newest first, using the indexes from the data layer doc.
+  `GET /api/logs?drone_id=&severity=&source=&before=&limit=` returns stored lines (INFO and up), newest first, using the indexes from the [data layer design](design/04-data-layer.md#read-paths-and-indexes).
 
   *Done when:* an integration test pages through results with `before`. *Commit:* `feat(api): log backfill endpoint`
 - [x] **E7.3 Log view core**
@@ -594,7 +594,7 @@ Epics run top to bottom within a phase and left to right across phases. Each one
   *Done when:* both pass from a fresh clone, and `seed.sh` runs in `make e2e`. *Commit:* `feat: one-command demo with seed check`
 - [x] **E12.6 UI polish pass**
 
-  Time-boxed to one day; anything left over goes in the README's trade-offs. Add loading skeletons, empty states and error states from the web layer doc's table, consistent toasts, visible keyboard focus, a favicon and page titles. Check the Fleet Dashboard and Drone Inspector at phone (375 px), tablet (768 px) and desktop (1,440 px) widths.
+  Time-boxed to one day; anything left over goes in the README's trade-offs. Add loading skeletons, empty states and error states from the [web dashboard design's table](design/05-web-dashboard.md#loading-error-and-reconnect-states), consistent toasts, visible keyboard focus, a favicon and page titles. Check the Fleet Dashboard and Drone Inspector at phone (375 px), tablet (768 px) and desktop (1,440 px) widths.
 
   *Done when:* Playwright screenshot tests at the three widths pass against mocked API data (with live values masked), and axe finds no violations on either page. *Commit:* `feat(web): polish pass with visual and accessibility tests`
 

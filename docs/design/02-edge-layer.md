@@ -4,14 +4,14 @@ Dec 7, 2026
 
 ## Purpose and boundaries
 
-The edge layer turns raw kernel events and drone state into ordered, numbered batches the server can safely receive twice. It also runs each operator command exactly once. Its place in the whole system is described in Doc.
+The edge layer turns raw kernel events and drone state into ordered, numbered batches the server can safely receive twice. It also runs each operator command exactly once. Its place in the whole system is described in the [high-level design](01-high-level-design.md).
 
 |  | Edge layer |
 | --- | --- |
 | Inputs | Binary `struct kernel_log` records from the mock generator; the drone model's state; commands from the server |
 | Outputs | Gzipped JSON ingest batches; command results |
 | Owns | Decoding, enrichment, priority buffering and dropping, batching, retries, `boot_id` + `seq` numbering, command dedup, all three simulator scenarios |
-| Does not own | Alerts, online/offline status, storage. Those belong to the server (Doc) |
+| Does not own | Alerts, online/offline status, storage. Those belong to the server ([central server design](03-central-server.md)) |
 
 The agent stays useful when the server is unreachable. It keeps buffering within fixed bounds, always keeps `ERROR` and `CRITICAL` logs first, and catches up when the link returns.
 

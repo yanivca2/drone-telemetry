@@ -8,7 +8,7 @@
   - `03-central-server.md`: ingestion, shards, presence, alerts, commands, WebSocket, REST
   - `04-data-layer.md`: schema, write and read paths, retention, seed data
   - `05-web-dashboard.md`: Fleet Dashboard, live log view, Drone Inspector
-- In the design docs, the word "Doc" in a sentence is a link to another design doc; use the list above to find it. Lines like "[embedded content: …]" mark a diagram that isn't included; the surrounding text describes it.
+- The design docs link to each other where they refer to another doc; follow the link. Lines like "[embedded content: …]" mark a diagram that isn't included; the surrounding text describes it.
 
 ## Working rules
 - Work on the FIRST unticked task (`- [ ]`) in the plan only, unless I name another one.

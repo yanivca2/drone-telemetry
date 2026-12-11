@@ -4,12 +4,12 @@ Dec 7, 2026
 
 ## Purpose and boundaries
 
-The central server is the system's single source of truth. It turns messy, repeated, out-of-order input from drones into one consistent view of the fleet, its alerts and its commands, and streams that view to dashboards. It is one Go process; how it fits into the whole is described in Doc.
+The central server is the system's single source of truth. It turns messy, repeated, out-of-order input from drones into one consistent view of the fleet, its alerts and its commands, and streams that view to dashboards. It is one Go process; how it fits into the whole is described in the [high-level design](01-high-level-design.md).
 
 |  | Central server |
 | --- | --- |
-| Inputs | Ingest batches and command results from agents (Doc); operator actions from the dashboard |
-| Outputs | Live streams and REST responses for the dashboard (Doc); commands for agents; rows in PostgreSQL (Doc) |
+| Inputs | Ingest batches and command results from agents ([edge layer design](02-edge-layer.md)); operator actions from the dashboard |
+| Outputs | Live streams and REST responses for the dashboard ([web dashboard design](05-web-dashboard.md)); commands for agents; rows in PostgreSQL ([data layer design](04-data-layer.md)) |
 | Owns | Validation, dedup, ordering, fleet state, presence, the alert engine, the command lifecycle, live fan-out |
 | Does not own | How drones behave or buffer; how the dashboard renders |
 
@@ -43,7 +43,7 @@ Dependencies point inwards: `shard` uses `fleet` and `alerts`; adapters use `sha
 
 1. Reject bodies over 1 MB compressed. Decompress through a 16 MB limit, so a gzip bomb cannot exhaust memory.
 2. Decode and validate: `v` supported, `drone_id` well formed, `boot_id` a UUID, `firmware_ver` present, `home_location` in range, `seq` present, levels known, numbers in range (battery 0–100, location.lat −90–90, location.lon −180–180, and so on). Invalid items are dropped and counted; if the envelope itself is invalid, the whole batch gets `400`.
-   Logs and frames must also be timestamped inside what the server takes, by its own clock at arrival: at most `CLOCK_SKEW_MAX` (5 min) ahead and no older than `TELEMETRY_RETENTION`. Others are dropped and counted as clock skew, by reason (`future` or `too_old`), and the shard worker writes a clock skew log for the drone (below). `CLOCK_SKEW_MAX` may be at most `PARTITIONS_AHEAD` − 1 hours (checked at start-up), so a telemetry frame that passes always has a partition. A log older than `LOG_RETENTION` (but newer than `TELEMETRY_RETENTION`) passes ingest and is dropped and counted by the database writer (data layer doc).
+   Logs and frames must also be timestamped inside what the server takes, by its own clock at arrival: at most `CLOCK_SKEW_MAX` (5 min) ahead and no older than `TELEMETRY_RETENTION`. Others are dropped and counted as clock skew, by reason (`future` or `too_old`), and the shard worker writes a clock skew log for the drone (below). `CLOCK_SKEW_MAX` may be at most `PARTITIONS_AHEAD` − 1 hours (checked at start-up), so a telemetry frame that passes always has a partition. A log older than `LOG_RETENTION` (but newer than `TELEMETRY_RETENTION`) passes ingest and is dropped and counted by the database writer ([data layer design](04-data-layer.md#write-paths-and-idempotency)).
 3. Pick the shard: `fnv32a(drone_id) % SHARD_COUNT`.
 4. Try to put the batch on that shard's inbox without waiting. If the inbox is full, answer `429` with `Retry-After: 1`.
 5. Answer `202 Accepted`.
@@ -298,7 +298,7 @@ REST serves snapshots, history and operator actions; WebSocket only carries what
 
 `GET /api/alert-rules` returns the loaded rules with their breach and clear thresholds. The Drone Inspector draws its chart lines from it, so they always match the alert engine.
 
-`bbox=minLon,minLat,maxLon,maxLat` answers "which drones are in this area right now?". It reads each drone's latest location from the `drones` table through a spatial index, so positions are at most 5 s old (details in the data layer doc).
+`bbox=minLon,minLat,maxLon,maxLat` answers "which drones are in this area right now?". It reads each drone's latest location from the `drones` table through a spatial index, so positions are at most 5 s old (details in the [data layer design](04-data-layer.md#read-paths-and-indexes)).
 
 ## Configuration and observability
 

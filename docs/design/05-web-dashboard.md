@@ -4,11 +4,11 @@ Dec 7, 2026
 
 ## Purpose and boundaries
 
-The dashboard shows what the server knows and sends operator actions back. It makes no decisions of its own: thresholds, alert states, command states and online/offline all come from the server. Its place in the system is described in Doc.
+The dashboard shows what the server knows and sends operator actions back. It makes no decisions of its own: thresholds, alert states, command states and online/offline all come from the server. Its place in the system is described in the [high-level design](01-high-level-design.md).
 
 |  | Web dashboard |
 | --- | --- |
-| Talks to | The central server only: REST under `/api` and one WebSocket at `/ws` (Doc) |
+| Talks to | The central server only: REST under `/api` and one WebSocket at `/ws` ([central server design](03-central-server.md)) |
 | Owns | Rendering, view state (filters, pause, selected drone), optimistic feedback for acknowledge and send-command |
 | Does not own | Any business rule. If the UI and the server disagree, the server wins and the UI refetches |
 | Views | Fleet Dashboard (`/`) and Drone Inspector (`/drones/[id]`) |
