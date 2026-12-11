@@ -12,6 +12,11 @@ import { cn } from "@/lib/utils";
 import { LogDetails } from "./LogDetails";
 import { LOG_ROW_HEIGHT, LogRow, NoticeRow, SkippedRow } from "./LogRow";
 
+/** How tall the list is in a log panel in the page (pixels). */
+export const LOG_TAIL_HEIGHT = 360;
+/** How tall the list is in the log panel docked to the bottom of the dashboard (pixels). */
+export const LOG_TAIL_HEIGHT_DOCKED = 280;
+
 /** What a parent can ask of the tail. */
 export type LogTailHandle = {
   /** Scrolls to the newest line and follows again. */
@@ -48,13 +53,15 @@ function lowerBound(view: View, id: number): number {
  * ones drop out. Scrolling up away from the bottom calls onScrollAway, so
  * the panel can pause; jumpToLatest (the handle) follows again. Rows are
  * rowHeight pixels tall; narrow rows wrap the message under the rest. A
- * click on a message shows all its fields in a side panel.
+ * click on a message shows all its fields in a side panel. The list is
+ * height pixels tall and scrolls.
  */
 export function LogTail({
   buffer,
   match,
   ref,
   rowHeight = LOG_ROW_HEIGHT,
+  height = LOG_TAIL_HEIGHT,
   narrow = false,
   onScrollAway,
 }: {
@@ -62,6 +69,7 @@ export function LogTail({
   match?: (line: LogEntry) => boolean;
   ref?: Ref<LogTailHandle>;
   rowHeight?: number;
+  height?: number;
   narrow?: boolean;
   onScrollAway?: () => void;
 }) {
@@ -143,7 +151,9 @@ export function LogTail({
   return (
     <div className={cn("grid", selected && "lg:grid-cols-[minmax(0,1fr)_20rem]")}>
       {view.count === 0 ? (
-        <p className="flex h-[360px] items-center justify-center p-6 text-center text-sm text-muted-foreground">{buffer.size === 0 ? "Waiting for log lines…" : "No lines match."}</p>
+        <p style={{ height }} className="flex items-center justify-center p-6 text-center text-sm text-muted-foreground">
+          {buffer.size === 0 ? "Waiting for log lines…" : "No lines match."}
+        </p>
       ) : (
         <div
           ref={scroller}
@@ -151,7 +161,8 @@ export function LogTail({
           role="region"
           aria-label="Log lines, scrollable"
           tabIndex={0}
-          className="h-[360px] overflow-auto bg-card py-1.5 font-mono text-xs text-card-foreground"
+          style={{ height }}
+          className="overflow-auto bg-card py-1.5 font-mono text-xs text-card-foreground"
         >
           <ol aria-label="Log lines" className="relative w-full" style={{ height: rows.getTotalSize() }}>
             {rows.getVirtualItems().map((row) => {

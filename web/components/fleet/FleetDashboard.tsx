@@ -23,11 +23,13 @@ import { SummaryTiles } from "./SummaryTiles";
 
 /**
  * The Fleet Dashboard: four KPI cards that filter the drone table, the
- * table with the alert panel beside it, then the fleet's live logs. On a
- * phone the three sit in tabs (Alerts, Drones, Logs) and the table is a
- * list of cards. Filters live in the URL, so a view can be shared or
- * reloaded as it is. The alert feed is loaded once here and shared by the
- * cards (breakdown), the table (alert types) and the panel.
+ * table with the alert panel beside it (each as tall as its own content,
+ * top-aligned), and the fleet's live logs docked to the bottom of the
+ * viewport. On a phone the three sit in tabs (Alerts, Drones, Logs), the
+ * table is a list of cards and the logs are a card in the Logs tab.
+ * Filters live in the URL, so a view can be shared or reloaded as it is.
+ * The alert feed is loaded once here and shared by the cards (count and
+ * breakdown), the table (alert types) and the panel, so they agree.
  */
 export function FleetDashboard() {
   const { drones, summary, error, summaryError, refetch } = useFleet();
@@ -113,11 +115,11 @@ export function FleetDashboard() {
 
       {desktop ? (
         <>
-          <div className="grid gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(20rem,1fr)]">
+          <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(20rem,1fr)]">
             {dronesView}
             {alertsView}
           </div>
-          <LogsPanel droneIds={droneIds} />
+          <LogsPanel variant="docked" droneIds={droneIds} />
         </>
       ) : (
         <Tabs defaultValue="alerts" className="gap-4">
@@ -135,7 +137,7 @@ export function FleetDashboard() {
           <TabsContent value="alerts">{alertsView}</TabsContent>
           <TabsContent value="drones">{dronesView}</TabsContent>
           <TabsContent value="logs">
-            <LogsPanel droneIds={droneIds} />
+            <LogsPanel variant="inline" droneIds={droneIds} />
           </TabsContent>
         </Tabs>
       )}

@@ -2,7 +2,7 @@
 
 import { ArrowDown, ChevronRight, Pause, Play, Search } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type RefObject, memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { ErrorBoundary } from "@/components/common/ErrorBoundary";
 import { Badge } from "@/components/ui/badge";
@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api } from "@/lib/api";
 import { LOG_BACKFILL_LINES, LOG_SUMMARY_WINDOW_MS } from "@/lib/config";
+import { useDockOpen } from "@/lib/dockState";
 import { isDroneId } from "@/lib/droneId";
 import type { LogEntry, LogLine } from "@/lib/live";
 import type { LogBuffer } from "@/lib/logBuffer";
@@ -28,19 +29,29 @@ import { useNow } from "@/lib/useNow";
 import { cn } from "@/lib/utils";
 
 import { LOG_ROW_HEIGHT, LOG_ROW_HEIGHT_NARROW } from "./LogRow";
-import { LogTail, type LogTailHandle } from "./LogTail";
+import { LOG_TAIL_HEIGHT, LOG_TAIL_HEIGHT_DOCKED, LogTail, type LogTailHandle } from "./LogTail";
 
 /** The divider before the reloaded lines after a reconnect. */
 export const RECONNECT_NOTICE = "Reconnected; live lines during the disconnect may be missing";
 /** The divider where the stream lost messages it did not report (a gap in seq). */
 export const GAP_NOTICE = "Some live lines may be missing";
 
+/**
+ * How the panel sits on the page: inline, a rounded card in the page flow
+ * (the drone page, the phone layouts); docked, fixed to the bottom of the
+ * viewport, full width (the desktop dashboard), remembering whether it is
+ * open. Only the container differs: filters, levels, pause and the lines
+ * are the same.
+ */
+export type LogsPanelVariant = "inline" | "docked";
+
 export type LogsPanelProps = {
+  variant?: LogsPanelVariant;
   /** Locks the panel to one drone's lines (its page): the device filter shows it and cannot be edited. */
   device?: string;
   /** The minimum level the panel starts at; everything for one drone, Warn+ fleet-wide. */
   defaultLevel?: MinLevel;
-  /** Start as one bar with a summary, with the list closed. */
+  /** Start as one bar with a summary, with the list closed (inline; the docked panel remembers its state instead). */
   defaultCollapsed?: boolean;
   /** The fleet's drone IDs, suggested by the device filter; one of them filters on the server. */
   droneIds?: readonly string[];
@@ -81,7 +92,9 @@ function LogsPanelFailed() {
  * The live log panel, the same on every page: collapsible, with a minimum
  * level, a source and a device-or-text filter kept in the URL, pause and
  * resume, and the virtualised tail of lines. With device, one drone's lines
- * only (its page). If it fails to render, it shows a panel to reload the
+ * only (its page). Inline it is a card in the page; docked (the desktop
+ * dashboard) it sits fixed to the bottom of the viewport, see
+ * LogsPanelVariant. If it fails to render, it shows a panel to reload the
  * page rather than take the page down.
  */
 export const LogsPanel = memo(function LogsPanel(props: LogsPanelProps) {
@@ -117,6 +130,21 @@ export function summarize(lines: LogBuffer<LogItem>, now: number, windowMs: numb
   return `Last ${Math.round(windowMs / 60_000)} min: ${parts.length > 0 ? parts.join(" · ") : "no lines"}`;
 }
 
+/** The element's rendered height, followed as it changes (0 before layout, and where nothing is laid out). */
+function useMeasuredHeight(ref: RefObject<HTMLElement | null>): number {
+  const [height, setHeight] = useState(0);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setHeight(el.offsetHeight);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref]);
+  return height;
+}
+
 /**
  * Level, source and a device filter that names a drone filter on the
  * server: changing one resubscribes, clears the view and backfills the
@@ -127,9 +155,12 @@ export function summarize(lines: LogBuffer<LogItem>, now: number, windowMs: numb
  * while the tab is hidden; coming back reloads the same way. A reconnect
  * reloads with a divider saying lines may be missing; a gap in seq adds
  * such a divider in place. Scrolling up pauses the view; the pill that
- * counts the new lines resumes it.
+ * counts the new lines resumes it. Docked, the panel is fixed to the
+ * bottom of the viewport, and leaves a spacer its own height in the page
+ * flow, so the page scrolls above it and nothing hides behind it.
  */
-function LogsView({ device: locked, defaultLevel, defaultCollapsed = false, droneIds }: LogsPanelProps) {
+function LogsView({ variant = "inline", device: locked, defaultLevel, defaultCollapsed = false, droneIds }: LogsPanelProps) {
+  const docked = variant === "docked";
   const params = useSearchParams();
   const router = useRouter();
   const pathname = usePathname();
@@ -161,7 +192,13 @@ function LogsView({ device: locked, defaultLevel, defaultCollapsed = false, dron
   const tail = useRef<LogTailHandle>(null);
   const visible = useDocumentVisible();
   const [resyncs, setResyncs] = useState(0);
-  const [open, setOpen] = useState(!defaultCollapsed);
+  // Inline, the panel starts as asked; docked, as the browser remembered it.
+  const [inlineOpen, setInlineOpen] = useState(!defaultCollapsed);
+  const [dockOpen, setDockOpen] = useDockOpen();
+  const open = docked ? dockOpen : inlineOpen;
+  const setOpen = docked ? setDockOpen : setInlineOpen;
+  const panel = useRef<HTMLDivElement>(null);
+  const dockHeight = useMeasuredHeight(panel);
   const desktop = useIsDesktop();
   const now = useNow();
   // A reconnect resets the view at once, in the socket's own callback, so
@@ -211,129 +248,142 @@ function LogsView({ device: locked, defaultLevel, defaultCollapsed = false, dron
   const options = useId();
 
   return (
-    <Collapsible open={open} onOpenChange={setOpen} asChild>
-      <Card role="region" aria-labelledby="logs-heading" data-slot="logs-panel" className="relative gap-0 overflow-hidden py-0">
-        <div className="flex min-h-[52px] flex-wrap items-center gap-x-3 gap-y-2 py-2.5 pr-4 pl-2">
-          <h2 id="logs-heading" className="text-[15px] font-semibold">
-            <CollapsibleTrigger asChild>
-              <button type="button" className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none">
-                <ChevronRight aria-hidden="true" className={cn("size-4 text-muted-foreground transition-transform", open && "rotate-90")} />
-                Logs
-              </button>
-            </CollapsibleTrigger>
-          </h2>
-          {feed.paused ? (
-            <Badge variant="outline" className="rounded-md border-status-warning/40 bg-status-warning/10 text-status-warning">
-              Paused
-            </Badge>
-          ) : (
-            <Badge variant="outline" className="gap-1.5 rounded-md border-status-nominal/40 bg-status-nominal/10 text-status-nominal">
-              <span aria-hidden="true" className="size-[7px] rounded-full bg-current" />
-              Streaming
-            </Badge>
-          )}
-          {open ? (
-            <>
-              <span className="flex-1" />
-              <span className="inline-flex items-center gap-2">
-                <span id={levelId} className="text-xs text-muted-foreground">
-                  Level
-                </span>
-                <ToggleGroup type="single" variant="outline" size="sm" aria-labelledby={levelId} value={filters.level} onValueChange={(v) => v && update({ level: v as MinLevel })}>
-                  {minLevels.map(({ level, label }) => (
-                    <ToggleGroupItem key={level} value={level} className="text-[13px] data-[state=on]:bg-foreground data-[state=on]:text-background">
-                      {label}
-                    </ToggleGroupItem>
-                  ))}
-                </ToggleGroup>
-              </span>
-              <span className="inline-flex items-center gap-2">
-                <span id={sourceId} className="text-xs text-muted-foreground">
-                  Source
-                </span>
-                <ToggleGroup type="single" variant="outline" size="sm" aria-labelledby={sourceId} value={filters.source} onValueChange={(v) => v && update({ source: v as SourceFilter })}>
-                  {sources.map(({ source, label }) => (
-                    <ToggleGroupItem key={source} value={source} className="text-[13px] data-[state=on]:bg-foreground data-[state=on]:text-background">
-                      {label}
-                    </ToggleGroupItem>
-                  ))}
-                </ToggleGroup>
-              </span>
-              <div className="relative w-full sm:w-44">
-                <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-                {/* Locked to a drone, the filter only shows it: read-only, muted, out of the tab order. */}
-                <Input
-                  type={locked === undefined ? "search" : "text"}
-                  aria-label="Filter by device or text"
-                  placeholder="Device or text"
-                  list={locked === undefined ? options : undefined}
-                  readOnly={locked !== undefined}
-                  aria-readonly={locked !== undefined || undefined}
-                  tabIndex={locked === undefined ? undefined : -1}
-                  value={locked ?? text}
-                  onChange={(e) => type(e.target.value)}
-                  className={cn("h-8 pl-8 text-[13px] md:text-[13px]", locked !== undefined && "cursor-default bg-muted font-mono text-muted-foreground focus-visible:ring-0")}
-                />
-                {locked === undefined && (
-                  <datalist id={options}>
-                    {droneIds?.map((id) => (
-                      <option key={id} value={id} />
-                    ))}
-                  </datalist>
-                )}
-              </div>
-              {feed.paused ? (
-                <Button size="sm" variant="outline" onClick={resume}>
-                  <Play aria-hidden="true" />
-                  Resume
-                </Button>
-              ) : (
-                <Button size="sm" variant="outline" onClick={() => feed.pause()}>
-                  <Pause aria-hidden="true" />
-                  Pause
-                </Button>
-              )}
-            </>
-          ) : (
-            <>
-              <span className="flex-1 text-[13px] text-muted-foreground tabular-nums">{summarize(feed.lines, now)}</span>
+    <>
+      {/* Docked, the panel is out of the flow: this holds its place, so the page scrolls above it. */}
+      {docked && <div aria-hidden="true" data-slot="logs-dock-spacer" style={{ height: dockHeight }} />}
+      <Collapsible open={open} onOpenChange={setOpen} asChild>
+        <Card
+          ref={panel}
+          role="region"
+          aria-labelledby="logs-heading"
+          data-slot="logs-panel"
+          data-variant={variant}
+          className={cn("relative gap-0 overflow-hidden py-0", docked && "fixed inset-x-0 bottom-0 z-30 rounded-none border-x-0 border-b-0 shadow-[0_-6px_20px_rgba(0,0,0,0.08)]")}
+        >
+          <div className="flex min-h-[52px] flex-wrap items-center gap-x-3 gap-y-2 py-2.5 pr-4 pl-2">
+            <h2 id="logs-heading" className="text-[15px] font-semibold">
               <CollapsibleTrigger asChild>
-                <Button size="sm" variant="outline">
-                  Expand
-                </Button>
+                <button type="button" className="inline-flex h-8 items-center gap-1.5 rounded-md px-2 hover:bg-accent focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-none">
+                  {/* Inline the chevron points right when closed and down when open; docked, up (the list opens above the bar) and down. */}
+                  <ChevronRight aria-hidden="true" className={cn("size-4 text-muted-foreground transition-transform", open ? "rotate-90" : docked && "-rotate-90")} />
+                  Logs
+                </button>
               </CollapsibleTrigger>
-            </>
-          )}
-        </div>
-        {visible && <LogStream filter={filter} feed={feed} onResync={onResync} />}
-        <CollapsibleContent>
-          <div className="border-t">
-            {feed.loading && <p className="border-b px-4 py-1.5 text-xs text-muted-foreground">Loading earlier lines…</p>}
-            {feed.backfillFailed && <p className="border-b px-4 py-1.5 text-xs text-muted-foreground">Could not load earlier lines; showing live lines only.</p>}
-            {/* Not a live region: it changes every second. */}
-            {feed.rate && (
-              <p className="border-b px-4 py-1.5 text-xs text-muted-foreground tabular-nums">
-                Live rate ~{feed.rate.total.toLocaleString("en-US")} lines/s, showing {feed.rate.shown.toLocaleString("en-US")}/s; narrow the filter to see every line
-              </p>
+            </h2>
+            {feed.paused ? (
+              <Badge variant="outline" className="rounded-md border-status-warning/40 bg-status-warning/10 text-status-warning">
+                Paused
+              </Badge>
+            ) : (
+              <Badge variant="outline" className="gap-1.5 rounded-md border-status-nominal/40 bg-status-nominal/10 text-status-nominal">
+                <span aria-hidden="true" className="size-[7px] rounded-full bg-current" />
+                Streaming
+              </Badge>
             )}
-            <LogTail
-              key={feed.generation}
-              ref={tail}
-              buffer={feed.lines}
-              match={match}
-              rowHeight={desktop ? LOG_ROW_HEIGHT : LOG_ROW_HEIGHT_NARROW}
-              narrow={!desktop}
-              onScrollAway={() => feed.pause()}
-            />
+            {open ? (
+              <>
+                <span className="flex-1" />
+                <span className="inline-flex items-center gap-2">
+                  <span id={levelId} className="text-xs text-muted-foreground">
+                    Level
+                  </span>
+                  <ToggleGroup type="single" variant="outline" size="sm" aria-labelledby={levelId} value={filters.level} onValueChange={(v) => v && update({ level: v as MinLevel })}>
+                    {minLevels.map(({ level, label }) => (
+                      <ToggleGroupItem key={level} value={level} className="text-[13px] data-[state=on]:bg-foreground data-[state=on]:text-background">
+                        {label}
+                      </ToggleGroupItem>
+                    ))}
+                  </ToggleGroup>
+                </span>
+                <span className="inline-flex items-center gap-2">
+                  <span id={sourceId} className="text-xs text-muted-foreground">
+                    Source
+                  </span>
+                  <ToggleGroup type="single" variant="outline" size="sm" aria-labelledby={sourceId} value={filters.source} onValueChange={(v) => v && update({ source: v as SourceFilter })}>
+                    {sources.map(({ source, label }) => (
+                      <ToggleGroupItem key={source} value={source} className="text-[13px] data-[state=on]:bg-foreground data-[state=on]:text-background">
+                        {label}
+                      </ToggleGroupItem>
+                    ))}
+                  </ToggleGroup>
+                </span>
+                <div className="relative w-full sm:w-44">
+                  <Search aria-hidden="true" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+                  {/* Locked to a drone, the filter only shows it: read-only, muted, out of the tab order. */}
+                  <Input
+                    type={locked === undefined ? "search" : "text"}
+                    aria-label="Filter by device or text"
+                    placeholder="Device or text"
+                    list={locked === undefined ? options : undefined}
+                    readOnly={locked !== undefined}
+                    aria-readonly={locked !== undefined || undefined}
+                    tabIndex={locked === undefined ? undefined : -1}
+                    value={locked ?? text}
+                    onChange={(e) => type(e.target.value)}
+                    className={cn("h-8 pl-8 text-[13px] md:text-[13px]", locked !== undefined && "cursor-default bg-muted font-mono text-muted-foreground focus-visible:ring-0")}
+                  />
+                  {locked === undefined && (
+                    <datalist id={options}>
+                      {droneIds?.map((id) => (
+                        <option key={id} value={id} />
+                      ))}
+                    </datalist>
+                  )}
+                </div>
+                {feed.paused ? (
+                  <Button size="sm" variant="outline" onClick={resume}>
+                    <Play aria-hidden="true" />
+                    Resume
+                  </Button>
+                ) : (
+                  <Button size="sm" variant="outline" onClick={() => feed.pause()}>
+                    <Pause aria-hidden="true" />
+                    Pause
+                  </Button>
+                )}
+              </>
+            ) : (
+              <>
+                <span className="flex-1 text-[13px] text-muted-foreground tabular-nums">{summarize(feed.lines, now)}</span>
+                <CollapsibleTrigger asChild>
+                  <Button size="sm" variant="outline">
+                    {docked ? "Open logs" : "Expand"}
+                  </Button>
+                </CollapsibleTrigger>
+              </>
+            )}
           </div>
-          {feed.paused && (
-            <Button size="sm" onClick={resume} className="absolute bottom-3.5 left-1/2 -translate-x-1/2 rounded-full shadow-md">
-              <ArrowDown aria-hidden="true" />
-              {newLines.toLocaleString("en-US")} new {newLines === 1 ? "line" : "lines"}
-            </Button>
-          )}
-        </CollapsibleContent>
-      </Card>
-    </Collapsible>
+          {visible && <LogStream filter={filter} feed={feed} onResync={onResync} />}
+          <CollapsibleContent>
+            <div className="border-t">
+              {feed.loading && <p className="border-b px-4 py-1.5 text-xs text-muted-foreground">Loading earlier lines…</p>}
+              {feed.backfillFailed && <p className="border-b px-4 py-1.5 text-xs text-muted-foreground">Could not load earlier lines; showing live lines only.</p>}
+              {/* Not a live region: it changes every second. */}
+              {feed.rate && (
+                <p className="border-b px-4 py-1.5 text-xs text-muted-foreground tabular-nums">
+                  Live rate ~{feed.rate.total.toLocaleString("en-US")} lines/s, showing {feed.rate.shown.toLocaleString("en-US")}/s; narrow the filter to see every line
+                </p>
+              )}
+              <LogTail
+                key={feed.generation}
+                ref={tail}
+                buffer={feed.lines}
+                match={match}
+                rowHeight={desktop ? LOG_ROW_HEIGHT : LOG_ROW_HEIGHT_NARROW}
+                height={docked ? LOG_TAIL_HEIGHT_DOCKED : LOG_TAIL_HEIGHT}
+                narrow={!desktop}
+                onScrollAway={() => feed.pause()}
+              />
+            </div>
+            {feed.paused && (
+              <Button size="sm" onClick={resume} className="absolute bottom-3.5 left-1/2 -translate-x-1/2 rounded-full shadow-md">
+                <ArrowDown aria-hidden="true" />
+                {newLines.toLocaleString("en-US")} new {newLines === 1 ? "line" : "lines"}
+              </Button>
+            )}
+          </CollapsibleContent>
+        </Card>
+      </Collapsible>
+    </>
   );
 }

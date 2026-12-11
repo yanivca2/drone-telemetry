@@ -486,6 +486,104 @@ describe("LogsPanel", () => {
     });
   });
 
+  describe("docked", () => {
+    /** The controls and lines the panel shows, whatever its container. */
+    const controls = () => ({
+      level: within(levelGroup()).getAllByRole("radio").map((r) => r.textContent),
+      source: within(screen.getByRole("radiogroup", { name: "Source" })).getAllByRole("radio").map((r) => r.textContent),
+      filter: screen.getByLabelText("Filter by device or text").getAttribute("placeholder"),
+      pause: screen.getByRole("button", { name: "Pause" }).textContent,
+      lines: messages(),
+    });
+
+    test("docked and inline render the same controls and lines; only the container differs", async () => {
+      const { live, rerender } = await renderLive(<LogsPanel droneIds={[]} />);
+      live.line(logLine("one"));
+      live.line(logLine("two", { level: "WARN" }));
+      await waitFor(() => expect(rows()).toHaveLength(2));
+      const inlinePanel = screen.getByRole("region", { name: "Logs" });
+      expect(inlinePanel).toHaveAttribute("data-variant", "inline");
+      expect(inlinePanel).toHaveClass("rounded-xl");
+      expect(inlinePanel).not.toHaveClass("fixed");
+      expect(document.querySelector("[data-slot=logs-dock-spacer]")).toBeNull();
+      const expected = controls();
+      expect(expected.lines).toEqual([expect.stringContaining("one"), expect.stringContaining("two")]);
+
+      rerender(view(<LogsPanel variant="docked" droneIds={[]} />));
+      const dockedPanel = screen.getByRole("region", { name: "Logs" });
+      expect(dockedPanel).toHaveAttribute("data-variant", "docked");
+      expect(dockedPanel).toHaveClass("fixed", "bottom-0", "rounded-none");
+      expect(dockedPanel).not.toHaveClass("rounded-xl");
+      expect(document.querySelector("[data-slot=logs-dock-spacer]")).not.toBeNull();
+      expect(controls()).toEqual(expected);
+    });
+
+    test("the docked panel collapses to a bar with Open logs, and the browser remembers the state across visits", async () => {
+      const user = userEvent.setup();
+      const { live, rerender } = await renderLive(<LogsPanel variant="docked" droneIds={[]} />);
+      const toggle = () => screen.getByRole("button", { name: "Logs" });
+      expect(toggle()).toHaveAttribute("aria-expanded", "true"); // open until told otherwise
+      expect(toggle().querySelector("svg")).toHaveClass("rotate-90");
+      await user.click(toggle());
+      expect(toggle()).toHaveAttribute("aria-expanded", "false");
+      expect(toggle().querySelector("svg")).toHaveClass("-rotate-90"); // the list opens upward
+      expect(screen.queryByRole("list", { name: "Log lines" })).not.toBeInTheDocument();
+      expect(screen.getByText("Last 5 min: no lines")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Expand" })).not.toBeInTheDocument();
+      expect(localStorage.getItem("logs-dock")).toBe("closed");
+
+      // Leave the page and come back.
+      rerender(view(null));
+      expect(screen.queryByRole("region", { name: "Logs" })).not.toBeInTheDocument();
+      rerender(view(<LogsPanel variant="docked" droneIds={[]} />));
+      expect(toggle()).toHaveAttribute("aria-expanded", "false"); // as left
+      await user.click(screen.getByRole("button", { name: "Open logs" }));
+      expect(toggle()).toHaveAttribute("aria-expanded", "true");
+      await waitFor(() => expect(screen.queryByText("Loading earlier lines…")).not.toBeInTheDocument());
+      live.line(logLine("back"));
+      expect((await screen.findByRole("region", { name: "Log lines, scrollable" })).style.height).toBe("280px"); // shorter than the 360 px inline list
+      expect(localStorage.getItem("logs-dock")).toBe("open");
+    });
+
+    test("the inline panel ignores the remembered dock state", async () => {
+      localStorage.setItem("logs-dock", "closed");
+      const { live } = await renderLive(<LogsPanel droneIds={[]} />);
+      expect(screen.getByRole("button", { name: "Logs" })).toHaveAttribute("aria-expanded", "true");
+      live.line(logLine("inline"));
+      expect((await screen.findByRole("region", { name: "Log lines, scrollable" })).style.height).toBe("360px");
+    });
+
+    test("a spacer in the page is as tall as the dock, and follows it as it changes", async () => {
+      let dockHeight = 333;
+      const observers: ResizeObserverCallback[] = [];
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(cb: ResizeObserverCallback) {
+            observers.push(cb);
+          }
+          observe() {}
+          unobserve() {}
+          disconnect() {}
+        },
+      );
+      const offsetHeight = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+        return this.dataset.slot === "logs-panel" ? dockHeight : 0;
+      });
+      try {
+        await renderLive(<LogsPanel variant="docked" droneIds={[]} />);
+        const spacer = document.querySelector("[data-slot=logs-dock-spacer]");
+        expect(spacer).toHaveStyle({ height: "333px" });
+        dockHeight = 52; // collapsed to the bar
+        act(() => observers.forEach((cb) => cb([], {} as ResizeObserver)));
+        expect(spacer).toHaveStyle({ height: "52px" });
+      } finally {
+        vi.unstubAllGlobals();
+        offsetHeight.mockRestore();
+      }
+    });
+  });
+
   test("on a phone the rows are taller, with the message under the rest", async () => {
     setViewportWidth(390);
     const { live } = await renderLive();
