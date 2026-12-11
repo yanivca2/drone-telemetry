@@ -62,6 +62,7 @@ test("a killed kernel generator shows a WARN line and logs resume within 5 s", a
   // Info and up: the fleet view starts at Warn+, and the reconnect line is INFO.
   await page.goto("/?severity=info&device=drn-0001");
   await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 15_000 });
+  await page.getByRole("button", { name: "Open logs" }).click(); // the docked logs start closed; rows mount once open
   await expect.poll(async () => (await recorded()).length, { message: "a drn-0001 line", timeout: 30_000 }).toBeGreaterThan(0);
 
   await expect.poll(generatorRunning, { message: "drn-0001's generator is running", timeout: 10_000 }).toBe(true);
