@@ -52,9 +52,36 @@ describe("FleetDashboard", () => {
     renderWithShell(<FleetDashboard />);
     const row = (await within(await screen.findByRole("table", { name: "Drones" })).findByRole("link", { name: "drn-0001" })).closest("tr")!;
     await waitFor(() => expect(row).toHaveTextContent("Overheat"));
-    await waitFor(() => expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Open alerts01 critical · 0 warning"));
+    await waitFor(() => expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Open alerts11 critical · 0 warning"));
     await userEvent.click(await screen.findByRole("button", { name: "Acknowledge drn-0001 motor overheat" }));
     await waitFor(() => expect(acked).toBe("6f1c1f5e-0000-4000-8000-0000000000a1"));
+  });
+
+  test("the Open alerts card, its breakdown and the alert panel count the same feed, whatever the fleet summary says", async () => {
+    // The summary (refreshed once a second over the fleet stream) is behind: it still counts 5.
+    msw.use(
+      http.get(`${API_URL}/api/fleet/summary`, () => HttpResponse.json({ ...testSummary, open_alerts: 5, unacknowledged_alerts: 5 })),
+      http.get(`${API_URL}/api/alerts`, () =>
+        HttpResponse.json({
+          alerts: [alert("6f1c1f5e-0000-4000-8000-0000000000a1"), alert("6f1c1f5e-0000-4000-8000-0000000000a2", { rule: "low_battery", severity: "WARN", drone_id: "drn-0002" })],
+          next_cursor: null,
+        }),
+      ),
+    );
+    const { live } = renderWithShell(<FleetDashboard />);
+    const kpi = () => screen.getByRole("region", { name: "Fleet summary" }).textContent ?? "";
+    const panel = () => screen.getByRole("heading", { name: "Alerts" }).parentElement?.textContent ?? "";
+    await waitFor(() => expect(kpi()).toContain("Open alerts21 critical · 1 warning"));
+    expect(panel()).toContain("2 open");
+    expect(screen.getAllByRole("listitem", { name: /^drn-/ })).toHaveLength(2);
+
+    // An alert resolves on the stream: every count moves together, at once.
+    const subscription = () => live.received.find((m) => (m as { stream?: string }).stream === "alerts") as { sub: string } | undefined;
+    await waitFor(() => expect(subscription()).toBeDefined());
+    const sub = subscription()!;
+    live.send({ type: "event", sub: sub.sub, stream: "alerts", seq: 1, data: { ...alert("6f1c1f5e-0000-4000-8000-0000000000a2", { rule: "low_battery", severity: "WARN", drone_id: "drn-0002", status: "RESOLVED", resolved_at: "2026-12-09T10:05:00Z", version: "2026-12-09T10:05:00Z" }), kind: "alert", event: "resolved" } });
+    await waitFor(() => expect(kpi()).toContain("Open alerts11 critical · 0 warning"));
+    expect(panel()).toContain("1 open");
   });
 
   test("applies the filters in the URL: the table shows the drones, the badge the filter, the card is pressed", async () => {
@@ -190,12 +217,14 @@ describe("FleetDashboard", () => {
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("Could not load the fleet counts: Summary down");
       expect(await screen.findByText("drn-0001")).toBeInTheDocument(); // the drones loaded: no drones error
-      expect(within(screen.getByRole("region", { name: "Fleet summary" })).getAllByText("—")).toHaveLength(3); // the low-battery count comes from the drones
+      // Online and Offline have no count; the open alerts come from the alert feed and the low-battery count from the drones.
+      expect(within(screen.getByRole("region", { name: "Fleet summary" })).getAllByText("—")).toHaveLength(2);
+      expect(screen.getByRole("button", { name: /^Open alerts/ })).toHaveTextContent(/^Open alerts0$/);
       down = false;
       await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(within(alert).getByRole("button", { name: "Retry" }));
       // The error gives way to the tiles' skeletons while they load again.
       await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
-      expect(within(screen.getByRole("region", { name: "Fleet summary" })).getAllByText("Loading")).toHaveLength(3);
+      expect(within(screen.getByRole("region", { name: "Fleet summary" })).getAllByText("Loading")).toHaveLength(2);
       release();
       await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
       expect(screen.getByRole("region", { name: "Fleet summary" })).toHaveTextContent("Online1/ 3");

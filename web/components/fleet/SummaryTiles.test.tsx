@@ -35,6 +35,18 @@ describe("SummaryTiles", () => {
     expect(screen.getByText("2")).toHaveClass("text-status-warning");
   });
 
+  test("the open-alert count is the feed's once it has loaded, so it matches the breakdown; the summary's stands in before that", () => {
+    const alerts = [alert("a1"), alert("a2", { severity: "WARN", rule: "low_battery", drone_id: "drn-0002" })];
+    const { rerender } = render(<SummaryTiles summary={{ ...testSummary, open_alerts: 7 }} drones={drones} alerts={undefined} rules={testRules} filters={noFilters} onFilter={() => {}} />);
+    expect(card(/^Open alerts/)).toHaveTextContent(/^Open alerts7$/); // the feed has not loaded: the summary's count, no breakdown
+    rerender(<SummaryTiles summary={{ ...testSummary, open_alerts: 7 }} drones={drones} alerts={alerts} rules={testRules} filters={noFilters} onFilter={() => {}} />);
+    expect(card(/^Open alerts/)).toHaveTextContent(/^Open alerts21 critical · 1 warning/);
+    // The feed can load before the counts: its number shows at once, not a skeleton.
+    rerender(<SummaryTiles summary={undefined} drones={drones} alerts={alerts} rules={testRules} filters={noFilters} onFilter={() => {}} />);
+    expect(card(/^Open alerts/)).toHaveTextContent(/^Open alerts21 critical · 1 warning/);
+    expect(within(card(/^Open alerts/)).queryByText("Loading")).not.toBeInTheDocument();
+  });
+
   test("zero counts are not coloured, and nothing is said about alerts that are not there", () => {
     render(<SummaryTiles summary={testSummary} drones={[testDrones[0]]} alerts={[]} rules={testRules} filters={noFilters} onFilter={() => {}} />);
     expect(within(card(/^Online/)).getByText("1")).toHaveClass("text-status-nominal");

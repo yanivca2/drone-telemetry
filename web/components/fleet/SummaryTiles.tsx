@@ -8,7 +8,7 @@ import type { AlertRule, DroneState, FleetSummary } from "@/lib/api";
 import { ALERT_AGE_WARN_MS } from "@/lib/config";
 import { DEFAULT_LOW_BATTERY_PCT, type FleetFilters, isLowBattery } from "@/lib/fleetFilters";
 import { thresholdsFor } from "@/lib/thresholds";
-import type { FeedAlert } from "@/lib/useAlerts";
+import { type FeedAlert, countOpen } from "@/lib/useAlerts";
 import { useNow } from "@/lib/useNow";
 
 const n = (x: number) => x.toLocaleString("en-US");
@@ -17,9 +17,12 @@ const n = (x: number) => x.toLocaleString("en-US");
  * The fleet's counts as four cards that filter the drone table: Online,
  * Offline, Open alerts and Low battery. Until the counts load the cards
  * pulse; if they could not be loaded, they show a dash (the dashboard says
- * why above them). The alert breakdown and the unacknowledged count come
- * from the alert feed, the low-battery count from the drones themselves;
- * both wait for their data.
+ * why above them). The open-alert count, its breakdown and the
+ * unacknowledged count come from the alert feed, as the alert panel's
+ * count does, so the two agree (the summary's count, which the fleet
+ * stream refreshes only once a second, stands in until the feed loads);
+ * the low-battery count comes from the drones themselves. Both wait for
+ * their data.
  */
 export function SummaryTiles({
   summary,
@@ -50,16 +53,15 @@ export function SummaryTiles({
     for (const d of drones) if (isLowBattery(d, lowPct)) count++;
     return count;
   }, [drones, lowPct]);
-  const open = alerts?.filter((a) => a.status !== "RESOLVED");
-  const critical = open?.filter((a) => a.severity === "CRITICAL").length ?? 0;
-  const warning = (open?.length ?? 0) - critical;
-  const late = open?.filter((a) => a.status === "ACTIVE" && now - Date.parse(a.opened_at) > ageWarnMs).length ?? 0;
+  const open = countOpen(alerts);
+  const openCount = open?.open ?? summary?.open_alerts;
+  const late = alerts?.filter((a) => a.status === "ACTIVE" && now - Date.parse(a.opened_at) > ageWarnMs).length ?? 0;
   const minutes = Math.round(ageWarnMs / 60_000);
 
   const onlyStatus = (s: DroneState["status"]) => filters.status.size === 1 && filters.status.has(s);
   const toggleStatus = (s: DroneState["status"]) => onFilter({ status: onlyStatus(s) ? new Set() : new Set([s]) });
   const loading = !summary && !failed;
-  const count = (key: "online" | "offline" | "open_alerts") => (summary ? n(summary[key]) : undefined);
+  const count = (key: "online" | "offline") => (summary ? n(summary[key]) : undefined);
 
   return (
     <section aria-label="Fleet summary" className="grid grid-cols-2 gap-2.5 sm:gap-3 lg:grid-cols-4">
@@ -86,13 +88,13 @@ export function SummaryTiles({
       <KpiFilterCard label="Offline" value={count("offline")} pressed={onlyStatus("OFFLINE")} onClick={() => toggleStatus("OFFLINE")} loading={loading} />
       <KpiFilterCard
         label="Open alerts"
-        value={count("open_alerts")}
-        tone={summary && summary.open_alerts > 0 ? "critical" : undefined}
-        aside={open && open.length > 0 && <span className="hidden sm:inline">{`${n(critical)} critical · ${n(warning)} warning`}</span>}
+        value={openCount === undefined ? undefined : n(openCount)}
+        tone={openCount ? "critical" : undefined}
+        aside={open && open.open > 0 && <span className="hidden sm:inline">{`${n(open.critical)} critical · ${n(open.warning)} warning`}</span>}
         footer={late > 0 && <span className="text-xs text-status-critical tabular-nums">{`${n(late)} unacknowledged > ${minutes} min`}</span>}
         pressed={filters.hasAlert}
         onClick={() => onFilter({ hasAlert: !filters.hasAlert })}
-        loading={loading}
+        loading={loading && !open}
       />
       <KpiFilterCard
         label={`Low battery (< ${lowPct} %)`}

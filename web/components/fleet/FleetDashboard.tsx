@@ -11,7 +11,7 @@ import type { Alert } from "@/lib/api";
 import { ALERT_FADE_MS } from "@/lib/config";
 import { DEFAULT_LOW_BATTERY_PCT, type FleetFilters, parseFilters, visibleDrones, writeFilters } from "@/lib/fleetFilters";
 import { thresholdsFor } from "@/lib/thresholds";
-import { compareAlerts, useAlerts } from "@/lib/useAlerts";
+import { compareAlerts, countOpen, useAlerts } from "@/lib/useAlerts";
 import { useDebouncedText } from "@/lib/useDebouncedText";
 import { useFleet } from "@/lib/useFleet";
 import { useIsDesktop } from "@/lib/useMediaQuery";
@@ -101,7 +101,7 @@ export function FleetDashboard() {
       fadeMs={ALERT_FADE_MS}
     />
   );
-  const open = feed.alerts?.filter((a) => a.status !== "RESOLVED").length;
+  const open = countOpen(feed.alerts)?.open;
 
   return (
     <div className="flex flex-col gap-4 sm:gap-5">
