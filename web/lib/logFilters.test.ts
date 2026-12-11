@@ -14,8 +14,9 @@ describe("log filters in the URL", () => {
     expect(parseLogFilters(new URLSearchParams("severity=loud&source=server"))).toEqual(all);
   });
 
-  test("read the old name of Error+", () => {
-    expect(parseLogFilters(new URLSearchParams("severity=critical")).level).toBe("err");
+  test("read the old name of All, and Critical as its own level", () => {
+    expect(parseLogFilters(new URLSearchParams("severity=debug")).level).toBe("all");
+    expect(parseLogFilters(new URLSearchParams("severity=critical")).level).toBe("critical");
   });
 
   test("write round-trips, leaving defaults out and other params alone", () => {
@@ -36,7 +37,7 @@ describe("a view's default level", () => {
   test("applies when the URL names none, and stays out of the URL", () => {
     expect(parseLogFilters(new URLSearchParams(), "warn").level).toBe("warn");
     expect(parseLogFilters(new URLSearchParams("severity=info"), "warn").level).toBe("info");
-    expect(parseLogFilters(new URLSearchParams("severity=all"), "warn").level).toBe("debug"); // the old name of Debug+
+    expect(parseLogFilters(new URLSearchParams("severity=debug"), "warn").level).toBe("all"); // the old name of All
     expect(parseLogFilters(new URLSearchParams("severity=loud"), "warn").level).toBe("warn");
     expect(writeLogFilters(new URLSearchParams(), { ...all, level: "warn" }, "warn").toString()).toBe("");
     expect(writeLogFilters(new URLSearchParams(), all, "warn").toString()).toBe("severity=info");
@@ -44,16 +45,17 @@ describe("a view's default level", () => {
 });
 
 describe("serverFilter", () => {
-  test("Info+ sends INFO and up; Debug+ sends no filter, so every line comes", () => {
+  test("Info+ sends INFO and up; All sends no filter, so every line comes", () => {
     expect(serverFilter(all, undefined)).toEqual({ severity: ["INFO", "WARN", "ERROR", "CRITICAL"] });
-    expect(serverFilter({ ...all, level: "debug" }, undefined)).toEqual({});
-    expect(serverFilter({ ...all, level: "debug", source: "agent" }, "drn-0001")).toEqual({ drone_id: "drn-0001", source: "agent" });
+    expect(serverFilter({ ...all, level: "all" }, undefined)).toEqual({});
+    expect(serverFilter({ ...all, level: "all", source: "agent" }, "drn-0001")).toEqual({ drone_id: "drn-0001", source: "agent" });
   });
 
   test.each([
     ["info", ["INFO", "WARN", "ERROR", "CRITICAL"]],
     ["warn", ["WARN", "ERROR", "CRITICAL"]],
     ["err", ["ERROR", "CRITICAL"]],
+    ["critical", ["CRITICAL"]],
   ] as const)("minimum %s sends %j", (level, severity) => {
     expect(serverFilter({ ...all, level }, undefined)).toEqual({ severity });
   });

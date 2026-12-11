@@ -100,7 +100,7 @@ for (const width of [375, 768, 1440]) {
   });
 }
 
-test("the log panel is docked to the bottom, closed until opened, and remembers the choice; the columns stand on their own; the alert groups show every row and fold together", async ({ page }) => {
+test("the log panel is docked to the bottom, open until closed, and remembers the choice; the columns stand on their own; the alert groups show every row and fold together", async ({ page }) => {
   await page.goto("/");
   const dock = page.getByRole("region", { name: "Logs" });
   await expect(dock).toHaveAttribute("data-variant", "docked");
@@ -109,14 +109,16 @@ test("the log panel is docked to the bottom, closed until opened, and remembers 
   expect(Math.round(box.y + box.height)).toBe(viewport.height); // fixed to the bottom of the viewport
   expect(Math.round(box.width)).toBe(viewport.width); // full width
   const toggle = dock.getByRole("button", { name: "Logs", exact: true });
-  await expect(toggle).toHaveAttribute("aria-expanded", "false"); // a bar, until opened
-  await dock.getByRole("button", { name: "Open logs" }).click();
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true"); // open from the first visit: the live log view shows without a click
   await expect(dock.getByRole("list", { name: "Log lines" }).getByRole("listitem").first()).toBeVisible({ timeout: 30_000 });
+  await toggle.click(); // closed to a bar
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await page.reload(); // the choice is remembered
-  await expect(dock.getByRole("button", { name: "Logs", exact: true })).toHaveAttribute("aria-expanded", "true");
-  await dock.getByRole("button", { name: "Logs", exact: true }).click();
   await expect(dock.getByRole("button", { name: "Logs", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await dock.getByRole("button", { name: "Open logs" }).click();
+  await expect(dock.getByRole("button", { name: "Logs", exact: true })).toHaveAttribute("aria-expanded", "true");
+  await page.reload();
+  await expect(dock.getByRole("button", { name: "Logs", exact: true })).toHaveAttribute("aria-expanded", "true");
 
   // The drones and alerts cards are top-aligned, each as tall as its content, with no scrollbar of their own.
   const drones = page.getByRole("region", { name: "Drones", exact: true });

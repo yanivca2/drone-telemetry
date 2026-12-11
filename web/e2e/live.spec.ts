@@ -10,7 +10,6 @@ test("dashboard shows kernel log lines arriving from the simulated drones", asyn
   await page.goto("/");
 
   await expect(page.getByRole("status", { name: "Connection" })).toContainText("Live", { timeout: 15_000 });
-  await page.getByRole("button", { name: "Open logs" }).click(); // the docked logs start closed; rows mount once open
   await expect.poll(async () => (await recorded()).length, { message: "a kernel line", timeout: 30_000 }).toBeGreaterThan(0);
 });
 

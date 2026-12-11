@@ -87,9 +87,32 @@ Subscriptions are reference-counted. Two components asking for the same stream a
 
 ## View 1: Fleet Dashboard
 
-The home page answers "is anything wrong?" in one glance. Counts come first, then the alert feed beside the drone list, each column as tall as its own content, with the live logs docked to the bottom of the viewport (a bar until opened; the page scrolls above them; the dock remembers whether it is open). The alert feed shows every open alert, grouped by type, each group folding on its own.
+The home page answers "is anything wrong?" in one glance. Counts come first, then the alert feed beside the drone list, each column as tall as its own content, with the live logs docked to the bottom of the viewport (open from the first visit, so the live lines show without a click; the operator can fold it to a bar, and the dock remembers that choice; the page scrolls above it). The alert feed shows every open alert, grouped by type, each group folding on its own.
 
-&#91;embedded content: Fleet Dashboard wireframe · counts as at startup with seed data\]
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ Drone Fleet          [ Search drones…  ⌘K ]              ● Live · just now  ☾ │
+├───────────────┬───────────────┬────────────────────────┬─────────────────────┤
+│ Online        │ Offline       │ Open alerts            │ Low battery (< 20 %) │
+│ 1,000 / 1,010 │ 10            │ 6   3 critical · 3 warn│ 3                    │
+│ ▇▇▇▇▇▇▇▇▇▇▇▇  │               │ 3 unacknowledged > 5 m │                      │
+├───────────────┴───────────────┴───────────┬────────────┴─────────────────────┤
+│ Drones  1,010 of 1,010   [Filter by ID]   │ Alerts · 6 open   Collapse all ▾ │
+│ Drone     Status        Battery %  °C  Al.│ ▸ ● CRITICAL Motor overheat 3    │
+│ drn-0007  ● Online · 1s ▇▇▇▇ 61     95 ▲ ⚠│   drn-0007  95.0 °C  2 min  [✓]  │
+│ drn-0013  ● Online · 1s ▇▇▇▇ 58     95 ▲ ⚠│   drn-0013  95.0 °C  2 min  [✓]  │
+│ drn-0021  ● Online · 2s ▇▇▇▇ 55     95 ▲ ⚠│   drn-0021  95.0 °C  2 min  [✓]  │
+│ drn-0001  ● Online · 1s ▇▇▇▇ 88     20   —│ ▸ ● WARN Low battery 3           │
+│ …                                          │   drn-0007  18 %     2 min  Acked│
+│ 1–12 of 1,010        [Previous] [Next]    │   …                              │
+├───────────────────────────────────────────┴──────────────────────────────────┤
+│ ▾ Logs  ● Streaming   Level [All][Info+][Warn+][Error+][Critical]  Source … │
+│ 09:00:01 drn-0042 kernel WARN  motor3: temperature 71 °C …                   │
+│ 09:00:01 drn-0007 kernel ERROR motor1: thermal throttle …                    │
+└──────────────────────────────────────────────────────────────────────────────┘
+```
+
+The counts are as at startup with the seed data (1,000 live drones, 10 Offline, 3 Warning drones with two open alerts each).
 
 | Area | Content | Data |
 | --- | --- | --- |
@@ -119,7 +142,7 @@ The log view's cost is fixed no matter how fast logs arrive: memory is capped at
 | --- | --- |
 | Pause / Resume | Paused, the view freezes. New lines collect in a second ring (5,000), and a counter shows "N new lines". Resume appends them and jumps to the newest |
 | Auto-scroll | On while the view is at the bottom. Scrolling up, or selecting a line to read its details, turns it off and shows a "Jump to latest" button |
-| Level: Debug+ / Info+ / Warn+ / Error+ | Minimum level: Debug+ shows everything (DEBUG lines are live only; the server never stores them), Info+ shows INFO and up, Warn+ shows WARN and up, Error+ shows ERROR and CRITICAL. Sent to the server as the subscription filter, so filtered-out lines never cross the network. The fleet-wide view starts at Warn+: all levels together run to thousands of lines a second, far past what the stream sends. The drone page's one-drone view starts at Info+. A level other than its view's default is kept in the URL (`?severity=info` fleet-wide, `?severity=warn` on the drone page) |
+| Level: All / Info+ / Warn+ / Error+ / Critical | Minimum level: All shows everything (DEBUG lines are live only; the server never stores them), Info+ shows INFO and up, Warn+ shows WARN and up, Error+ shows ERROR and CRITICAL, and Critical, the highest level, shows CRITICAL alone. Sent to the server as the subscription filter, so filtered-out lines never cross the network. The fleet-wide view starts at Warn+: all levels together run to thousands of lines a second, far past what the stream sends. The drone page's one-drone view starts at Info+. A level other than its view's default is kept in the URL (`?severity=info` fleet-wide, `?severity=warn` on the drone page) |
 | Device search | A drone ID (with autocomplete) becomes a server-side filter. Any other text filters the buffered lines in the browser, debounced by 250 ms |
 | Source | Kernel, Agent or both; also a server-side filter |
 

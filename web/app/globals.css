@@ -122,6 +122,13 @@
   body {
     @apply bg-background text-foreground;
   }
+  /* The top bar (h-14) and the drone table's header are sticky, so anything
+     scrolled into view (a focused control, a clicked row) lands below them,
+     not under them. The docked log panel sets the bottom padding the same
+     way, as tall as it is (LogsPanel). */
+  html {
+    scroll-padding-top: 6rem;
+  }
   /* Every control shows where the keyboard is (web dashboard design,
      "Accessibility"). The kit's buttons and inputs draw their own ring;
      links and anything else focusable get this outline. Kit components

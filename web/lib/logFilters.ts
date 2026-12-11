@@ -1,7 +1,7 @@
 import type { StreamFilter } from "./socket";
 
-/** The log view's minimum level: Debug+ (everything), Info+, Warn+ or Error+. */
-export type MinLevel = "debug" | "info" | "warn" | "err";
+/** The log view's minimum level: All (everything), Info+, Warn+, Error+ or Critical (CRITICAL alone). */
+export type MinLevel = "all" | "info" | "warn" | "err" | "critical";
 /** The log view's source filter: both, kernel only or agent only. */
 export type SourceFilter = "all" | "kernel" | "agent";
 
@@ -18,10 +18,11 @@ export type LogFilters = {
 };
 
 export const minLevels: { level: MinLevel; label: string }[] = [
-  { level: "debug", label: "Debug+" },
+  { level: "all", label: "All" },
   { level: "info", label: "Info+" },
   { level: "warn", label: "Warn+" },
   { level: "err", label: "Error+" },
+  { level: "critical", label: "Critical" },
 ];
 
 export const sources: { source: SourceFilter; label: string }[] = [
@@ -31,15 +32,17 @@ export const sources: { source: SourceFilter; label: string }[] = [
 ];
 
 /**
- * The levels each minimum keeps. Debug+ sends no severity, so DEBUG and
+ * The levels each minimum keeps. All sends no severity, so DEBUG and
  * UNKNOWN lines come too (live only: the server never stores DEBUG);
- * Error+ keeps ERROR and CRITICAL.
+ * Error+ keeps ERROR and CRITICAL; Critical, the highest level, keeps
+ * CRITICAL alone.
  */
 const severities: Record<MinLevel, string[] | undefined> = {
-  debug: undefined,
+  all: undefined,
   info: ["INFO", "WARN", "ERROR", "CRITICAL"],
   warn: ["WARN", "ERROR", "CRITICAL"],
   err: ["ERROR", "CRITICAL"],
+  critical: ["CRITICAL"],
 };
 
 /**
@@ -51,12 +54,12 @@ export const defaultLevel = (oneDrone: boolean): MinLevel => (oneDrone ? "info" 
 
 /**
  * Reads the filters from URL search params, ignoring values it does not
- * know; a missing or unknown severity is level. The old names still read:
- * "critical" as Error+, "all" as Debug+ (links from before the rename).
+ * know; a missing or unknown severity is level. The old name of All,
+ * "debug" (links from before the rename), still reads.
  */
 export function parseLogFilters(params: URLSearchParams, level: MinLevel = "info"): LogFilters {
   const raw = params.get("severity") ?? "";
-  const severity = raw === "critical" ? "err" : raw === "all" ? "debug" : raw;
+  const severity = raw === "debug" ? "all" : raw;
   const source = params.get("source") ?? "";
   return {
     level: minLevels.some((m) => m.level === severity) ? (severity as MinLevel) : level,

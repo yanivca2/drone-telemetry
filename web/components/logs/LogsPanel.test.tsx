@@ -214,7 +214,7 @@ describe("LogsPanel", () => {
       live.line(logLine("before", { level: "WARN" }));
       await screen.findByText("before");
 
-      expect(within(levelGroup()).getAllByRole("radio").map((r) => r.textContent)).toEqual(["Debug+", "Info+", "Warn+", "Error+"]);
+      expect(within(levelGroup()).getAllByRole("radio").map((r) => r.textContent)).toEqual(["All", "Info+", "Warn+", "Error+", "Critical"]);
       await user.click(level("Info+"));
       expect(router.replace).toHaveBeenLastCalledWith("/?severity=info", { scroll: false });
       followUrl(rerender);
@@ -228,9 +228,15 @@ describe("LogsPanel", () => {
       expect(router.replace).toHaveBeenLastCalledWith("/?severity=err", { scroll: false });
       followUrl(rerender);
       await waitFor(() => expect(live.filter).toEqual({ severity: ["ERROR", "CRITICAL"] }));
-      // Debug+ is everything: no severity goes to the server, and DEBUG lines show.
-      await user.click(level("Debug+"));
-      expect(router.replace).toHaveBeenLastCalledWith("/?severity=debug", { scroll: false });
+      // Critical is the highest level, so it alone.
+      await user.click(level("Critical"));
+      expect(router.replace).toHaveBeenLastCalledWith("/?severity=critical", { scroll: false });
+      followUrl(rerender);
+      await waitFor(() => expect(live.filter).toEqual({ severity: ["CRITICAL"] }));
+      await waitFor(() => expect(asked.at(-1)).toEqual({ severity: "CRITICAL", limit: "200" }));
+      // All is everything: no severity goes to the server, and DEBUG lines show.
+      await user.click(level("All"));
+      expect(router.replace).toHaveBeenLastCalledWith("/?severity=all", { scroll: false });
       followUrl(rerender);
       await waitFor(() => expect(live.filter).toBeUndefined());
       await waitFor(() => expect(asked.at(-1)).toEqual({ limit: "200" }));
@@ -254,16 +260,16 @@ describe("LogsPanel", () => {
       expect(router.replace).toHaveBeenLastCalledWith("/?severity=warn", { scroll: false });
     });
 
-    test("defaultLevel sets where a view starts; without it, one drone's view starts at Info+; the old \"all\" in a link reads as Debug+", async () => {
+    test("defaultLevel sets where a view starts; without it, one drone's view starts at Info+; the old \"debug\" in a link reads as All", async () => {
       const { live, rerender } = await renderLive(<LogsPanel droneIds={[]} defaultLevel="err" />);
       expect(level("Error+")).toHaveAttribute("aria-checked", "true");
       expect(live.filter).toEqual({ severity: ["ERROR", "CRITICAL"] });
       rerender(view(<LogsPanel device="drn-0002" />));
       await waitFor(() => expect(live.filter).toEqual({ drone_id: "drn-0002", severity: ["INFO", "WARN", "ERROR", "CRITICAL"] }));
       expect(level("Info+")).toHaveAttribute("aria-checked", "true");
-      location.searchParams = new URLSearchParams("severity=all");
+      location.searchParams = new URLSearchParams("severity=debug");
       rerender(view(<LogsPanel droneIds={[]} />));
-      await waitFor(() => expect(level("Debug+")).toHaveAttribute("aria-checked", "true"));
+      await waitFor(() => expect(level("All")).toHaveAttribute("aria-checked", "true"));
     });
 
     test("source goes to the server", async () => {
@@ -497,7 +503,6 @@ describe("LogsPanel", () => {
     });
 
     test("docked and inline render the same controls and lines; only the container differs", async () => {
-      localStorage.setItem("logs-dock", "open"); // the dock is closed until opened
       const { live, rerender } = await renderLive(<LogsPanel droneIds={[]} />);
       live.line(logLine("one"));
       live.line(logLine("two", { level: "WARN" }));
@@ -520,42 +525,44 @@ describe("LogsPanel", () => {
       expect(screen.getByRole("region", { name: "Log lines, scrollable" }).style.height).toBe("360px"); // as tall as inline
     });
 
-    test("the docked panel starts as a bar with Open logs, opens, and the browser remembers the state across visits", async () => {
+    test("the docked panel starts open, closes to a bar with Open logs, and the browser remembers the state across visits", async () => {
       const user = userEvent.setup();
       const { live, rerender } = await renderLive(<LogsPanel variant="docked" droneIds={[]} />);
       const toggle = () => screen.getByRole("button", { name: "Logs" });
-      expect(toggle()).toHaveAttribute("aria-expanded", "false"); // closed until opened
-      expect(toggle().querySelector("svg")).toHaveClass("-rotate-90"); // the list opens upward
-      expect(screen.queryByRole("list", { name: "Log lines" })).not.toBeInTheDocument();
-      expect(screen.getByText("Last 5 min: no lines")).toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: "Expand" })).not.toBeInTheDocument();
-      expect(screen.getByText("Streaming")).toBeInTheDocument(); // subscribed all the same
-      await user.click(screen.getByRole("button", { name: "Open logs" }));
-      expect(toggle()).toHaveAttribute("aria-expanded", "true");
+      expect(toggle()).toHaveAttribute("aria-expanded", "true"); // open until closed, so the dashboard shows the live lines at once
       expect(toggle().querySelector("svg")).toHaveClass("rotate-90");
-      expect(localStorage.getItem("logs-dock")).toBe("open");
+      expect(localStorage.getItem("logs-dock")).toBeNull(); // nothing chosen yet
       live.line(logLine("first"));
       expect((await screen.findByRole("region", { name: "Log lines, scrollable" })).style.height).toBe("360px"); // the inline list's height
+
+      await user.click(toggle());
+      expect(toggle()).toHaveAttribute("aria-expanded", "false");
+      expect(toggle().querySelector("svg")).toHaveClass("-rotate-90"); // the list opens upward
+      expect(localStorage.getItem("logs-dock")).toBe("closed");
+      expect(screen.queryByRole("list", { name: "Log lines" })).not.toBeInTheDocument();
+      expect(screen.getByText(/^Last 5 min: /)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Expand" })).not.toBeInTheDocument();
+      expect(screen.getByText("Streaming")).toBeInTheDocument(); // subscribed all the same
 
       // Leave the page and come back.
       rerender(view(null));
       expect(screen.queryByRole("region", { name: "Logs" })).not.toBeInTheDocument();
       rerender(view(<LogsPanel variant="docked" droneIds={[]} />));
-      expect(toggle()).toHaveAttribute("aria-expanded", "true"); // as left
-      await user.click(toggle());
-      expect(toggle()).toHaveAttribute("aria-expanded", "false");
-      expect(localStorage.getItem("logs-dock")).toBe("closed");
+      expect(toggle()).toHaveAttribute("aria-expanded", "false"); // as left
+      await user.click(screen.getByRole("button", { name: "Open logs" }));
+      expect(toggle()).toHaveAttribute("aria-expanded", "true");
+      expect(localStorage.getItem("logs-dock")).toBe("open");
     });
 
     test("the inline panel ignores the remembered dock state", async () => {
-      localStorage.setItem("logs-dock", "closed"); // and the dock's default is closed too
+      localStorage.setItem("logs-dock", "closed"); // the dock was closed and remembered so
       const { live } = await renderLive(<LogsPanel droneIds={[]} />);
       expect(screen.getByRole("button", { name: "Logs" })).toHaveAttribute("aria-expanded", "true");
       live.line(logLine("inline"));
       expect((await screen.findByRole("region", { name: "Log lines, scrollable" })).style.height).toBe("360px");
     });
 
-    test("a spacer in the page is as tall as the dock, and follows it as it changes", async () => {
+    test("a spacer in the page is as tall as the dock, and so is the page's scroll padding; both follow it as it changes", async () => {
       let dockHeight = 333;
       const observers: ResizeObserverCallback[] = [];
       vi.stubGlobal(
@@ -573,12 +580,16 @@ describe("LogsPanel", () => {
         return this.dataset.slot === "logs-panel" ? dockHeight : 0;
       });
       try {
-        await renderLive(<LogsPanel variant="docked" droneIds={[]} />);
+        const { rerender } = await renderLive(<LogsPanel variant="docked" droneIds={[]} />);
         const spacer = document.querySelector("[data-slot=logs-dock-spacer]");
         expect(spacer).toHaveStyle({ height: "333px" });
+        expect(document.documentElement.style.scrollPaddingBottom).toBe("333px"); // so nothing scrolled into view lands under the dock
         dockHeight = 52; // the bar alone
         act(() => observers.forEach((cb) => cb([], {} as ResizeObserver)));
         expect(spacer).toHaveStyle({ height: "52px" });
+        expect(document.documentElement.style.scrollPaddingBottom).toBe("52px");
+        rerender(view(<LogsPanel droneIds={[]} />)); // inline: no dock, no padding
+        expect(document.documentElement.style.scrollPaddingBottom).toBe("");
       } finally {
         vi.unstubAllGlobals();
         offsetHeight.mockRestore();

@@ -39,7 +39,7 @@ export const GAP_NOTICE = "Some live lines may be missing";
 /**
  * How the panel sits on the page: inline, a rounded card in the page flow
  * (the drone page, the phone layouts); docked, fixed to the bottom of the
- * viewport, full width (the desktop dashboard), closed until opened and
+ * viewport, full width (the desktop dashboard), open until closed and
  * remembering that. Only the container differs: filters, levels, pause,
  * the lines and the list's height are the same.
  */
@@ -51,7 +51,7 @@ export type LogsPanelProps = {
   device?: string;
   /** The minimum level the panel starts at; everything for one drone, Warn+ fleet-wide. */
   defaultLevel?: MinLevel;
-  /** Start as one bar with a summary, with the list closed (inline; the docked panel remembers its state instead). */
+  /** Start as one bar with a summary, with the list closed (inline; the docked panel starts open and remembers its state instead). */
   defaultCollapsed?: boolean;
   /** The fleet's drone IDs, suggested by the device filter; one of them filters on the server. */
   droneIds?: readonly string[];
@@ -199,6 +199,17 @@ function LogsView({ variant = "inline", device: locked, defaultLevel, defaultCol
   const setOpen = docked ? setDockOpen : setInlineOpen;
   const panel = useRef<HTMLDivElement>(null);
   const dockHeight = useMeasuredHeight(panel);
+  // Docked, the panel covers the bottom of the viewport, so anything
+  // scrolled into view (a focused row, a clicked link) must land above it:
+  // the page's scroll padding follows the dock's height. (The top padding,
+  // for the sticky header, is in globals.css.)
+  useEffect(() => {
+    if (!docked) return;
+    document.documentElement.style.scrollPaddingBottom = `${dockHeight}px`;
+    return () => {
+      document.documentElement.style.scrollPaddingBottom = "";
+    };
+  }, [docked, dockHeight]);
   const desktop = useIsDesktop();
   const now = useNow();
   // A reconnect resets the view at once, in the socket's own callback, so
