@@ -7,12 +7,12 @@ export const DOCK_KEY = "logs-dock";
 
 const listeners = new Set<() => void>();
 
-/** Whether the docked log panel is open: what the browser remembered, else open. */
+/** Whether the docked log panel is open: what the browser remembered, else closed. */
 export function readDockOpen(): boolean {
   try {
-    return localStorage.getItem(DOCK_KEY) !== "closed";
+    return localStorage.getItem(DOCK_KEY) === "open";
   } catch {
-    return true; // storage refused (private mode, quota): the default
+    return false; // storage refused (private mode, quota): the default
   }
 }
 
@@ -37,9 +37,10 @@ function subscribe(listener: () => void) {
 
 /**
  * The docked log panel's open state, remembered across visits in
- * localStorage. The server renders it open (it cannot know), and the
- * browser applies what it remembered after hydrating.
+ * localStorage; closed until the user opens it. The server renders it
+ * closed (it cannot know), and the browser applies what it remembered
+ * after hydrating.
  */
 export function useDockOpen(): [open: boolean, setOpen: (open: boolean) => void] {
-  return [useSyncExternalStore(subscribe, readDockOpen, () => true), writeDockOpen];
+  return [useSyncExternalStore(subscribe, readDockOpen, () => false), writeDockOpen];
 }

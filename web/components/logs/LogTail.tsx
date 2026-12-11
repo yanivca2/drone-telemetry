@@ -12,10 +12,8 @@ import { cn } from "@/lib/utils";
 import { LogDetails } from "./LogDetails";
 import { LOG_ROW_HEIGHT, LogRow, NoticeRow, SkippedRow } from "./LogRow";
 
-/** How tall the list is in a log panel in the page (pixels). */
+/** How tall the list is, inline or docked (pixels). */
 export const LOG_TAIL_HEIGHT = 360;
-/** How tall the list is in the log panel docked to the bottom of the dashboard (pixels). */
-export const LOG_TAIL_HEIGHT_DOCKED = 280;
 
 /** What a parent can ask of the tail. */
 export type LogTailHandle = {

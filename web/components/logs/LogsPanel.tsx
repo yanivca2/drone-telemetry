@@ -29,7 +29,7 @@ import { useNow } from "@/lib/useNow";
 import { cn } from "@/lib/utils";
 
 import { LOG_ROW_HEIGHT, LOG_ROW_HEIGHT_NARROW } from "./LogRow";
-import { LOG_TAIL_HEIGHT, LOG_TAIL_HEIGHT_DOCKED, LogTail, type LogTailHandle } from "./LogTail";
+import { LogTail, type LogTailHandle } from "./LogTail";
 
 /** The divider before the reloaded lines after a reconnect. */
 export const RECONNECT_NOTICE = "Reconnected; live lines during the disconnect may be missing";
@@ -39,9 +39,9 @@ export const GAP_NOTICE = "Some live lines may be missing";
 /**
  * How the panel sits on the page: inline, a rounded card in the page flow
  * (the drone page, the phone layouts); docked, fixed to the bottom of the
- * viewport, full width (the desktop dashboard), remembering whether it is
- * open. Only the container differs: filters, levels, pause and the lines
- * are the same.
+ * viewport, full width (the desktop dashboard), closed until opened and
+ * remembering that. Only the container differs: filters, levels, pause,
+ * the lines and the list's height are the same.
  */
 export type LogsPanelVariant = "inline" | "docked";
 
@@ -370,7 +370,6 @@ function LogsView({ variant = "inline", device: locked, defaultLevel, defaultCol
                 buffer={feed.lines}
                 match={match}
                 rowHeight={desktop ? LOG_ROW_HEIGHT : LOG_ROW_HEIGHT_NARROW}
-                height={docked ? LOG_TAIL_HEIGHT_DOCKED : LOG_TAIL_HEIGHT}
                 narrow={!desktop}
                 onScrollAway={() => feed.pause()}
               />
