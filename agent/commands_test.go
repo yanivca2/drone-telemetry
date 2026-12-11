@@ -206,10 +206,16 @@ func TestACommandDeliveredThreeTimesRunsOnce(t *testing.T) {
 	s.refuseBatches = true // the direct route alone
 	cmd := rtb("6f1c1f5e-0000-4000-8000-000000000001")
 	act := &countingActuator{}
-	runCommandAgent(t, s, func(c *Config) { c.Actuator = act })
-	// Each delivery comes once the previous result has reached the server,
-	// as a lost hand-out would be redelivered.
+	a := runCommandAgent(t, s, func(c *Config) { c.Actuator = act })
+	// Each delivery comes once the previous result has reached the server
+	// and the agent has confirmed it, as a lost hand-out would be
+	// redelivered. The server records a report before it answers, so the
+	// outbox can still hold the result for a moment after the server has
+	// it; a redelivery in that moment finds the same report pending and
+	// posts nothing new, which is correct for the agent but not what this
+	// test measures.
 	for want := 2; want <= 4; want++ {
+		testutil.Eventually(t, 5*time.Second, func() bool { return !a.outbox.waiting() })
 		s.queue(pollAnswer{status: 200, commands: []contract.Command{cmd}})
 		testutil.Eventually(t, 5*time.Second, func() bool { return len(s.got()) == want })
 	}

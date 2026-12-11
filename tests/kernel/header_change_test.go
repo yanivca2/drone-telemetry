@@ -73,7 +73,10 @@ func TestChangedHeaderNeedsNoGoChanges(t *testing.T) {
 	if bytes.Equal(before, after) || !strings.Contains(string(after), "RecordSize = 80") {
 		t.Fatalf("layout_gen.go was not regenerated for the new header:\n%s", after)
 	}
-	run(t, dir, "go", "test", "-count=1", "./agent/...")
+	// A timeout shorter than this package's own, so a hanging agent test
+	// prints its goroutine dump here instead of taking this test down
+	// silently with it.
+	run(t, dir, "go", "test", "-count=1", "-timeout=5m", "./agent/...")
 }
 
 func run(t *testing.T, dir, name string, args ...string) {
