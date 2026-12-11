@@ -70,11 +70,7 @@ make demo
 
 This deletes any old data, builds the four images, starts PostgreSQL, the server, the simulator and the dashboard, and waits until the server is ready. The first build takes a few minutes. When it finishes it prints the URLs and a guided tour: five `curl` commands that cause a log storm, a flaky network, a drone crash, a command and an anomaly, each to watch in the dashboard.
 
-Without `make`, Docker Compose alone starts the same stack; every setting has its default in the Compose file, so no env file is needed (this keeps any data from an earlier run, and prints no tour):
-
-```sh
-docker compose -f deploy/docker-compose.yml up --build --detach --wait
-```
+Without `make`, Docker Compose alone starts the same stack; [deploy/README.md](deploy/README.md) gives the command.
 
 On an empty database the server first loads the demo seed: 24 hours of history for every drone, about 200 resolved alerts, three Warning drones with open alerts, and ten Offline drones. The live drones then carry on from that history. See [The demo seed](#the-demo-seed).
 

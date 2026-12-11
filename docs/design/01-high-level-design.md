@@ -25,7 +25,7 @@ The system is graded on resilience and end-to-end completeness, not on feature c
 2. **End-to-end completeness.** Every path works, from a C kernel event to a line in the dashboard, and from an operator click to a drone acknowledging a command.
 3. **Clean separation.** Each layer can be replaced behind its contract without changes to the others.
 4. **Capacity.** At least 1,000 simulated drones at a 1 s telemetry interval on a single laptop.
-5. **One-command start.** `docker compose up` brings up a seeded, demo-ready system.
+5. **One-command start.** `make demo` brings up a seeded, demo-ready system.
 
 **Design targets** (checked by the load test)
 
