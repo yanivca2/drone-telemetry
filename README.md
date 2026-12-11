@@ -2,13 +2,38 @@
 
 ## TL;DR
 
-After installing the [prerequisites](#1-install-the-prerequisites) (Docker, make, curl and bash are enough for the demo), run `make demo` and open [http://localhost:3000](#3-open-it). For a lighter run on a smaller machine, run `make light-demo` instead: [200 drones rather than 1,000](#a-lighter-run). To run the tests, run `make check`, which lints and runs [every kind of test](#tests) with coverage; the end-to-end drills have their own guide in [tests/e2e/README.md](tests/e2e/README.md). `make down` [stops the stack](#4-stop-it), and `make help` lists [every target](#make-targets).
+After installing the [prerequisites](#1-install-the-prerequisites) (Docker, make, curl and bash are enough for the demo), start the demo and open [http://localhost:3000](#3-open-it):
+
+```sh
+make demo
+```
+
+For a lighter run on a smaller machine, [200 drones rather than 1,000](#a-lighter-run):
+
+```sh
+make light-demo
+```
+
+To run the tests: lint and [every kind of test](#tests) with coverage. The end-to-end drills have their own guide in [tests/e2e/README.md](tests/e2e/README.md).
+
+```sh
+make check
+```
+
+To [stop the stack](#4-stop-it), and to list [every target](#make-targets):
+
+```sh
+make down
+make help
+```
+
+## What it is
 
 Collects kernel logs, agent logs and telemetry from a fleet of 1,000 simulated drones, ships them to a central Go server, and shows them live in a Next.js dashboard, where operators handle alerts and send commands.
 
 Each drone runs a C mock kernel that writes fixed-size log records to a Unix socket. A Go agent on the drone reads them, buffers them with priorities, and ships them in gzip JSON batches. The server checks, deduplicates and orders what arrives, keeps each drone's state, raises alerts and routes commands. It stores everything in PostgreSQL and pushes live updates to the dashboard over WebSockets. Docker Compose runs the whole stack with one command.
 
-**Contents:** [TL;DR](#tldr) · [Quick start](#quick-start) · [Make targets](#make-targets) · [Tests](#tests) · [Configuration](#configuration) · [Using the stack](#using-the-stack) · [Architecture decisions](#architecture-decisions) · [Resilience strategy](#resilience-strategy) · [Containers](#containers) · [Trade-offs](#trade-offs) · [Load test results](#load-test-results) · [Scaling past 10,000 drones](#scaling-past-10000-drones) · [Components](#components) · [Work on the code](#work-on-the-go-code) · [Repository layout](#repository-layout)
+**Contents:** [TL;DR](#tldr) · [What it is](#what-it-is) · [Quick start](#quick-start) · [Make targets](#make-targets) · [Tests](#tests) · [Configuration](#configuration) · [Using the stack](#using-the-stack) · [Architecture decisions](#architecture-decisions) · [Resilience strategy](#resilience-strategy) · [Containers](#containers) · [Trade-offs](#trade-offs) · [Load test results](#load-test-results) · [Scaling past 10,000 drones](#scaling-past-10000-drones) · [Components](#components) · [Work on the code](#work-on-the-go-code) · [Repository layout](#repository-layout)
 
 The design docs in [docs/design/](docs/design/) describe the design and the reasons for it, starting with [the high-level design](docs/design/01-high-level-design.md). [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md) gives the order it was built in.
 
