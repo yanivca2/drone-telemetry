@@ -8,10 +8,10 @@ The system captures kernel logs, agent logs and telemetry from 1,000+ simulated 
 
 | Layer | Design doc | Owns |
 | --- | --- | --- |
-| Edge | Doc | C event bridge, Go agent pipeline, drone simulator |
-| Central server | Doc | Ingestion, fleet state, presence, alerts, commands, live streaming |
-| Data | Doc | PostgreSQL schema, idempotency constraints, retention, seed data |
-| Web | Doc | Fleet Dashboard and Drone Inspector views |
+| Edge | [02-edge-layer.md](02-edge-layer.md) | C event bridge, Go agent pipeline, drone simulator |
+| Central server | [03-central-server.md](03-central-server.md) | Ingestion, fleet state, presence, alerts, commands, live streaming |
+| Data | [04-data-layer.md](04-data-layer.md) | PostgreSQL schema, idempotency constraints, retention, seed data |
+| Web | [05-web-dashboard.md](05-web-dashboard.md) | Fleet Dashboard and Drone Inspector views |
 
 This doc owns everything that crosses a layer boundary: the contracts, the identity and ordering rules, the backpressure chain, failure handling, deployment and scaling.
 
@@ -42,13 +42,37 @@ The system is graded on resilience and end-to-end completeness, not on feature c
 - A real Linux kernel module; our own mock generator stands in for it.
 - Authentication, roles and multi-tenancy; a single operator is assumed.
 - High availability of the central server; one instance is enough at this scale.
-- Long-term analytics, a map view or a mobile layout.
+- Long-term analytics and a map view. (The area search, `GET /api/drones?bbox=…`, was built as the map's data source; no view uses it yet.)
 
 ## Architecture overview
 
 Data flows top to bottom, from the drones to the server and on to storage and the dashboard. Commands are the one path that runs back up, and it also goes through the server.
 
-&#91;embedded content: system architecture · 4 containers, 9 components\]
+```mermaid
+flowchart TB
+  subgraph sim["simulator container: one process, 1,000 virtual drones"]
+    direction LR
+    mockgen["C mock kernel<br/>mockgen, one per drone"] -- "128-byte records<br/>Unix socket" --> agent["Go agent, one per drone<br/>decoder → rings → shipper<br/>command poller"]
+  end
+  subgraph server["server container: one Go process"]
+    ingest["ingest<br/>POST /v1/ingest"] --> shards["shard workers<br/>dedup, ordering, presence, alerts"]
+    shards --> writer["database writers"]
+    shards --> broker["WebSocket broker<br/>/ws"]
+    cmds["command service<br/>long-poll, sweeper"] --> broker
+    api["REST API<br/>/api"] -. "reads views" .-> shards
+  end
+  pg[("PostgreSQL<br/>hourly partitions, rollup")]
+  web["web container<br/>Next.js dashboard"]
+  agent -- "HTTP + gzip JSON" --> ingest
+  cmds -- "commands, HTTP long-poll" --> agent
+  agent -- "command reports" --> cmds
+  writer --> pg
+  cmds --> pg
+  api --> pg
+  broker -- "live streams" --> web
+  web -- "snapshots, ack, send command" --> api
+  style shards stroke-width:3px
+```
 
 The shard workers are highlighted because they hold the rules this assignment is graded on: one owner per drone, dedup, ordering, presence and alerts.
 
@@ -112,7 +136,7 @@ An ingest batch looks like this (full field list in the edge and server docs). E
 }
 ```
 
-HTTP + JSON was chosen over gRPC for this assignment: it is easy to inspect with `curl` and the browser's dev tools, and gzip removes most of the size cost. The [scaling section](https://claude.ai/artifact/PwqWAzbmeq69mVYjadageG#808862b1-ff9e.m7nfkgwsdhm.15626) covers the switch to protobuf.
+HTTP + JSON was chosen over gRPC for this assignment: it is easy to inspect with `curl` and the browser's dev tools, and gzip removes most of the size cost. The [scaling section](#scaling-beyond-10000-drones) covers the switch to protobuf.
 
 ## End-to-end flows
 

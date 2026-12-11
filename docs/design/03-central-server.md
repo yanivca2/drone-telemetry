@@ -127,7 +127,16 @@ Offline is a drone status, not an alert, so the alert feed only ever lists telem
 
 Each drone has at most one open alert per rule. Repeated breaches update that alert, an operator can acknowledge it, and it resolves by itself once readings are safe again.
 
-&#91;embedded content: alert lifecycle · 3 states\]
+```mermaid
+stateDiagram-v2
+  [*] --> Active: a fresh frame meets the breach threshold (after `for`, if set)
+  Active --> Active: another breaching frame updates last, peak and count
+  Active --> Acknowledged: operator acknowledges
+  Acknowledged --> Acknowledged: breaching frames keep updating it
+  Active --> Resolved: a fresh frame meets the clear threshold
+  Acknowledged --> Resolved: a fresh frame meets the clear threshold
+  Resolved --> [*]
+```
 
 **Rules** live in `alerts.yaml`. Each rule has a breach threshold and a separate, safer clear threshold (hysteresis), so a value hovering at the line cannot open and close an alert every second.
 
@@ -163,7 +172,21 @@ rules:
 
 A command stays Pending until the agent confirms receipt, then Delivered until the agent reports a result. It becomes Timed Out if neither happens before its deadline. Once a command reaches a final state, it never changes again. The database's clock (`now()`) sets every command time and decides every deadline, so the report updates and the sweeper always agree on whether one has passed.
 
-&#91;embedded content: command lifecycle · 2 open states, 3 final states\]
+```mermaid
+stateDiagram-v2
+  [*] --> Pending: POST /api/drones/{id}/commands (202)
+  Pending --> Delivered: the agent reports `received`
+  Pending --> Completed: result reported (the receipt was lost)
+  Pending --> Failed: result reported (the receipt was lost)
+  Pending --> TimedOut: the sweeper finds `expires_at` passed
+  Delivered --> Completed: the agent reports `completed`
+  Delivered --> Failed: the agent reports `failed`
+  Delivered --> TimedOut: the sweeper finds `expires_at` passed
+  Completed --> [*]
+  Failed --> [*]
+  TimedOut --> [*]
+  note right of TimedOut: a report after the deadline is kept as `late_result`; the state stays
+```
 
 **Lifecycle**
 

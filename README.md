@@ -70,6 +70,12 @@ make demo
 
 This deletes any old data, builds the four images, starts PostgreSQL, the server, the simulator and the dashboard, and waits until the server is ready. The first build takes a few minutes. When it finishes it prints the URLs and a guided tour: five `curl` commands that cause a log storm, a flaky network, a drone crash, a command and an anomaly, each to watch in the dashboard.
 
+Without `make`, Docker Compose alone starts the same stack; every setting has its default in the Compose file, so no env file is needed (this keeps any data from an earlier run, and prints no tour):
+
+```sh
+docker compose -f deploy/docker-compose.yml up --build --detach --wait
+```
+
 On an empty database the server first loads the demo seed: 24 hours of history for every drone, about 200 resolved alerts, three Warning drones with open alerts, and ten Offline drones. The live drones then carry on from that history. See [The demo seed](#the-demo-seed).
 
 ### 3. Open it
@@ -612,7 +618,7 @@ That fits a laptop, so the edge design's fallback, one C process feeding every d
 | High availability of the server | One instance is enough at this scale, and in-memory shards keep it simple | The scaling path below: stateless ingest and partition-owned workers |
 | Disk spooling on drones | The simulator keeps the agent's buffers in memory, so a killed drone loses what it had not sent | Spool the high-priority ring to disk on a real drone |
 | Stored DEBUG logs | They are useful in the live tail, and would roughly double the stored log volume | A setting, or a log store with retention by severity |
-| A map view, mobile layout, long-term analytics | Not needed for the brief's journeys | The area search (`bbox`) is already in the API |
+| A map view and long-term analytics | Not needed for the brief's journeys. The map was planned: its data source, the area search `GET /api/drones?bbox=…` ([internal/store/area.go](internal/store/area.go)), is built and tested, but there was no time left to build the view, so no UI uses that endpoint | A map component over the area search; a time-series store for analytics |
 
 **Choices and their costs.**
 
@@ -667,7 +673,7 @@ At 10,000 drones and 1 Hz the server takes about 10,000 frames a second, and at 
 | Log storage | PostgreSQL, 2 h retention | ClickHouse or OpenSearch, with retention by severity and full-text search |
 | Live fan-out | A broker inside the server | A WebSocket gateway tier subscribing to per-drone topics |
 | Agent link | HTTP + gzip JSON, long-poll for commands | gRPC bidirectional streams with protobuf: fewer bytes and less CPU per frame |
-| Dashboard | A table of every drone, 50 a page in the browser, loaded from the API in pages | Server-side aggregation and search; the browser never holds 10,000 rows |
+| Dashboard | A table of every drone, paged in the browser, loaded from the API in pages | Server-side aggregation and search; the browser never holds 10,000 rows |
 
 The schema carries over unchanged, and so do the contracts: every message has a version number (`"v": 1`), so drones, servers and dashboards can be upgraded one at a time.
 

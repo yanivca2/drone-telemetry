@@ -81,7 +81,21 @@ func TestLayoutMatchesHeader(t *testing.T) {
 
 Every kernel event is decoded, enriched, numbered and routed by severity before any network I/O happens. Slowness on the network can only ever fill a ring; it never stalls the reader.
 
-&#91;embedded content: edge agent pipeline · one per drone\]
+```mermaid
+flowchart LR
+  socket["kernel socket<br/>128-byte records"] --> decoder["decoder<br/>struct → event"]
+  decoder --> enrich["enricher<br/>drone_id, location, firmware_ver,<br/>boot_id, seq, source"]
+  model["drone model<br/>telemetry at 1 Hz,<br/>agent logs"] --> enrich
+  enrich -- "ERROR, CRITICAL, UNKNOWN" --> high["high ring"]
+  enrich -- "DEBUG, INFO, WARN" --> low["low ring<br/>DEBUG refused when nearly full"]
+  enrich -- "frames" --> tel["telemetry ring"]
+  high --> shipper["shipper<br/>batch, gzip, retry with backoff"]
+  tel --> shipper
+  low --> shipper
+  shipper -- "POST /v1/ingest" --> server["central server"]
+  server -- "long-poll" --> poller["command poller<br/>and report outbox"]
+  poller --> model
+```
 
 Enrichment adds `drone_id`, `location` (the drone's position when the event was logged, as `{lat, lon}`), `firmware_ver`, `boot_id`, `seq` and `source` (`kernel` or `agent`). After enrichment, kernel and agent logs share one format and one path.
 
@@ -138,7 +152,7 @@ Each drone runs a small, deterministic model seeded from its `drone_id`. Values 
 
 | Field | Unit | Model |
 | --- | --- | --- |
-| `drone_id`, `boot_id`, `seq`, `timestamp` | — | Identity and ordering (see [Shipping](https://claude.ai/artifact/Re3g9nFPKxJWJyrz9E9w3Z#48d52efe-5eee.mnnkkrvb40s.5916)) |
+| `drone_id`, `boot_id`, `seq`, `timestamp` | — | Identity and ordering (see [Shipping](#shipping-batching-compression-and-retries)) |
 | `location` | object `{lat, lon}`, in degrees | Loops a route of waypoints within \~5 km of a home base; bases spread around the Netherlands |
 | `battery_pct` | % | Drains while flying (about 1% per minute plus load), charges at base while `CHARGING` |
 | `signal_dbm` | dBm | Falls with distance from base, plus noise |
