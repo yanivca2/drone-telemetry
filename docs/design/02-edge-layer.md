@@ -44,11 +44,11 @@ All drones share one `http.Client`. Its transport allows at least two idle conne
 
 ## Kernel event bridge
 
-The hot path decodes records in pure Go. A cgo test checks that the Go layout matches the C header, so drift in `kernel_log.h` fails the build instead of corrupting data.
+The hot path decodes records in pure Go. The Go layout is generated from the C header, and a cgo test fails while the generated file is stale, so drift in `kernel_log.h` fails the build instead of corrupting data.
 
-**Assumed record layout** (to confirm against `kernel_log.h` when it arrives)
+**Record layout** (defined in [`kernel/kernel_log.h`](../../kernel/kernel_log.h); 128 bytes, with a 108-byte message)
 
-| C field | Assumed C type | Go type | JSON field |
+| C field | C type | Go type | JSON field |
 | --- | --- | --- | --- |
 | `timestamp` | `uint64_t`, ns since Unix epoch | `uint64` | `timestamp` (RFC 3339, ms) |
 | `log_level` | `uint8_t` enum | `uint8` → `Level` | `level` (`DEBUG` … `CRITICAL`) |
@@ -59,21 +59,17 @@ The hot path decodes records in pure Go. A cgo test checks that the Go layout ma
 **Decoding**
 
 - Read exactly one record at a time with `io.ReadFull` into a reused buffer, so a short read never yields half a record.
-- Decode with `encoding/binary` in little-endian order, skipping the padding bytes the C compiler inserts between fields.
+- Decode with `encoding/binary` in little-endian order at the generated field offsets, which skip the padding bytes the C compiler inserts between fields.
 - An unknown `log_level` becomes `UNKNOWN`, is counted, and is routed to the high-priority buffer: an unexpected value is more likely a problem than noise.
 - Events come from a `sync.Pool`, so steady-state decoding does not allocate.
 
-**Why not cgo on the hot path?** Casting bytes to `C.struct_kernel_log` would match the header automatically. But every cgo call costs far more than a Go call, and cgo complicates cross-compiling the container image. The layout test gets the same safety at build time:
+**Why not cgo on the hot path?** Casting bytes to `C.struct_kernel_log` would match the header automatically. But every cgo call costs far more than a Go call, and cgo complicates cross-compiling the container image. A generated layout gets the same safety at build time, and cgo runs only when generating and testing:
 
-```go
-// layout_test.go (built with cgo)
-func TestLayoutMatchesHeader(t *testing.T) {
-    var c C.struct_kernel_log
-    require.Equal(t, int(unsafe.Sizeof(c)), RecordSize)
-    require.Equal(t, int(unsafe.Offsetof(c.message)), offMessage)
-    // …one check per field
-}
-```
+- `agent/kernelabi/cheader` reads `sizeof` and `offsetof` for every field of `struct kernel_log` through cgo, along with the message length, the level enum values and whether `error_code` is signed. It refuses a layout the decoder cannot read.
+- `go generate ./agent/kernelabi` renders those values as Go constants in `agent/kernelabi/layout_gen.go`, which is committed. The decoder uses only these constants.
+- A cgo test fails while `layout_gen.go` differs from what the header would produce. After changing the header, rerun `go generate` and commit the result; no offset is edited by hand.
+
+The agent itself imports only the generated constants, so it still builds without cgo.
 
 **Socket failures.** The generator creates the socket and listens on it, as a kernel exposing its log would; the reader connects to it. If the generator exits or the socket closes, the reader logs a `WARN` agent event and reconnects with backoff (100 ms doubling to 5 s). Telemetry and shipping carry on meanwhile.
 
@@ -243,7 +239,7 @@ The edge tests prove three things: decoding matches the C header, buffers drop t
 | Test | Checks |
 | --- | --- |
 | Decoder golden files | Records produced by the real C generator decode to the expected JSON, field by field |
-| Layout test (cgo) | Go record size and field offsets equal those in `kernel_log.h` |
+| Layout tests (cgo) | The committed `layout_gen.go` is current with `kernel_log.h`: record size, field offsets and sizes, message length and level values all match, and layouts the decoder cannot read are refused |
 | C unit tests (AddressSanitizer, UBSan) | The generator's templates, level mix and control channel behave as specified, with no memory errors |
 | Fleet resource check | With every drone on the C generator, the simulator's memory, CPU and process count stay within laptop limits (recorded in E5.8) |
 | Decoder fuzzing (`go test -fuzz`) | Random bytes never panic the decoder; bad levels become `UNKNOWN` |
