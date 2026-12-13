@@ -13,7 +13,7 @@ The dashboard shows what the server knows and sends operator actions back. It ma
 | Does not own | Any business rule. If the UI and the server disagree, the server wins and the UI refetches |
 | Views | Fleet Dashboard (`/`) and Drone Inspector (`/drones/[id]`) |
 
-Stack: Next.js with the App Router, TypeScript, Tailwind CSS with shadcn/ui components (built on Radix) and lucide icons, TanStack Query and TanStack Virtual, Recharts (styled through shadcn/ui's chart components), and Zustand for the log buffer.
+Stack: Next.js with the App Router, TypeScript, Tailwind CSS with shadcn/ui components (built on Radix) and lucide icons, TanStack Query and TanStack Virtual, Recharts (styled through shadcn/ui's chart components), and a plain ring buffer outside React for log lines (`lib/logBuffer.ts`), re-rendered at most once per animation frame.
 
 ## App structure and routing
 
