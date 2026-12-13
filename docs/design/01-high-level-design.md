@@ -325,7 +325,7 @@ The per-drone shard model is what scales: it already gives every drone a single 
 | Log storage | PostgreSQL with a short retention | ClickHouse or OpenSearch, with retention by severity |
 | Live fan-out | Broker inside the server | A separate WebSocket gateway tier subscribing to per-drone topics |
 | Agent link | HTTP + gzip JSON, long-poll for commands | gRPC bidirectional streams with protobuf: fewer bytes and less CPU |
-| Dashboard | Full fleet list, virtualized | Server-side aggregation, pagination and search; the browser never holds 10,000 rows |
+| Dashboard | Full fleet list in the browser, shown a page at a time | Server-side aggregation, pagination and search; the browser never holds 10,000 rows |
 
 ## Assumptions, trade-offs and open questions
 
