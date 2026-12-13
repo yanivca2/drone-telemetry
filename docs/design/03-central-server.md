@@ -185,7 +185,7 @@ stateDiagram-v2
   Completed --> [*]
   Failed --> [*]
   TimedOut --> [*]
-  note right of TimedOut: a report after the deadline is kept as `late_result`; the state stays
+  note right of TimedOut: a report after the deadline is kept as `late_result`, the state stays
 ```
 
 **Lifecycle**
